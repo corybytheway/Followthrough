@@ -40,6 +40,7 @@ export async function POST(request: Request) {
       config.ownerId,
       source,
       captureGroupId,
+      { email },
     );
     return Response.json({
       ok: true,

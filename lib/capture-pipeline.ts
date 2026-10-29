@@ -3,7 +3,10 @@ import type { Workspace } from './model';
 import { aiDrafts, basicDraft } from './capture';
 import { taskInput } from './validation';
 
+export type CaptureContext = { email?: object };
+
 export type PreparedCapture = {
+  existingTaskId?: string | null;
   title: string;
   projectId: string | null;
   steps: string[];
@@ -43,15 +46,19 @@ export async function prepareCaptureDrafts(
   key?: string,
   model = 'gpt-5.6-luna',
   ownerId?: string,
+  context?: CaptureContext,
 ): Promise<PreparedCapture[]> {
   if (key) {
     try {
       const drafts = (
-        await aiDrafts(source, workspace, key, model, ownerId)
+        await aiDrafts(source, workspace, key, model, ownerId, Boolean(context?.email))
       ).map((draft) => ({ ...draft, source, status: 'ready' as const }));
       drafts.forEach((draft) => taskInput(draft, workspace));
       return drafts;
-    } catch {
+    } catch (error) {
+      // Email webhooks can retry. Failed reconciliation must not create a
+      // fallback task for work that may already exist.
+      if (context?.email) throw error;
       // A model outage must not lose the request or masquerade as AI planning.
     }
   }
