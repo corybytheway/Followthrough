@@ -43,6 +43,40 @@ void test('unexpanded Apple and Zoho rules keep the local start across DST and h
   }
 });
 
+void test('a daylight-saving gap does not abort sync or consume a recurrence count', async () => {
+  const data = calendar(
+    event(
+      'weekly',
+      'DTSTART;TZID=America/New_York:20270307T023000',
+      'DURATION:PT30M',
+      'RRULE:FREQ=WEEKLY;COUNT=3',
+    ),
+  );
+  const end = '2027-04-04T00:00:00Z';
+  const zone = 'America/New_York';
+  const expected = [
+    ['2027-03-07T07:30:00.000Z', '2027-03-07T08:00:00.000Z'],
+    ['2027-03-21T06:30:00.000Z', '2027-03-21T07:00:00.000Z'],
+    ['2027-03-28T06:30:00.000Z', '2027-03-28T07:00:00.000Z'],
+  ];
+  const acrossGap = await expandedCaldavBusy(
+    data,
+    'availability',
+    '2027-03-07T00:00:00Z',
+    end,
+    zone,
+  );
+  assert.deepEqual(periods(acrossGap), expected);
+  const afterGap = await expandedCaldavBusy(
+    data,
+    'availability',
+    '2027-03-20T00:00:00Z',
+    end,
+    zone,
+  );
+  assert.deepEqual(periods(afterGap), expected.slice(1));
+});
+
 void test('excluded, cancelled, free and moved instances do not block their original times', async () => {
   const data = calendar(
     event(
@@ -190,6 +224,58 @@ void test('a change to this and future instances can move the last instance into
     ['2026-10-31T13:00:00.000Z', '2026-10-31T15:00:00.000Z'],
     ['2026-11-09T10:00:00.000Z', '2026-11-09T10:30:00.000Z'],
     ['2026-11-14T14:00:00.000Z', '2026-11-14T16:00:00.000Z'],
+  ]);
+});
+
+void test('a range edit that moves an occurrence into a daylight-saving gap preserves the rest of the series', async () => {
+  const data = calendar(
+    event(
+      'weekly',
+      'DTSTART;TZID=America/New_York:20270228T090000',
+      'DURATION:PT30M',
+      'RRULE:FREQ=WEEKLY;COUNT=4',
+    ),
+    event(
+      'weekly',
+      'RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20270307T090000',
+      'DTSTART;TZID=America/New_York:20270307T023000',
+      'DURATION:PT30M',
+    ),
+  );
+  const busy = await expandedCaldavBusy(
+    data,
+    'availability',
+    '2027-02-28T00:00:00Z',
+    '2027-04-04T00:00:00Z',
+    'America/New_York',
+  );
+  assert.deepEqual(periods(busy), [
+    ['2027-02-28T14:00:00.000Z', '2027-02-28T14:30:00.000Z'],
+    ['2027-03-07T07:30:00.000Z', '2027-03-07T08:00:00.000Z'],
+    ['2027-03-21T06:30:00.000Z', '2027-03-21T07:00:00.000Z'],
+  ]);
+});
+
+void test('ignoring all-day events retains every timed occurrence after a range edit', async () => {
+  const data = calendar(
+    event('weekly', 'DTSTART;VALUE=DATE:20261102', 'RRULE:FREQ=WEEKLY;COUNT=4'),
+    event(
+      'weekly',
+      'RECURRENCE-ID;VALUE=DATE;RANGE=THISANDFUTURE:20261109',
+      'DTSTART;TZID=America/Chicago:20261109T100000',
+      'DURATION:PT45M',
+    ),
+  );
+  const busy = await expandedCaldavBusy(
+    data,
+    'availability',
+    ...november,
+    true,
+  );
+  assert.deepEqual(periods(busy), [
+    ['2026-11-09T16:00:00.000Z', '2026-11-09T16:45:00.000Z'],
+    ['2026-11-16T16:00:00.000Z', '2026-11-16T16:45:00.000Z'],
+    ['2026-11-23T16:00:00.000Z', '2026-11-23T16:45:00.000Z'],
   ]);
 });
 
