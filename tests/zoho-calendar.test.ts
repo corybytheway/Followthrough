@@ -29,7 +29,7 @@ const events = [
   event('all-day', 'DTSTART;VALUE=DATE:20261009\r\nDTEND;VALUE=DATE:20261010'),
   event(
     'check-in',
-    'DTSTART;TZID=America/Chicago:20261009T170000\r\nDTEND;TZID=America/Chicago:20261009T173000',
+    'DTSTART;TZID=America/Chicago:20261008T170000\r\nDTEND;TZID=America/Chicago:20261008T173000\r\nRRULE:FREQ=DAILY;COUNT=2',
   ),
   event(
     'free',
@@ -99,7 +99,7 @@ void test('Zoho discovery and redirects never send credentials outside the chose
   assert.equal(calls.length, 1);
 });
 
-void test('Zoho discovers the account path and reads expanded availability using CalDAV', async (t) => {
+void test('Zoho supplies repeating availability to the task planner', async (t) => {
   const methods: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
     methods.push(init.method || 'GET');
@@ -198,10 +198,13 @@ void test('Zoho reads fail closed on authentication errors and keep private cred
   await assert.rejects(unseal(sealed, 'e'.repeat(64), 'owner-b'));
 });
 
-void test('Zoho discovers a non-redirecting endpoint and reads event references without treating the collection as an event', async (t) => {
+void test('Zoho expands a repeating event fetched from a CalDAV reference', async (t) => {
   const reads: string[] = [];
   let denyEventRead = false;
-  const meeting = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\n${event('check-in', 'DTSTART;TZID=America/Chicago:20261009T170000\r\nDTEND;TZID=America/Chicago:20261009T173000')}\r\nEND:VCALENDAR`;
+  const meeting = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\n${event(
+    'check-in',
+    'DTSTART;TZID=America/Chicago:20261008T170000\r\nDTEND;TZID=America/Chicago:20261008T173000\r\nRRULE:FREQ=DAILY;COUNT=2',
+  )}\r\nEND:VCALENDAR`;
   t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
     assert.equal(url.origin, server);
     assert.match(
@@ -278,17 +281,4 @@ void test('Zoho all-day filtering preserves timed bookings and date boundaries a
   assert.equal(busy[0].start, '2026-11-01T05:00:00.000Z');
   assert.equal(busy[0].end, '2026-11-02T06:00:00.000Z');
   assert.equal((await expandedCaldavBusy(...args, true, 'zoho')).length, 1);
-  const unexpanded = data.replace(
-    'RECURRENCE-ID:20261102T160000Z',
-    'RRULE:FREQ=DAILY',
-  );
-  await assert.rejects(
-    expandedCaldavBusy(
-      unexpanded,
-      ...(args.slice(1) as [string, string, string, string]),
-      false,
-      'zoho',
-    ),
-    /did not expand/,
-  );
 });
