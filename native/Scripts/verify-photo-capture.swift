@@ -20,6 +20,13 @@ import UniformTypeIdentifiers
             precondition(!result.isVisuallyBlank)
             print("PASS \(type.identifier) OCR")
         }
+        let sharedFile = folder.appendingPathComponent("clear.png")
+        let fileProvider = NSItemProvider(item: sharedFile as NSURL, typeIdentifier: UTType.fileURL.identifier)
+        precondition(PhotoTextExtractor.isImageAttachment(fileProvider))
+        let fileResult = try await PhotoTextExtractor.extract(from: fileProvider)
+        precondition(fileResult.text.localizedCaseInsensitiveContains("invoice") && fileResult.imageData != nil)
+        print("PASS shared macOS file URL uses the image capture pipeline")
+
         let context = CIContext()
         let rotatedImage = CIImage(cgImage: clear).oriented(.left)
         let rotated = context.createCGImage(rotatedImage, from: rotatedImage.extent)!

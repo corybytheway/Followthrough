@@ -190,4 +190,4 @@ Domain compatibility: saved `.site` and older server identities retain their Key
 
 ## Photo sharing
 
-The iPhone share extension accepts 1–5 JPEG, PNG, or HEIC photos and saves bounded image copies for Apple Intelligence to interpret in Followthrough. OCR is supporting context and an explicitly labeled text-only fallback. See [Photo share sheet](../docs/photo-share-sheet.md) for limits, fallback behavior, storage, optional OCR relay preparation, and repeatable verification. No task is created until **Add to plan**.
+The iPhone and Mac share extensions accept 1–5 JPEG, PNG, or HEIC/HEIF images and use Apple Intelligence to propose task drafts. In Finder, select the images and choose **Share → Followthrough**. On Mac, **Save for Review** can retain the image and extracted text for review in the app. See [Photo share sheet](../docs/photo-share-sheet.md) for limits, fallback behavior, storage, and verification. Tasks sync after approval.
