@@ -333,6 +333,55 @@ final class FollowthroughMacUITests: XCTestCase {
         record(app, "Global shortcut menu bar repeated press preserves draft")
     }
 
+    @MainActor func testMenuBarOpenAppActivatesWorkspace() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        app.launchArguments = [
+            "-ApplePersistenceIgnoreState", "YES", "-server", "http://127.0.0.1:4399",
+            "-followthrough.menuBar.visible", "YES"
+        ]
+        app.launchEnvironment.removeValue(forKey: "FOLLOWTHROUGH_SESSION")
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "menu-bar-open-app"
+        app.launch()
+        defer { app.terminate() }
+
+        let workspace = app.windows["main"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10), app.debugDescription)
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        let statusItem = app.statusItems["followthroughMenuBar"]
+        let openApp = app.buttons["menuBarOpenApp"]
+
+        // Clicking a Followthrough element directly would activate it through XCTest.
+        func clickFromFinder(_ element: XCUIElement) {
+            let origin = finder.coordinate(withNormalizedOffset: .zero)
+            let point = origin.screenPoint
+            let frame = element.frame
+            let offset = CGVector(dx: frame.midX - point.x, dy: frame.midY - point.y)
+            origin.withOffset(offset).click()
+        }
+
+        func openWorkspaceFromFinder(_ workspaceState: String) {
+            finder.activate()
+            XCTAssertTrue(finder.wait(for: .runningForeground, timeout: 5))
+            XCTAssertTrue(statusItem.waitForExistence(timeout: 5), app.debugDescription)
+            clickFromFinder(statusItem)
+            XCTAssertTrue(openApp.waitForExistence(timeout: 5))
+            XCTAssertEqual(finder.state, .runningForeground)
+
+            clickFromFinder(openApp)
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5),
+                          "Open App must activate Followthrough with the workspace \(workspaceState).")
+            XCTAssertTrue(openApp.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+            XCTAssertTrue(workspace.isHittable, "Open App must show the \(workspaceState) workspace window.")
+        }
+
+        openWorkspaceFromFinder("open")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
+        openWorkspaceFromFinder("closed")
+    }
+
 
     @MainActor func testTodayCaptureScrollsToTopAndPreservesCurrentPage() throws {
         continueAfterFailure = false

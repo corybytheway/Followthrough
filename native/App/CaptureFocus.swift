@@ -125,7 +125,12 @@ struct MacCaptureShortcutHost: View {
             .task {
                 menuBar.install(store: store) {
                     openWindow(id: "main")
-                    NSApplication.shared.activate()
+                    // Have Launch Services bring the running app to the foreground.
+                    let configuration = NSWorkspace.OpenConfiguration()
+                    configuration.addsToRecentItems = false
+                    NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL,
+                                                       configuration: configuration,
+                                                       completionHandler: nil)
                 }
                 menuBar.updateIcon(monochrome: monochrome)
                 menuBar.updateVisibility(showInMenuBar)
