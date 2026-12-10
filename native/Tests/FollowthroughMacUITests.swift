@@ -673,7 +673,7 @@ final class FollowthroughMacUITests: XCTestCase {
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
         let nextSync = NSPredicate { _, _ in workspaceReads() > readsBefore }
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: nextSync, evaluatedWith: nil)], timeout: 30), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: nextSync, evaluatedWith: nil)], timeout: 75), .completed)
         app.typeKey("2", modifierFlags: .command)
         app.typeKey("f", modifierFlags: .command)
         let search = app.textFields["taskSearchField"]

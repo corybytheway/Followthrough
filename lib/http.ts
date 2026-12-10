@@ -37,7 +37,7 @@ export async function jsonBody(request: Request): Promise<unknown> {
 export function fail(error: unknown): Response {
   if (error instanceof InputError)
     return Response.json(
-      { error: error.message },
+      { error: error.message, code: error.code },
       { status: error.status, headers: { 'Cache-Control': 'no-store' } },
     );
   console.error(

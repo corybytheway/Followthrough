@@ -52,7 +52,7 @@ import Foundation
         try expect("A different task is never rebased", isReview(TaskEditReconciliation.resolve(operation, latest: latest)))
         let oldData = try JSONEncoder().encode(legacy)
         let decoded = try JSONDecoder().decode(PendingMutation.self, from: oldData)
-        try expect("Old outbox without a baseline decodes", decoded.baseTask == nil && decoded.id == legacy.id)
+        try expect("Old outbox without a baseline decodes", decoded.baseTask == nil && decoded.id == legacy.id && decoded.needsTaskReview == nil)
         let newDecoded = try JSONDecoder().decode(PendingMutation.self, from: JSONEncoder().encode(operation))
         try expect("New outbox persists its baseline", newDecoded.baseTask == base)
         latest = base; latest.projectId = "remote-project"; latest.updatedAt = "2026-10-15T09:02:00Z"
@@ -67,6 +67,9 @@ import Foundation
         let advanced = TaskEditReconciliation.advance(second, after: first, confirmed: confirmed)
         try expect("Own acknowledged edit advances later local baseline", advanced.baseTask?.notes == "First local edit")
         try expect("Advancing local baseline does not adopt unrelated remote fields", advanced.baseTask?.title == base.title)
+        if case .object(let patch) = advanced.body["task"] {
+            try expect("The next safe edit sends the acknowledged version on its first attempt", patch["expectedUpdatedAt"] == .string(confirmed.updatedAt))
+        } else { throw Failure(message: "Missing queued task patch") }
         if case .retry = TaskEditReconciliation.resolve(advanced, latest: confirmed) { try expect("Rapid successive local changes do not falsely conflict", true) }
         else { throw Failure(message: "Own sequential edit blocked") }
         let competingTitle = edit(["title": .string("My new title")], base: base)
@@ -74,6 +77,22 @@ import Foundation
         try expect("Unrelated same-field remote change stays protected after acknowledgment", isReview(TaskEditReconciliation.resolve(protectedTitle, latest: confirmed)))
         let unchangedLegacy = TaskEditReconciliation.advance(legacy, after: first, confirmed: confirmed)
         try expect("Advancement never invents a legacy baseline", unchangedLegacy.baseTask == nil && unchangedLegacy.body == legacy.body)
+        latest = base
+        latest.estimateMinutes = 10
+        let split = edit(["splitPreference": .string("allow")], base: base)
+        try expect("A remote duration change protects a dependent splitting edit", isReview(TaskEditReconciliation.resolve(split, latest: latest)))
+
+        var parked = operation
+        parked.needsTaskReview = true
+        let capture = PendingMutation(endpoint: "api/native/inbox", body: ["source": .string("Capture")], title: "Capture")
+        let queued = try JSONDecoder().decode([PendingMutation].self, from: JSONEncoder().encode([parked, second, capture]))
+        try expect("Parked edit survives outbox reload and holds only its own task", queued.taskIDsNeedingReview == [base.id])
+        try expect("Unrelated captures remain sendable past a saved conflict", queued.nextSendableMutation?.id == capture.id)
+        try expect("Later edits to the conflicted task wait in order", Array(queued.prefix(2)).nextSendableMutation == nil)
+
+        var otherTask = second
+        otherTask.body["id"] = .string("other-task")
+        try expect("Independent task edits also remain sendable", [queued[0], queued[1], otherTask].nextSendableMutation?.id == otherTask.id)
         print("\(checks) task reconciliation checks passed")
     }
 }

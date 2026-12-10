@@ -121,6 +121,7 @@ const empty: Snapshot = {
     google: false,
     icloud: false,
     zoho: false,
+    calendarSyncEnabled: false,
     background: false,
     email: { connected: false, address: '', allowedSenders: [] },
     emailSetupAvailable: false,
@@ -285,13 +286,14 @@ export default function FollowthroughApp({
             state: Snapshot;
             result: Record<string, unknown>;
             error?: string;
+            code?: string;
           };
           if (response.ok) {
             accept(data.state);
             changed = true;
             return data.result;
           }
-          if (response.status === 409 && attempt < 2) {
+          if (response.status === 409 && data.code !== 'task_edit_conflict' && attempt < 2) {
             await refresh();
             continue;
           }
@@ -455,6 +457,8 @@ export default function FollowthroughApp({
       completingRef.current.size === 0;
     const updates = createPlanRefresh({
       canRun,
+      calendarSyncEnabled: () => stateRef.current.integrations.calendarSyncEnabled,
+      backgroundSyncHealthy: () => stateRef.current.integrations.background,
       refresh: () => refresh(canRun),
       syncCalendars: async () => {
         const response = await fetch('/api/calendars', {
@@ -481,12 +485,13 @@ export default function FollowthroughApp({
         ),
     });
     const changed = () => updates.changed();
+    const focused = () => updates.focused();
     const visible = () => {
-      if (!document.hidden) updates.changed();
+      if (!document.hidden) focused();
     };
-    window.addEventListener('followthrough-calendar-sync', changed);
+    window.addEventListener('followthrough-calendar-sync', focused);
     window.addEventListener('followthrough-workspace-change', changed);
-    window.addEventListener('focus', changed);
+    window.addEventListener('focus', focused);
     document.addEventListener('visibilitychange', visible);
     updates.tick();
     const timer = setInterval(() => updates.tick(), PLAN_REFRESH_INTERVAL);
@@ -494,9 +499,9 @@ export default function FollowthroughApp({
       live = false;
       updates.stop();
       clearInterval(timer);
-      window.removeEventListener('followthrough-calendar-sync', changed);
+      window.removeEventListener('followthrough-calendar-sync', focused);
       window.removeEventListener('followthrough-workspace-change', changed);
-      window.removeEventListener('focus', changed);
+      window.removeEventListener('focus', focused);
       document.removeEventListener('visibilitychange', visible);
     };
   }, [loaded, refresh]);
@@ -1301,6 +1306,10 @@ export default function FollowthroughApp({
                 setNotice('Task restored.');
               }}
               onSave={async (task, requestId) => {
+                if (!Object.keys(task).length) {
+                  closeTaskEditor();
+                  return;
+                }
                 await commit({
                   action: 'update_task',
                   id: selected.id,
@@ -1396,9 +1405,10 @@ function TaskEditor({
   onDelete: () => Promise<void>;
   onRestore: () => Promise<void>;
 }) {
-  const [saveId] = useState(() => crypto.randomUUID());
-  const initialEstimate = initial.estimateMinutes || 30;
-  const initialRemaining = initial.remainingMinutes || initialEstimate;
+  const saveRequest = useRef<{ patch: string; id: string } | null>(null);
+  const [openedTask] = useState(initial);
+  const initialEstimate = openedTask.estimateMinutes || 30;
+  const initialRemaining = openedTask.remainingMinutes || initialEstimate;
   const [title, setTitle] = useState(initial.title || ''),
     [projectId, setProjectId] = useState(initial.projectId || ''),
     [notes, setNotes] = useState(initial.notes || ''),
@@ -1418,7 +1428,6 @@ function TaskEditor({
   const [remainingOptions] = useState(() =>
     taskDurationOptions(initialRemaining),
   );
-  const [expectedUpdatedAt] = useState(initial.updatedAt);
   const prerequisiteGroups = taskPrerequisiteGroups(
     state.tasks,
     state.projects,
@@ -1506,36 +1515,61 @@ function TaskEditor({
       }
     }
   }
-  function hasUnsavedChanges() {
-    const current = [
+  const expectedFields: Action = {
+    title: openedTask.title,
+    projectId: openedTask.projectId,
+    notes: openedTask.notes,
+    steps: openedTask.steps,
+    estimateMinutes: openedTask.estimateMinutes,
+    remainingMinutes: openedTask.remainingMinutes,
+    estimateProvisional: openedTask.estimateProvisional ?? null,
+    priority: openedTask.priority,
+    status: openedTask.status,
+    dueDate: openedTask.dueDate,
+    notBefore: openedTask.notBefore,
+    splitPreference: savedSplitPreference(openedTask),
+    splittable: openedTask.splittable,
+    blockers: openedTask.blockers,
+  };
+
+  function taskPatch(nextStatus = status) {
+    const proposed = {
       title,
-      projectId,
+      projectId: projectId || null,
       notes,
       steps,
-      estimate,
-      remaining,
+      estimateMinutes: estimate,
+      remainingMinutes: remaining,
       priority,
-      status,
-      due,
-      start,
+      status: nextStatus,
+      dueDate: due || null,
+      notBefore: start || null,
       splitPreference,
       blockers,
-    ];
-    const saved = [
-      initial.title || '',
-      initial.projectId || '',
-      initial.notes || '',
-      initial.steps || [],
-      initial.estimateMinutes || 30,
-      initial.remainingMinutes || initial.estimateMinutes || 30,
-      initial.priority || 'medium',
-      initial.status || 'ready',
-      initial.dueDate || '',
-      initial.notBefore || '',
-      savedSplitPreference(initial),
-      initial.blockers || [],
-    ];
-    return JSON.stringify(current) !== JSON.stringify(saved);
+    };
+    const openedValues: Action = {
+      ...expectedFields,
+      title: openedTask.title || '',
+      projectId: openedTask.projectId || null,
+      notes: openedTask.notes || '',
+      steps: openedTask.steps || [],
+      estimateMinutes: initialEstimate,
+      remainingMinutes: initialRemaining,
+      priority: openedTask.priority || 'medium',
+      status: openedTask.status || 'ready',
+      dueDate: openedTask.dueDate || null,
+      notBefore: openedTask.notBefore || null,
+      blockers: openedTask.blockers || [],
+    };
+    return Object.fromEntries(
+      Object.entries(proposed).filter(
+        ([key, value]) => JSON.stringify(value) !== JSON.stringify(openedValues[key]),
+      ),
+    );
+  }
+
+  function hasUnsavedChanges() {
+    return Object.keys(taskPatch()).length > 0;
   }
 
   async function submit(
@@ -1545,25 +1579,15 @@ function TaskEditor({
     e.preventDefault();
     setLocalError('');
     try {
+      const patch = taskPatch(nextStatus);
+      const content = JSON.stringify(patch);
+      if (saveRequest.current?.patch !== content)
+        saveRequest.current = { patch: content, id: crypto.randomUUID() };
       await onSave(
-        {
-          title,
-          projectId: projectId || null,
-          notes,
-          source: initial.source || '',
-          captureMode: initial.captureMode,
-          steps,
-          estimateMinutes: estimate,
-          remainingMinutes: remaining,
-          priority,
-          status: nextStatus,
-          dueDate: due || null,
-          notBefore: start || null,
-          splitPreference,
-          blockers,
-          expectedUpdatedAt,
-        },
-        saveId,
+        Object.keys(patch).length
+          ? { ...patch, expectedUpdatedAt: openedTask.updatedAt, expectedFields }
+          : patch,
+        saveRequest.current.id,
       );
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : 'Could not save.');

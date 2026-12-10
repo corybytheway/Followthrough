@@ -22,6 +22,7 @@ import {
 } from './task-duration';
 export class InputError extends Error {
   status = 400;
+  code?: string;
 }
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))

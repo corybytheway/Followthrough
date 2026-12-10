@@ -70,22 +70,28 @@ import AppIntents
 
 private struct WorkspaceWindowContent: View {
     @Bindable var store: WorkspaceStore
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         RootView(store: store)
             .tint(.followAccent)
             .onOpenURL { store.open($0) }
-            .task {
+            .task(id: phase) {
+                guard phase == .active else { return }
                 #if DEBUG && os(iOS)
                 if ProcessInfo.processInfo.arguments.contains("--verify-photo-intelligence") {
                     await PhotoIntelligenceDiagnostic.run()
                     return
                 }
                 #endif
-                await store.start()
+                store.start()
+                await store.refreshWorkspaceIfDue()
+                guard !Task.isCancelled else { return }
+                store.synchronizeDeviceTimeZone()
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(20))
-                    if !Task.isCancelled { await store.sync() }
+                    do { try await Task.sleep(for: .seconds(60)) }
+                    catch { return }
+                    await store.refreshWorkspaceIfDue()
                 }
             }
     }
@@ -93,7 +99,6 @@ private struct WorkspaceWindowContent: View {
 
 struct RootView: View {
     @Bindable var store: WorkspaceStore
-    @Environment(\.scenePhase) private var phase
     var body: some View {
         Group {
             if !store.connected && store.workspace == nil { ConnectionView(store: store) }
@@ -143,9 +148,6 @@ struct RootView: View {
                 }
                 .padding().background(.thinMaterial)
             }
-        }
-        .onChange(of: phase) { _, value in
-            if value == .active { Task { await store.sync(); store.synchronizeDeviceTimeZone() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NSSystemTimeZoneDidChange)) { _ in
             store.synchronizeDeviceTimeZone()
@@ -348,7 +350,7 @@ struct WorkspaceSaveStatus: View {
     let store: WorkspaceStore
     @State private var showingDetails = false
 
-    private var saving: Bool { store.connected && store.syncing && !store.pending.isEmpty && !store.blockedMutation }
+    private var saving: Bool { store.connected && store.syncing && store.hasChangesToSend }
     private var workspaceNeedsAttention: Bool {
         store.error != nil || store.blockedMutation || !store.connected || (!store.pending.isEmpty && !saving)
     }
@@ -396,6 +398,7 @@ struct WorkspaceSaveStatus: View {
 private struct WorkspaceSaveDetails: View {
     @Bindable var store: WorkspaceStore
     @State private var confirmingDiscard = false
+    @State private var discardID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -403,6 +406,11 @@ private struct WorkspaceSaveDetails: View {
                 Label(store.blockedMutation ? "Review saved changes" : "Could not sync", systemImage: "exclamationmark.icloud")
                     .font(.headline)
                 Text(error).font(.callout).foregroundStyle(Color.secondary)
+            } else if store.savedChangeNeedingReview != nil {
+                Label("Review saved changes", systemImage: "exclamationmark.icloud")
+                    .font(.headline)
+                Text("An edit is saved on this device while the task’s newer changes are reviewed.")
+                    .font(.callout).foregroundStyle(Color.secondary)
             } else if let error = store.suggestionSyncError {
                 Label("Task suggestions need attention", systemImage: "lightbulb")
                     .font(.headline)
@@ -436,8 +444,12 @@ private struct WorkspaceSaveDetails: View {
                 Button("Review saved task") { store.reviewSavedTask() }
                     .accessibilityIdentifier("reviewSavedTask")
             }
-            if store.blockedMutation && !store.pending.isEmpty && !store.hasRejectedPhotoDrafts {
-                Button("Discard saved edit", role: .destructive) { confirmingDiscard = true }
+            if let change = store.savedChangeNeedingReview, !store.hasRejectedPhotoDrafts {
+                Button("Discard saved edit", role: .destructive) {
+                    discardID = change.id
+                    confirmingDiscard = true
+                }
+                .disabled(store.syncing)
             }
         }
         .buttonStyle(.plain)
@@ -449,7 +461,9 @@ private struct WorkspaceSaveDetails: View {
             TaskSyncConflictView(store: store, conflict: conflict)
         }
         .confirmationDialog("Discard this saved edit?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard saved edit", role: .destructive) { store.discardFirstPending() }
+            Button("Discard saved edit", role: .destructive) {
+                if let discardID { store.discardSavedChange(id: discardID) }
+            }
         } message: {
             Text("This removes the pending edit from this device and keeps the version already on the server.")
         }

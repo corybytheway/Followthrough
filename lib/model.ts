@@ -147,6 +147,7 @@ export type Snapshot = Workspace & {
     google: boolean;
     icloud: boolean;
     zoho: boolean;
+    calendarSyncEnabled: boolean;
     background: boolean;
     email: {
       connected: boolean;

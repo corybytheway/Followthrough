@@ -37,7 +37,8 @@ import Security
     var selectedSection = "today"
     private(set) var sectionReselectionIDs: [String: UUID] = [:]
     var lastSynced: Date?
-    var blockedMutation = false
+    private var blockingMutationID: String?
+    var blockedMutation: Bool { blockingMutationID != nil }
     private(set) var completionFeedback: [String: TaskCompletionFeedback] = [:]
     var storageError: String?
     var server: String = UserDefaults.standard.string(forKey: "server") ?? {
@@ -52,10 +53,11 @@ import Security
     @ObservationIgnored private var verifier = ""
     @ObservationIgnored private var authState = ""
     @ObservationIgnored private var authorizationServer: String?
-    @ObservationIgnored private var started = false
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var refreshTask: Task<NativeSession, Error>?
-    @ObservationIgnored private var syncRequested = false
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSyncAttempt: ContinuousClock.Instant?
+    @ObservationIgnored private var workspaceRefreshRequested = false
     @ObservationIgnored private var acceptedWatchActions: [String] = []
     @ObservationIgnored private var shortcutCaptureCounts: [String: Int] = [:]
     @ObservationIgnored private var pendingTaskID: String?
@@ -66,12 +68,19 @@ import Security
     var queueURL: URL { SharedStorage.directory.appendingPathComponent("outbox.json") }
     var client: APIClient { get throws { try APIClient(server: server) } }
     var isLocalWorkspace: Bool { ["localhost", "127.0.0.1", "::1"].contains(URL(string: server)?.host ?? "") }
-    private var blockedOperation: PendingMutation? { blockedMutation ? pending.first : nil }
+    private var blockedOperation: PendingMutation? { pending.first { $0.id == blockingMutationID } }
+    var savedChangeNeedingReview: PendingMutation? {
+        blockedOperation ?? pending.first { $0.taskIDNeedingReview != nil }
+    }
+    var hasChangesToSend: Bool { !blockedMutation && pending.nextSendableMutation != nil }
+    private func isTaskPaused(_ id: String) -> Bool {
+        TaskCompletionPresentation.blockedTaskID(blockedOperation) == id || pending.taskIDsNeedingReview.contains(id)
+    }
     var presentationWorkspace: Workspace? {
         workspace.map { TaskCompletionPresentation.workspace($0, operations: pending, blocked: blockedOperation, feedback: completionFeedback) }
     }
     func completionStatus(for task: FTTask) -> String {
-        if TaskCompletionPresentation.blockedTaskID(blockedOperation) == task.id {
+        if isTaskPaused(task.id) {
             return workspace?.tasks.first(where: { $0.id == task.id })?.status ?? task.status
         }
         return completionFeedback[task.id]?.status ?? TaskCompletionPresentation.task(task, operations: pending, blocked: blockedOperation).status
@@ -79,7 +88,7 @@ import Security
     func canComplete(_ task: FTTask, in displayedWorkspace: Workspace? = nil) -> Bool {
         let current = displayedWorkspace ?? presentationWorkspace ?? workspace
         return task.deletedAt == nil && task.status != "archived" && completionFeedback[task.id] == nil
-            && TaskCompletionPresentation.blockedTaskID(blockedOperation) != task.id
+            && !isTaskPaused(task.id)
             && (completionStatus(for: task) == "done" || !(current?.hasUnfinishedPrerequisites(for: task) ?? false))
     }
     func connectLiveWorkspace() {
@@ -110,12 +119,7 @@ import Security
             sectionReselectionIDs["today"] = UUID()
         }
     }
-    func start() async {
-        guard !started else { return }; started = true
-        loadStoredWorkspace()
-        await sync()
-        synchronizeDeviceTimeZone()
-    }
+    func start() { loadStoredWorkspace() }
     private func loadStoredWorkspace() {
         guard !loaded else { return }; loaded = true
         NativeSyncLog.record(SharedStorage.extensionsAvailable ? "storage_app_group" : "storage_app_private")
@@ -210,6 +214,7 @@ import Security
         guard session != nil, !updatingSuggestions, suggestionRefreshTask == nil else { return }
         if suggestions == nil { suggestions = loadSuggestionCache() }
         let requestedRevision = workspace?.revision
+        let workspaceIdentity = identity
         let refresh = Task<SuggestionResponse, Error> { @MainActor in
             do {
                 return try await authorized("api/native/suggestions", method: check ? "POST" : "GET", body: check ? ["action": .string("refresh"), "force": .bool(force)] : nil)
@@ -224,12 +229,12 @@ import Security
             let result = try await refresh.value
             // An explicit decision owns the next response; a background read
             // must never overwrite its accepted/dismissed state.
-            guard !updatingSuggestions else { return }
+            guard identity == workspaceIdentity, !updatingSuggestions else { return }
             suggestions = result; suggestionsConnected = true; suggestionsError = nil
             if check { lastSuggestionRevision = requestedRevision }
             saveSuggestionCache(result)
         } catch {
-            guard !updatingSuggestions else { return }
+            guard identity == workspaceIdentity, !updatingSuggestions else { return }
             if (error as? APIError)?.status == 404 { suggestions = nil; suggestionsError = nil }
             else if suggestions?.status.available == true { suggestionsError = error.localizedDescription }
             suggestionsConnected = false
@@ -259,7 +264,7 @@ import Security
             suggestions = result
             suggestionsConnected = true; suggestionsError = nil
             if let suggestions { saveSuggestionCache(suggestions) }
-            if action == "accept" { await sync() }
+            if action == "accept" { await sync(afterExternalChange: true) }
             return true
         } catch { suggestionsError = error.localizedDescription; return false }
     }
@@ -368,7 +373,9 @@ import Security
         }
     }
 
-    private func sendQueued(_ initial: PendingMutation) async throws -> MutationResult {
+    private struct TaskEditNeedsReview: Error {}
+
+    private func sendQueued(_ initial: PendingMutation, workspaceIdentity: String) async throws -> MutationResult {
         var operation = initial
         for attempt in 0..<3 {
             var body = operation.body; body["requestId"] = .string(operation.id)
@@ -378,130 +385,222 @@ import Security
                 guard TaskEditReconciliation.patch(operation) != nil,
                       case .string(let id) = operation.body["id"] else { throw failure }
                 let latest: Workspace = try await authorized("api/native/workspace")
+                guard identity == workspaceIdentity else { throw CancellationError() }
                 workspace = latest
-                guard let task = latest.tasks.first(where: { $0.id == id }) else { throw failure }
+                guard let task = latest.tasks.first(where: { $0.id == id }) else { throw TaskEditNeedsReview() }
                 switch TaskEditReconciliation.resolve(operation, latest: task) {
                 case .alreadyApplied:
                     NativeSyncLog.record("edit_already_applied", count: pending.count)
                     return MutationResult(state: latest, result: nil)
-                case .retry(let rebased) where attempt < 2:
-                    guard let index = pending.firstIndex(where: { $0.id == operation.id }) else { throw failure }
+                case .retry(let rebased):
+                    guard attempt < 2 else {
+                        throw APIError.response(503, "This task is still changing. Your edit is saved and will sync again.")
+                    }
+                    guard let index = pending.firstIndex(where: { $0.id == operation.id }) else { throw CancellationError() }
                     pending[index] = rebased
-                    guard persist() else { pending[index] = operation; throw failure }
+                    guard persist() else {
+                        pending[index] = operation
+                        throw APIError.response(0, storageError ?? "Could not save this edit on this device.")
+                    }
                     operation = rebased
                     NativeSyncLog.record("edit_rebased", count: pending.count)
-                default:
-                    NativeSyncLog.record("edit_needs_review", count: pending.count)
-                    throw APIError.response(409, "This task has newer changes. Review the saved task to choose which changes to apply. Your other saved changes are kept.")
+                case .review:
+                    throw TaskEditNeedsReview()
                 }
             }
         }
-        throw APIError.response(409, "This task is still changing. Review the saved edit before trying again.")
+        throw APIError.response(503, "Your workspace is busy. Your change is saved on this device.")
     }
 
-    func sync() async {
+    func refreshWorkspaceIfDue() async {
+        if let syncTask {
+            await syncTask.value
+        } else if hasChangesToSend || lastSyncAttempt.map({ $0.duration(to: .now) >= .seconds(5) }) != false {
+            await sync()
+        }
+    }
+
+    func sync(afterExternalChange: Bool = false) async {
         guard connected, !authorizing else { return }
-        guard !syncing else { syncRequested = true; return }
+        if let syncTask {
+            if afterExternalChange { workspaceRefreshRequested = true }
+            await syncTask.value
+            return
+        }
         syncing = true
+        let workspaceIdentity = identity
+        let task = Task { await performSync(workspaceIdentity: workspaceIdentity) }
+        syncTask = task
+        await task.value
+    }
+
+    private func performSync(workspaceIdentity: String) async {
         defer {
+            if identity == workspaceIdentity { lastSyncAttempt = .now }
             syncing = false
-            if syncRequested {
-                syncRequested = false
-                Task { await sync() }
-            }
+            syncTask = nil
         }
         do {
-            importSharedCaptures()
-            if !blockedMutation {
-                while let operation = pending.first {
-                    if captureReceipt?.id == operation.id { captureReceipt?.phase = .sending }
-                    if photoSaveReceipt?.id == operation.id { photoSaveReceipt?.phase = .sending }
-                    #if os(iOS)
-                    let receiptWorkspaceID = operation.sendsCaptureReceipt == true ? watchWorkspaceID : nil
-                    #endif
-                    do {
-                        let result = try await sendQueued(operation)
-                        var captured: [FTTask]?
-                        let reviewedGroup: String? = {
-                            if case .string("capture_tasks") = operation.body["action"], case .string(let group) = operation.body["captureGroupId"] { return group }
-                            return nil
-                        }()
-                        if operation.endpoint == "api/native/inbox" || reviewedGroup != nil {
-                            let group = reviewedGroup ?? photoCaptureGroup(operation.id)
-                            guard let confirmed = result.confirmedCapture(group: group) else {
-                                throw APIError.response(503, "Could not confirm the added tasks. Your request is safe on this device. Retry to check it without creating duplicates.")
-                            }
-                            if reviewedGroup != nil, case .array(let expected) = operation.body["captures"], confirmed.count != expected.count {
-                                throw APIError.response(503, "Could not confirm every reviewed task. Your drafts are safe on this device. Retry without creating duplicates.")
-                            }
-                            captured = confirmed
-                        }
-                        #if os(iOS)
-                        if let captured, let receiptWorkspaceID {
-                            guard watchWorkspaceID == receiptWorkspaceID, pending.first?.id == operation.id else { return }
-                            await ControlCaptureNotifications.showSavedReceipt(
-                                requestID: operation.id, workspaceID: receiptWorkspaceID, tasks: captured, workspace: result.state
-                            )
-                            guard watchWorkspaceID == receiptWorkspaceID, pending.first?.id == operation.id else { return }
-                        }
-                        #endif
-                        let beforeAcknowledgment = pending
-                        let acknowledged = pending.first ?? operation
-                        workspace = result.state; pending.removeFirst()
-                        if case .string(let id) = acknowledged.body["id"],
-                           let confirmed = result.state.tasks.first(where: { $0.id == id }) {
-                            pending = pending.map { TaskEditReconciliation.advance($0, after: acknowledged, confirmed: confirmed) }
-                        }
-                        guard persist() else {
-                            pending = beforeAcknowledgment
-                            throw APIError.response(0, storageError ?? "Could not save synchronization progress on this device.")
-                        }
-                        if reviewedGroup != nil {
-                            try? PhotoCaptureInbox.remove(operation.id)
-                            if photoSaveReceipt?.id == operation.id, let captured { photoSaveReceipt?.phase = .saved(captured) }
-                        }
-                        NativeSyncLog.record("mutation_saved", count: pending.count)
-                        #if os(iOS)
-                        if captured != nil { PhoneWatchCaptureRelay.shared.captureSaved(requestID: operation.id) }
-                        #endif
-                        if let captured, shortcutCaptureCounts[operation.id] != nil {
-                            shortcutCaptureCounts[operation.id] = captured.count
-                        }
-                        if let captured, captureReceipt?.id == operation.id {
-                            captureReceipt?.phase = .saved(captured)
-                            if captureText == captureReceipt?.source { captureText = "" }
-                        }
-                    } catch let failure as APIError {
-                        if failure.status == 409 || failure.status == 400 || (failure.status == 413 && operation.body["action"] == .string("capture_tasks")) { blockedMutation = true }
-                        #if os(iOS)
-                        if blockedMutation, let receiptWorkspaceID, watchWorkspaceID == receiptWorkspaceID,
-                           pending.first?.id == operation.id {
-                            ControlCaptureNotifications.showCaptureProblem(requestID: operation.id)
-                        }
-                        #endif
-                        throw failure
-                    }
-                }
-            }
-            workspace = try await authorized("api/native/workspace")
-            await refreshSuggestions(check: suggestions?.status.available == true && lastSuggestionRevision != workspace?.revision && selectedSection == "today")
-            openPendingTask()
-            lastSynced = .now; persist(); if !blockedMutation { error = storageError }; updateWidget()
+            repeat {
+                workspaceRefreshRequested = false
+                try await syncPass(workspaceIdentity: workspaceIdentity)
+                // New edits can arrive while a workspace read is in flight.
+            } while identity == workspaceIdentity && connected && (hasChangesToSend || workspaceRefreshRequested)
         } catch {
+            guard identity == workspaceIdentity else { return }
             NativeSyncLog.record("sync_failed", status: (error as? APIError)?.status, count: pending.count)
             self.error = error.localizedDescription
             if let receipt = captureReceipt, pending.contains(where: { $0.id == receipt.id }) {
-                captureReceipt?.phase = blockedMutation && pending.first?.id == receipt.id
+                captureReceipt?.phase = blockingMutationID == receipt.id
                     ? .needsAttention(error.localizedDescription) : .queued(error.localizedDescription)
             }
             if let receipt = photoSaveReceipt, pending.contains(where: { $0.id == receipt.id }) {
-                photoSaveReceipt?.phase = blockedMutation && pending.first?.id == receipt.id
+                photoSaveReceipt?.phase = blockingMutationID == receipt.id
                     ? .needsAttention(error.localizedDescription) : .queued(error.localizedDescription)
             }
             if (error as? APIError)?.status == 401 { connected = false }
-            if blockedMutation, let latest: Workspace = try? await authorized("api/native/workspace") { workspace = latest; persist() }
+            if blockedMutation, let latest: Workspace = try? await authorized("api/native/workspace"),
+               identity == workspaceIdentity, workspace != latest {
+                workspace = latest
+                persist()
+            }
         }
     }
+
+    private func syncPass(workspaceIdentity: String) async throws {
+        importSharedCaptures()
+        var receivedWorkspace = false
+        while !blockedMutation, let operation = pending.nextSendableMutation {
+            if captureReceipt?.id == operation.id { captureReceipt?.phase = .sending }
+            if photoSaveReceipt?.id == operation.id { photoSaveReceipt?.phase = .sending }
+            #if os(iOS)
+            let receiptWorkspaceID = operation.sendsCaptureReceipt == true ? watchWorkspaceID : nil
+            #endif
+            do {
+                let result = try await sendQueued(operation, workspaceIdentity: workspaceIdentity)
+                guard identity == workspaceIdentity else { throw CancellationError() }
+                var captured: [FTTask]?
+                let reviewedGroup: String? = {
+                    if case .string("capture_tasks") = operation.body["action"], case .string(let group) = operation.body["captureGroupId"] { return group }
+                    return nil
+                }()
+                if operation.endpoint == "api/native/inbox" || reviewedGroup != nil {
+                    let group = reviewedGroup ?? photoCaptureGroup(operation.id)
+                    guard let confirmed = result.confirmedCapture(group: group) else {
+                        throw APIError.response(503, "Could not confirm the added tasks. Your request is safe on this device. Retry to check it without creating duplicates.")
+                    }
+                    if reviewedGroup != nil, case .array(let expected) = operation.body["captures"], confirmed.count != expected.count {
+                        throw APIError.response(503, "Could not confirm every reviewed task. Your drafts are safe on this device. Retry without creating duplicates.")
+                    }
+                    captured = confirmed
+                }
+                #if os(iOS)
+                if let captured, let receiptWorkspaceID {
+                    await ControlCaptureNotifications.showSavedReceipt(
+                        requestID: operation.id, workspaceID: receiptWorkspaceID, tasks: captured, workspace: result.state
+                    )
+                }
+                #endif
+                guard identity == workspaceIdentity,
+                      let index = pending.firstIndex(where: { $0.id == operation.id }) else { throw CancellationError() }
+                let beforeAcknowledgment = pending
+                let acknowledged = pending.remove(at: index)
+                if workspace != result.state { workspace = result.state }
+                receivedWorkspace = true
+                if case .string(let id) = acknowledged.body["id"],
+                   let confirmed = result.state.tasks.first(where: { $0.id == id }) {
+                    for nextIndex in index..<pending.count {
+                        pending[nextIndex] = TaskEditReconciliation.advance(pending[nextIndex], after: acknowledged, confirmed: confirmed)
+                    }
+                }
+                guard persist() else {
+                    pending = beforeAcknowledgment
+                    throw APIError.response(0, storageError ?? "Could not save synchronization progress on this device.")
+                }
+                if reviewedGroup != nil {
+                    try? PhotoCaptureInbox.remove(operation.id)
+                    if photoSaveReceipt?.id == operation.id, let captured { photoSaveReceipt?.phase = .saved(captured) }
+                }
+                NativeSyncLog.record("mutation_saved", count: pending.count)
+                #if os(iOS)
+                if captured != nil { PhoneWatchCaptureRelay.shared.captureSaved(requestID: operation.id) }
+                #endif
+                if let captured, shortcutCaptureCounts[operation.id] != nil {
+                    shortcutCaptureCounts[operation.id] = captured.count
+                }
+                if let captured, captureReceipt?.id == operation.id {
+                    captureReceipt?.phase = .saved(captured)
+                    if captureText == captureReceipt?.source { captureText = "" }
+                }
+            } catch is TaskEditNeedsReview {
+                guard let index = pending.firstIndex(where: { $0.id == operation.id }) else { throw CancellationError() }
+                pending[index].needsTaskReview = true
+                guard persist() else {
+                    pending[index].needsTaskReview = nil
+                    throw APIError.response(0, storageError ?? "Could not save this edit on this device.")
+                }
+                if let id = pending[index].taskIDNeedingReview { completionFeedback.removeValue(forKey: id) }
+                receivedWorkspace = true
+                NativeSyncLog.record("edit_needs_review", count: pending.count)
+            } catch let failure as APIError {
+                guard identity == workspaceIdentity else { throw CancellationError() }
+                if failure.status == 409 || failure.status == 400 || (failure.status == 413 && operation.body["action"] == .string("capture_tasks")) {
+                    blockingMutationID = operation.id
+                }
+                #if os(iOS)
+                if blockingMutationID == operation.id, let receiptWorkspaceID, watchWorkspaceID == receiptWorkspaceID {
+                    ControlCaptureNotifications.showCaptureProblem(requestID: operation.id)
+                }
+                #endif
+                throw failure
+            }
+        }
+        // A successful mutation already returns the authoritative workspace.
+        if !receivedWorkspace {
+            let latest: Workspace = try await authorized("api/native/workspace")
+            guard identity == workspaceIdentity else { throw CancellationError() }
+            if workspace != latest || storageError != nil {
+                workspace = latest
+                persist()
+            }
+        }
+        try revisitSavedTaskEdits()
+        await refreshSuggestions(check: suggestions?.status.available == true && lastSuggestionRevision != workspace?.revision && selectedSection == "today")
+        guard identity == workspaceIdentity else { throw CancellationError() }
+        openPendingTask()
+        lastSynced = .now
+        if !blockedMutation { error = storageError }
+        updateWidget()
+    }
+
+    private func revisitSavedTaskEdits() throws {
+        guard let workspace else { return }
+        let previous = pending
+        var changed = false
+        for operation in previous where operation.id != taskConflict?.id {
+            guard let taskID = operation.taskIDNeedingReview,
+                  let latest = workspace.tasks.first(where: { $0.id == taskID }),
+                  let index = pending.firstIndex(where: { $0.id == operation.id }) else { continue }
+            switch TaskEditReconciliation.resolve(operation, latest: latest) {
+            case .alreadyApplied:
+                pending.remove(at: index)
+                for nextIndex in index..<pending.count {
+                    pending[nextIndex] = TaskEditReconciliation.advance(pending[nextIndex], after: operation, confirmed: latest)
+                }
+            case .retry(var rebased):
+                rebased.needsTaskReview = nil
+                pending[index] = rebased
+            case .review:
+                continue
+            }
+            changed = true
+        }
+        if changed, !persist() {
+            pending = previous
+            throw APIError.response(0, storageError ?? "Could not save this edit on this device.")
+        }
+    }
+
     func focusCapture() {
         guard selectedTask == nil else { return }
         captureFocused = true
@@ -521,13 +620,14 @@ import Security
         if !another { captureFocused = false }
     }
     func editBlockedCapture() {
-        guard blockedMutation, let receipt = captureReceipt, pending.first?.id == receipt.id else { return }
+        guard !syncing, let receipt = captureReceipt, blockingMutationID == receipt.id,
+              let index = pending.firstIndex(where: { $0.id == receipt.id }) else { return }
         // Only a rejected (400/409) request can be edited. Transport failures
         // retain the same request ID until its committed result is confirmed.
-        let removed = pending.removeFirst()
-        guard persist() else { pending.insert(removed, at: 0); return }
+        let removed = pending.remove(at: index)
+        guard persist() else { pending.insert(removed, at: index); return }
         captureText = receipt.source; captureReceipt = nil
-        blockedMutation = false; error = storageError
+        blockingMutationID = nil; error = storageError
         Task { await sync() }
     }
     func synchronizeDeviceTimeZone() {
@@ -568,7 +668,7 @@ import Security
             if !syncing { break }
         }
         if let count = shortcutCaptureCounts[operation.id], count >= 0 { return count }
-        if blockedMutation, pending.first?.id == operation.id {
+        if blockingMutationID == operation.id {
             throw APIError.response(400, error ?? "This request needs review. It is saved on this device.")
         }
         return nil
@@ -598,7 +698,7 @@ import Security
         // workspace sync finishes and the queued capture gets its turn.
         for _ in 0..<200 {
             guard pending.contains(where: { $0.id == operation.id }),
-                  !(blockedMutation && pending.first?.id == operation.id),
+                  blockingMutationID != operation.id,
                   !Task.isCancelled else { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -650,7 +750,7 @@ import Security
     }
 
     func watchCaptureFailure(for request: WatchCaptureRequest) -> String? {
-        guard blockedMutation, pending.first?.id == request.id else { return nil }
+        guard blockingMutationID == request.id else { return nil }
         return error ?? "This capture needs attention in Followthrough on your iPhone. Your request is saved."
     }
 
@@ -713,7 +813,9 @@ import Security
         ControlCapturePreview.publish(controlCapturePreview())
         await sync()
         guard target.workspaceID == watchWorkspaceID else { throw WatchCaptureError.accountChanged }
-        if blockedMutation, pending.first?.id == requestID { throw WatchTaskActionError.stale }
+        if blockingMutationID == requestID || pending.contains(where: { $0.id == requestID && $0.taskIDNeedingReview != nil }) {
+            throw WatchTaskActionError.stale
+        }
         return !pending.contains { $0.id == requestID }
     }
 
@@ -804,10 +906,11 @@ import Security
         } else { for _ in 0..<7 { day = calendar.date(byAdding:.day,value:1,to:day)!; if workspace.settings.workDays.contains(calendar.component(.weekday,from:day)-1) { break } } }
         return updateTask(task, fields:["notBefore":.string(workspace.day(day))])
     }
-    func discardFirstPending() {
-        guard !pending.isEmpty else { return }
-        let removed = pending.removeFirst()
-        guard persist() else { pending.insert(removed, at: 0); return }
+    func discardSavedChange(id: String) {
+        guard !syncing, let index = pending.firstIndex(where: { $0.id == id }),
+              blockingMutationID == id || pending[index].taskIDNeedingReview != nil else { return }
+        let removed = pending.remove(at: index)
+        guard persist() else { pending.insert(removed, at: index); return }
         #if os(iOS)
         if removed.sendsCaptureReceipt == true { ControlCaptureNotifications.removeCaptureStatus(requestID: removed.id) }
         #endif
@@ -815,19 +918,23 @@ import Security
             captureText = captureReceipt?.source ?? captureText
             captureReceipt = nil
         }
-        blockedMutation = false; error = nil; Task { await sync() }
+        if blockingMutationID == id { blockingMutationID = nil; error = storageError }
+        Task { await sync() }
     }
     var reviewableTaskConflict: TaskSyncConflict? {
-        guard blockedMutation, let operation = pending.first,
-              TaskEditReconciliation.patch(operation) != nil,
-              case .string(let id) = operation.body["id"],
-              let task = workspace?.tasks.first(where: { $0.id == id }),
-              task.deletedAt == nil, task.status != "archived" else { return nil }
-        return TaskSyncConflict(operation: operation, latest: task)
+        for operation in pending where operation.taskIDNeedingReview != nil || operation.id == blockingMutationID {
+            guard TaskEditReconciliation.patch(operation) != nil,
+                  case .string(let id) = operation.body["id"],
+                  let task = workspace?.tasks.first(where: { $0.id == id }),
+                  task.deletedAt == nil, task.status != "archived" else { continue }
+            return TaskSyncConflict(operation: operation, latest: task)
+        }
+        return nil
     }
     func reviewSavedTask() { taskConflict = reviewableTaskConflict }
     @discardableResult func resolveSavedTask(_ conflict: TaskSyncConflict, fields: Set<String>) -> Bool {
-        guard !syncing, let index = pending.firstIndex(where: { $0.id == conflict.id }) else { return false }
+        guard !syncing, let index = pending.firstIndex(where: { $0.id == conflict.id }),
+              pending[index].taskIDNeedingReview != nil || blockingMutationID == conflict.id else { return false }
         var patch = conflict.patch.filter { fields.contains($0.key) }
         let removed = pending[index]
         if patch.isEmpty {
@@ -843,12 +950,22 @@ import Security
             if patch.isEmpty { pending.insert(removed, at: index) } else { pending[index] = removed }
             return false
         }
-        taskConflict = nil; blockedMutation = false; error = storageError
+        taskConflict = nil
+        if blockingMutationID == conflict.id { blockingMutationID = nil; error = storageError }
         NativeSyncLog.record("edit_review_resolved", count: pending.count)
         Task { await sync() }
         return true
     }
-    func retry() { blockedMutation = false; Task { await sync() } }
+    func retry() {
+        guard !syncing else { return }
+        if pending.contains(where: { $0.taskIDNeedingReview != nil }) {
+            let previous = pending
+            for index in pending.indices { pending[index].needsTaskReview = nil }
+            guard persist() else { pending = previous; return }
+        }
+        blockingMutationID = nil
+        Task { await sync() }
+    }
     func disconnect() async {
         do {
             let _: [String: Bool] = try await client.send("api/native/session",method:"DELETE",token:try await access())
@@ -864,12 +981,14 @@ import Security
         suggestionAcceptanceFeedback = [:]
         lastSuggestionRevision = nil
         try? FileManager.default.removeItem(at: suggestionCacheURL)
-        workspace = nil; pending = []; error = nil; blockedMutation = false; completionFeedback = [:]
+        workspace = nil; pending = []; error = nil; blockingMutationID = nil; completionFeedback = [:]
         acceptedWatchActions = []
         selectedSection = "today"; selectedTask = nil; taskConflict = nil; captureFocused = false; captureText = ""; captureReceipt = nil
         pendingTaskID = nil
         photoCaptures = []; photoReviewPresented = false; reviewingPhotoID = nil; photoSaveReceipt = nil; photoReviewError = nil
-        syncRequested = false
+        workspaceRefreshRequested = false
+        lastSyncAttempt = nil
+        lastSynced = nil
         try? FileManager.default.removeItem(at:cacheURL); try? FileManager.default.removeItem(at:queueURL)
         #if os(iOS)
         ControlCapturePreview.publish(nil)
@@ -1001,16 +1120,17 @@ import Security
         blockedOperation?.body["action"] == .string("capture_tasks")
     }
     func editRejectedPhotoDrafts() {
-        guard !syncing, hasRejectedPhotoDrafts, let operation = pending.first else { return }
+        guard !syncing, hasRejectedPhotoDrafts, let operation = blockedOperation,
+              let index = pending.firstIndex(where: { $0.id == operation.id }) else { return }
         do {
             guard var intake = try PhotoCaptureInbox.load(identity: identity).first(where: { $0.id == operation.id }) else {
                 throw PhotoCaptureError.message("Could not reopen the saved photo tasks.")
             }
             intake.approvedInShareSheet = nil
             try PhotoCaptureInbox.save(intake)
-            pending.removeFirst()
-            guard persist() else { pending.insert(operation, at: 0); return }
-            blockedMutation = false
+            pending.remove(at: index)
+            guard persist() else { pending.insert(operation, at: index); return }
+            blockingMutationID = nil
             photoSaveReceipt = nil
             photoReviewError = nil
             importPhotoCaptures()

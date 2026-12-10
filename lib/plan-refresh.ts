@@ -4,12 +4,16 @@ export const CALENDAR_SYNC_INTERVAL = 60_000;
 
 export function createPlanRefresh({
   canRun,
+  calendarSyncEnabled = () => true,
+  backgroundSyncHealthy = () => false,
   refresh,
   syncCalendars,
   onError,
   now = Date.now,
 }: {
   canRun: () => boolean;
+  calendarSyncEnabled?: () => boolean;
+  backgroundSyncHealthy?: () => boolean;
   refresh: () => Promise<unknown>;
   syncCalendars: () => Promise<unknown>;
   onError: (error: unknown) => void;
@@ -36,7 +40,11 @@ export function createPlanRefresh({
 
   async function syncIfDue() {
     if (!runnable() || syncing) return;
-    if (!syncRequested && now() - lastSyncAttempt < CALENDAR_SYNC_INTERVAL)
+    if (!calendarSyncEnabled()) {
+      syncRequested = false;
+      return;
+    }
+    if (!syncRequested && (backgroundSyncHealthy() || now() - lastSyncAttempt < CALENDAR_SYNC_INTERVAL))
       return;
     syncRequested = false;
     syncing = true;
@@ -57,6 +65,9 @@ export function createPlanRefresh({
     tick() {
       void refreshPlan();
       void syncIfDue();
+    },
+    focused() {
+      void refreshPlan();
     },
     changed() {
       syncRequested = true;

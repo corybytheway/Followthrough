@@ -139,3 +139,52 @@ void test('leaving the page stops queued updates and slow reads cannot overlap',
   assert.equal(reads, 1);
   assert.equal(syncs, 1);
 });
+
+void test('focus refreshes the workspace without requesting calendar publication', async () => {
+  let reads = 0, syncs = 0;
+  const updates = createPlanRefresh({
+    canRun: () => true,
+    refresh: async () => { reads++; },
+    syncCalendars: async () => { syncs++; },
+    onError: (error) => { throw error; },
+  });
+  updates.focused();
+  updates.focused();
+  await setImmediate();
+  updates.focused();
+  await setImmediate();
+  assert.equal(reads, 2);
+  assert.equal(syncs, 0);
+  updates.stop();
+});
+
+void test('idle tabs defer to healthy background sync and resume only when enabled', async () => {
+  let healthy = true, enabled = true, time = 0, syncs = 0;
+  const updates = createPlanRefresh({
+    canRun: () => true,
+    calendarSyncEnabled: () => enabled,
+    backgroundSyncHealthy: () => healthy,
+    now: () => time,
+    refresh: async () => {},
+    syncCalendars: async () => { syncs++; },
+    onError: (error) => { throw error; },
+  });
+  updates.tick();
+  await setImmediate();
+  assert.equal(syncs, 0);
+  updates.changed();
+  await setImmediate();
+  assert.equal(syncs, 1);
+  time = 90_000;
+  healthy = false;
+  enabled = false;
+  updates.tick();
+  updates.changed();
+  await setImmediate();
+  assert.equal(syncs, 1);
+  enabled = true;
+  updates.tick();
+  await setImmediate();
+  assert.equal(syncs, 2);
+  updates.stop();
+});

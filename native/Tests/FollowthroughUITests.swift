@@ -994,9 +994,10 @@ final class FollowthroughUITests: XCTestCase {
         review()
         XCTAssertTrue(app.switches["resolveField_notes"].exists)
         XCTAssertTrue(app.switches["resolveField_priority"].exists)
-        record("Sync recovery 01 legacy field review three edits queued")
+        record("Sync recovery 01 unrelated edits save while legacy edit waits")
         let beforeCancel = try savedOperations()
-        XCTAssertEqual(beforeCancel.count, 3)
+        XCTAssertEqual(beforeCancel.map { $0["id"] as? String }, [firstQueue[0]["id"] as? String])
+        XCTAssertEqual(beforeCancel.first?["needsTaskReview"] as? Bool, true)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(NSArray(array: try savedOperations()).isEqual(to: beforeCancel), "Cancel preserves every queued edit.")
         record("Sync recovery 02 cancelled review preserves queue")
@@ -1023,16 +1024,24 @@ final class FollowthroughUITests: XCTestCase {
         record("Sync recovery 04 queue drained independent edit preserved")
         tasks = try (0..<3).map { try task(savedTasks, $0) }
         _ = try await workspace(["action": "update_task", "id": ids[0], "task": ["notes": "Concurrent same-field value"]])
-        let secondQueue = [operation(0, patch: ["notes": "Second saved intent"], modern: true), operation(1, patch: ["remainingMinutes": 25], modern: true), operation(2, patch: ["priority": "low"], modern: true)]
+        let secondQueue = [operation(0, patch: ["notes": "Second saved intent"], modern: true),
+                           operation(0, patch: ["priority": "top"], modern: true),
+                           operation(1, patch: ["remainingMinutes": 25], modern: true),
+                           operation(2, patch: ["priority": "low"], modern: true)]
         try await inject(secondQueue)
         review()
-        XCTAssertEqual(try savedOperations().count, 3)
+        XCTAssertEqual(try savedOperations().map { $0["id"] as? String }, secondQueue.prefix(2).map { $0["id"] as? String })
+        app.terminate()
+        try launchAuthenticated()
+        review()
+        XCTAssertEqual(try savedOperations().count, 2)
         let blocked = try await workspace()
         let blockedTasks = try XCTUnwrap(blocked["tasks"] as? [[String: Any]])
         XCTAssertEqual(try task(blockedTasks, 0)["notes"] as? String, "Concurrent same-field value")
-        XCTAssertEqual(try task(blockedTasks, 1)["remainingMinutes"] as? Int, 30)
-        XCTAssertEqual(try task(blockedTasks, 2)["priority"] as? String, "high")
-        record("Sync recovery 05 true same-field conflict stays blocked")
+        XCTAssertEqual(try task(blockedTasks, 0)["priority"] as? String, "medium")
+        XCTAssertEqual(try task(blockedTasks, 1)["remainingMinutes"] as? Int, 25)
+        XCTAssertEqual(try task(blockedTasks, 2)["priority"] as? String, "low")
+        record("Sync recovery 05 same-task edits survive restart while others save")
         app.buttons["applySavedTaskChanges"].tap()
         if app.otherElements["PopoverDismissRegion"].exists { app.otherElements["PopoverDismissRegion"].tap() }
         waitQuiet()
@@ -1040,6 +1049,7 @@ final class FollowthroughUITests: XCTestCase {
         let final = try await workspace()
         let finalTasks = try XCTUnwrap(final["tasks"] as? [[String: Any]])
         XCTAssertEqual(try task(finalTasks, 0)["notes"] as? String, "Second saved intent")
+        XCTAssertEqual(try task(finalTasks, 0)["priority"] as? String, "top")
         XCTAssertEqual(try task(finalTasks, 1)["remainingMinutes"] as? Int, 25)
         XCTAssertEqual(try task(finalTasks, 2)["priority"] as? String, "low")
         record("Sync recovery 06 explicit resolution drains remaining edits")
@@ -1049,7 +1059,7 @@ final class FollowthroughUITests: XCTestCase {
         let originals = try XCTUnwrap(initial["tasks"] as? [[String: Any]])
         XCTAssertTrue(NSArray(array: try XCTUnwrap(restored["tasks"] as? [[String: Any]]).filter { !ids.contains($0["id"] as? String ?? "") }).isEqual(to: originals))
         XCTAssertTrue(NSDictionary(dictionary: try XCTUnwrap(restored["settings"] as? [String: Any])).isEqual(to: try XCTUnwrap(initial["settings"] as? [String: Any])))
-        try JSONSerialization.data(withJSONObject: ["ids": ids, "firstQueueCount": 3, "secondQueueCount": 3, "cancelPreservedExactQueue": true, "selectiveApplyPreservedServerPriority": true, "independentRebasePreservedConcurrentTitle": true, "alreadyAppliedDrained": true, "sameFieldConflictRequiredReview": true, "allOriginalObjectsPreserved": true], options: [.prettyPrinted, .sortedKeys]).write(to: evidence.appendingPathComponent("sync-recovery-readback.json"))
+        try JSONSerialization.data(withJSONObject: ["ids": ids, "firstQueueCount": firstQueue.count, "secondQueueCount": secondQueue.count, "cancelPreservedExactQueue": true, "selectiveApplyPreservedServerPriority": true, "independentRebasePreservedConcurrentTitle": true, "alreadyAppliedDrained": true, "sameFieldConflictRequiredReview": true, "allOriginalObjectsPreserved": true], options: [.prettyPrinted, .sortedKeys]).write(to: evidence.appendingPathComponent("sync-recovery-readback.json"))
     }
 
     func testSearchExcerptAndQuietSaveStatusKeepLayoutStable() async throws {

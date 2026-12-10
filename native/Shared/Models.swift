@@ -207,7 +207,7 @@ struct FTSettings: Codable, Hashable, Sendable {
     var maxBlockMinutes: Int; var breakEveryMinutes: Int; var breakMinutes: Int
     var aiAssistant: String? = nil
 }
-struct Workspace: Codable, Sendable {
+struct Workspace: Codable, Equatable, Sendable {
     var projects: [FTProject]; var tasks: [FTTask]; var busy: [FTBusy]; var blocks: [FTBlock]
     var settings: FTSettings; var plannedAt: String?; var currentDate: String; var revision: Int; var warnings: [FTWarning]
     var projectsAlphabetically: [FTProject] { projects.sorted(by: FTProject.alphabetically) }
@@ -271,7 +271,27 @@ struct PendingMutation: Codable, Identifiable, Sendable {
     var createdAt = Date()
     var baseTask: FTTask?
     var sendsCaptureReceipt: Bool? = nil
+    // Optional so an outbox written before conflict review was supported still loads.
+    var needsTaskReview: Bool? = nil
+
+    var taskIDNeedingReview: String? {
+        guard needsTaskReview == true, case .string(let id) = body["id"] else { return nil }
+        return id
+    }
 }
+
+extension Array where Element == PendingMutation {
+    var taskIDsNeedingReview: Set<String> { Set(compactMap(\.taskIDNeedingReview)) }
+
+    var nextSendableMutation: PendingMutation? {
+        let pausedTasks = taskIDsNeedingReview
+        return first { operation in
+            guard case .string(let id) = operation.body["id"] else { return true }
+            return !pausedTasks.contains(id)
+        }
+    }
+}
+
 struct MutationResult: Decodable, Sendable {
     struct Result: Decodable, Sendable { var tasks: [FTTask]? }
     var state: Workspace
@@ -500,7 +520,11 @@ enum TaskEditReconciliation {
         }
         guard let data = try? JSONEncoder().encode(JSONValue.object(baseline)),
               let advanced = try? JSONDecoder().decode(FTTask.self, from: data) else { return next }
-        var next = next; next.baseTask = advanced
+        var next = next
+        next.baseTask = advanced
+        // Use the acknowledged version immediately if the same merge check
+        // would accept it after a 409. Keep the proven baseline for later edits.
+        if case .retry(let rebased) = resolve(next, latest: confirmed) { next.body = rebased.body }
         return next
     }
 
@@ -517,9 +541,17 @@ enum TaskEditReconciliation {
         // Do not change the lifecycle of a task that was completed/reopened on
         // another device while a different edit was waiting locally.
         guard latest.status == base.status || patch["status"] == .string(latest.status) else { return .review }
-        guard patch.allSatisfy({ key, value in
+        // These fields affect one another during validation and scheduling.
+        let relatedFields = [
+            ["estimateMinutes", "remainingMinutes", "estimateProvisional", "splitPreference", "splittable"],
+            ["dueDate", "notBefore"],
+            ["status", "blockers"]
+        ]
+        var compared = Set(patch.keys)
+        for group in relatedFields where !compared.isDisjoint(with: group) { compared.formUnion(group) }
+        guard compared.allSatisfy({ key in
             let now = current[key] ?? .null
-            return now == (original[key] ?? .null) || now == value
+            return now == (original[key] ?? .null) || now == patch[key]
         }) else { return .review }
         var retry = operation
         var fields = patch
@@ -553,7 +585,11 @@ enum TaskCompletionPresentation {
         return id
     }
     static func task(_ task: FTTask, operations: [PendingMutation], blocked: PendingMutation?) -> FTTask {
-        guard task.deletedAt == nil, task.status != "archived", blockedTaskID(blocked) != task.id else { return task }
+        let blockedIDs = operations.taskIDsNeedingReview.union(blockedTaskID(blocked).map { [$0] } ?? [])
+        return projectedTask(task, operations: operations, blockedIDs: blockedIDs)
+    }
+    private static func projectedTask(_ task: FTTask, operations: [PendingMutation], blockedIDs: Set<String>) -> FTTask {
+        guard task.deletedAt == nil, task.status != "archived", !blockedIDs.contains(task.id) else { return task }
         var result = task
         for operation in operations where operation.endpoint == "api/native/workspace" && operation.body["action"] == .string("update_task") && operation.body["id"] == .string(task.id) {
             guard let fields = TaskEditReconciliation.patch(operation), case .string(let status) = fields["status"], ["ready", "waiting", "done"].contains(status) else { continue }
@@ -567,10 +603,10 @@ enum TaskCompletionPresentation {
     }
     static func workspace(_ workspace: Workspace, operations: [PendingMutation], blocked: PendingMutation?, feedback: [String: TaskCompletionFeedback]) -> Workspace {
         var result = workspace
-        let blockedID = blockedTaskID(blocked)
+        let blockedIDs = operations.taskIDsNeedingReview.union(blockedTaskID(blocked).map { [$0] } ?? [])
         result.tasks = workspace.tasks.map { task in
-            var result = Self.task(task, operations: operations, blocked: blocked)
-            if task.deletedAt == nil, task.status != "archived", blockedID != task.id, let held = feedback[task.id] {
+            var result = projectedTask(task, operations: operations, blockedIDs: blockedIDs)
+            if task.deletedAt == nil, task.status != "archived", !blockedIDs.contains(task.id), let held = feedback[task.id] {
                 // Keep the row in place long enough to see the checkmark, even
                 // if a fast response has already completed/reordered the task.
                 result.status = held.before.status
@@ -580,7 +616,7 @@ enum TaskCompletionPresentation {
         }
         let active = Set(result.tasks.filter(\.active).map(\.id))
         let existing = Set(result.blocks.map(\.id))
-        result.blocks += feedback.values.filter { blockedID != $0.before.id }.flatMap(\.blocks).filter { !existing.contains($0.id) }
+        result.blocks += feedback.values.filter { !blockedIDs.contains($0.before.id) }.flatMap(\.blocks).filter { !existing.contains($0.id) }
         result.blocks = result.blocks.filter { active.contains($0.taskId) }
         return result
     }
