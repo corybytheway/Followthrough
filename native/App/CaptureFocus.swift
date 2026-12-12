@@ -57,6 +57,16 @@ import Carbon
 /// App-owned status item and shortcut survive closing the workspace window.
 @MainActor @Observable final class MacMenuBarCapture: NSObject {
     static let visibleDefaultsKey = "followthrough.menuBar.visible"
+    static let upNextDefaultsKey = "followthrough.menuBar.showUpNext"
+    static let characterLimitDefaultsKey = "followthrough.menuBar.characterLimit"
+    @ObservationIgnored var characterLimit = MenuBarUpNext.defaultCharacterLimit {
+        didSet { updateButtonTitle() }
+    }
+    private(set) var showsUpNext = false
+    private(set) var upNext: MenuBarUpNext?
+    @ObservationIgnored private weak var store: WorkspaceStore?
+    @ObservationIgnored private var countdownTimer: Timer?
+    @ObservationIgnored private var closedWindowSync: Task<Void, Never>?
     private(set) var focusRequestID = 0
     var isShown: Bool { popover.isShown }
     @ObservationIgnored private var statusItem: NSStatusItem?
@@ -65,12 +75,18 @@ import Carbon
 
     func install(store: WorkspaceStore, openMainWindow: @escaping () -> Void) {
         guard statusItem == nil else { return }
+        self.store = store
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem = item
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
         item.button?.setAccessibilityLabel("Followthrough")
         item.button?.setAccessibilityIdentifier("followthroughMenuBar")
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshClock),
+            name: NSWorkspace.didWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshClock),
+            name: .NSSystemClockDidChange, object: nil)
+        observeSchedule()
         popover.behavior = .transient
         popover.animates = false
         makeContent = { [weak self] in
@@ -88,9 +104,56 @@ import Carbon
         statusItem?.button?.image = monochrome ? MenuBarIconAppearance.monochromeImage : MenuBarIconAppearance.mintImage
     }
 
-    func updateVisibility(_ visible: Bool) {
+    func updateVisibility(_ visible: Bool, showUpNext: Bool) {
         if !visible { popover.performClose(nil) }
+        showsUpNext = visible && showUpNext
         statusItem?.isVisible = visible
+    }
+
+    // The window owns the normal sync loop. Keep it going only while a
+    // visible countdown needs schedule changes after the window closes.
+    func workspaceVisibilityChanged(_ visible: Bool) {
+        closedWindowSync?.cancel()
+        closedWindowSync = nil
+        if !visible, showsUpNext, let store {
+            closedWindowSync = Task { await store.syncPeriodically() }
+        }
+    }
+
+    private func observeSchedule() {
+        let workspace = withObservationTracking {
+            showsUpNext ? store?.presentationWorkspace : nil
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeSchedule() }
+        }
+        renderUpNext(workspace)
+    }
+
+    @objc private func refreshClock() {
+        guard showsUpNext else { return }
+        renderUpNext(store?.presentationWorkspace)
+    }
+
+    private func updateButtonTitle() {
+        statusItem?.button?.title = upNext?.title(characterLimit: characterLimit) ?? ""
+    }
+
+    private func renderUpNext(_ workspace: Workspace?) {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        let entry = workspace.flatMap { MenuBarUpNext(workspace: $0, now: .now) }
+        if let entry {
+            let timer = Timer(fireAt: entry.refreshAt, interval: 0, target: self,
+                              selector: #selector(refreshClock), userInfo: nil, repeats: false)
+            RunLoop.main.add(timer, forMode: .common)
+            countdownTimer = timer
+        }
+        guard upNext != entry, let button = statusItem?.button else { return }
+        upNext = entry
+        updateButtonTitle()
+        button.imagePosition = entry == nil ? .imageOnly : .imageLeading
+        button.toolTip = entry?.fullTitle
+        button.setAccessibilityLabel(entry.map { "Followthrough, \($0.fullTitle)" } ?? "Followthrough")
     }
 
     func showCapture() {
@@ -118,6 +181,8 @@ struct MacCaptureShortcutHost: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(MenuBarIconAppearance.monochromeDefaultsKey) private var monochrome = false
     @AppStorage(MacMenuBarCapture.visibleDefaultsKey) private var showInMenuBar = true
+    @AppStorage(MacMenuBarCapture.upNextDefaultsKey) private var showUpNext = false
+    @AppStorage(MacMenuBarCapture.characterLimitDefaultsKey) private var characterLimit = MenuBarUpNext.defaultCharacterLimit
 
     var body: some View {
         Color.clear
@@ -133,7 +198,7 @@ struct MacCaptureShortcutHost: View {
                                                        completionHandler: nil)
                 }
                 menuBar.updateIcon(monochrome: monochrome)
-                menuBar.updateVisibility(showInMenuBar)
+                menuBar.updateVisibility(showInMenuBar, showUpNext: showUpNext)
                 shortcut.onCapture = { [menuBar, store] in
                     let app = NSApplication.shared
                     let visible = UserDefaults.standard.object(forKey: MacMenuBarCapture.visibleDefaultsKey) as? Bool ?? true
@@ -150,7 +215,11 @@ struct MacCaptureShortcutHost: View {
                 shortcut.register()
             }
             .onChange(of: monochrome) { _, value in menuBar.updateIcon(monochrome: value) }
-            .onChange(of: showInMenuBar) { _, value in menuBar.updateVisibility(value) }
+            .onChange(of: showInMenuBar) { _, value in menuBar.updateVisibility(value, showUpNext: showUpNext) }
+            .onChange(of: showUpNext) { _, value in menuBar.updateVisibility(showInMenuBar, showUpNext: value) }
+            .onChange(of: characterLimit, initial: true) { _, value in menuBar.characterLimit = value }
+            .onAppear { menuBar.workspaceVisibilityChanged(true) }
+            .onDisappear { menuBar.workspaceVisibilityChanged(false) }
     }
 }
 
