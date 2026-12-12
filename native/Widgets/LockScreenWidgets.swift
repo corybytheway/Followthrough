@@ -38,19 +38,22 @@ private struct NextUpProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (NextUpEntry) -> Void) {
-        completion(context.isPreview ? placeholder(in: context) : currentEntry())
+        let now = Date.now
+        completion(context.isPreview ? placeholder(in: context) : entry(at: now, plan: SharedStorage.widgetPlan()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NextUpEntry>) -> Void) {
-        let entry = currentEntry()
-        completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(900))))
+        let now = Date.now, plan = SharedStorage.widgetPlan()
+        let dates = plan?.timelineDates(from: now) ?? [now]
+        let entries = dates.map { entry(at: $0, plan: plan) }
+        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(900))))
     }
 
-    private func currentEntry() -> NextUpEntry {
-        let preview = SharedStorage.preview()
+    private func entry(at date: Date, plan: WidgetPlan?) -> NextUpEntry {
+        let preview = plan?.preview(at: date)
         if let preview, let taskID = preview.taskId, !taskID.isEmpty {
             return NextUpEntry(
-                date: .now,
+                date: date,
                 status: "Next task available",
                 taskID: taskID,
                 taskTitle: preview.title.isEmpty ? nil : preview.title,
@@ -58,9 +61,9 @@ private struct NextUpProvider: TimelineProvider {
             )
         }
         if preview?.hasSyncedWorkspace == true {
-            return NextUpEntry(date: .now, status: "No next task")
+            return NextUpEntry(date: date, status: "No next task")
         }
-        return NextUpEntry(date: .now, status: "Open Followthrough")
+        return NextUpEntry(date: date, status: "Open Followthrough")
     }
 }
 

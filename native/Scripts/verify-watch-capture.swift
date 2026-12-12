@@ -33,20 +33,76 @@ import Foundation
             .init(id: task.id, title: task.title, project: nil, remainingMinutes: task.remainingMinutes,
                   updatedAt: task.updatedAt, canComplete: true)
         }
-        let snapshot = WatchPlanSnapshot.bounded(workspaceID: account, updatedAt: date("2026-10-30T15:00:00Z"),
-            blocks: blocks.map { block in
-                .init(task: watchTask(tasks.first { $0.id == block.taskId }!), start: block.startDate, end: block.endDate)
-            },
-            tasks: tasks.map(watchTask), timeZone: workspace.settings.timeZone, taskOrder: workspace.availableTasks.map(\.id))
+        let synced = date("2026-10-30T15:00:00Z")
+        let snapshot = workspace.watchSnapshot(workspaceID: account, now: synced)
         let decoded = try JSONDecoder().decode(WatchPlanSnapshot.self, from: JSONEncoder().encode(snapshot))
-        try check("The phone delivers its workspace time zone and Up next task order", decoded == snapshot && decoded.valid)
-        for stamp in ["2026-10-30T15:00:00Z", "2026-10-30T16:30:00Z", "2026-10-30T21:00:00Z",
-                      "2026-10-31T01:00:00Z", "2026-10-31T19:00:00Z", "2026-11-02T07:59:59Z", "2026-11-02T08:00:00Z"] {
+        let plan = WidgetPlan(workspace: workspace, now: synced, updatedAt: synced)
+        let cached = try JSONDecoder().decode(WidgetPlan.self, from: JSONEncoder().encode(plan))
+        try check("The phone delivers its time zone and revision", decoded == snapshot && decoded.valid && decoded.revision == 1)
+        try check("Both widget families and the complication schedule the same transitions",
+                  cached.timelineDates(from: synced) == decoded.timelineDates(from: synced))
+        // No further writes or network reads. Check against calendar expectations, not just each other.
+        let cases: [(String, String?)] = [
+            ("2026-10-30T15:00:00Z", low.id), ("2026-10-30T16:30:00Z", low.id),
+            ("2026-10-30T17:00:00Z", laterDeadline.id), ("2026-10-30T18:00:00Z", newer.id),
+            ("2026-10-30T19:00:00Z", tied.id), ("2026-10-30T20:00:00Z", first.id),
+            ("2026-10-30T21:00:00Z", nil), ("2026-10-31T01:00:00Z", nil),
+            ("2026-10-31T19:00:00Z", nil), ("2026-11-02T07:59:59Z", nil),
+            ("2026-11-02T08:00:00Z", low.id), ("2026-11-02T18:00:00Z", nil)
+        ]
+        for (stamp, expected) in cases {
             let now = date(stamp)
-            try check("Watch and menu bar agree at \(stamp)", decoded.next(at: now)?.task.id == workspace.todayTasks(at: now).first?.id)
+            let entry = cached.timelineDates(from: synced).last { $0 <= now }!
+            try check("Calendar, Mac, Watch and cached Lock/Home widgets agree at \(stamp)",
+                      workspace.nextScheduledTask(at: now)?.id == expected &&
+                      decoded.next(at: entry)?.task.id == expected && cached.preview(at: entry).taskId == expected)
         }
-        try check("Up next follows priority, deadline, creation and ID order before scheduled time",
-                  decoded.next(at: date("2026-10-30T16:30:00Z"))?.task.id == first.id)
+        let now = date("2026-10-30T16:30:00Z")
+        try check("Today retains its separate priority order", workspace.todayTasks(at: now).first?.id == first.id)
+        func checkPlan(_ label: String, _ state: Workspace, _ expected: String?) throws {
+            let watch = state.watchSnapshot(workspaceID: account, now: now)
+            let widget = WidgetPlan(workspace: state, now: now, updatedAt: now)
+            try check(label, state.nextScheduledTask(at: now)?.id == expected &&
+                      watch.next(at: now)?.task.id == expected && widget.preview(at: now).taskId == expected)
+        }
+        var legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
+        legacy.removeValue(forKey: "revision")
+        legacy["taskOrder"] = [first.id, low.id]
+        let old = try JSONDecoder().decode(WatchPlanSnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+        try check("Legacy Watch caches use calendar order and cannot replace a versioned plan",
+                  old.valid && old.next(at: now)?.task.id == low.id && !old.supersedes(decoded))
+        var split = workspace
+        split.blocks.append(FTBlock(id: "split", taskId: first.id, start: "2026-10-30T16:00:00Z", end: "2026-10-30T16:45:00Z"))
+        try checkPlan("Equal starts use a stable task ID tie-break independent of priority", split, first.id)
+        split.blocks.reverse()
+        try checkPlan("Reversing split sessions does not change the selection", split, first.id)
+        split.blocks.removeAll { $0.id == "split" }
+        split.blocks.append(FTBlock(id: "bad", taskId: first.id, start: "invalid", end: "2026-10-30T16:45:00Z"))
+        try checkPlan("Malformed sessions are ignored without losing the current block", split, low.id)
+        var moved = workspace
+        moved.blocks.reverse()
+        moved.blocks.removeAll { $0.id == low.id }
+        moved.revision += 1
+        try checkPlan("Replanned gap chooses the earliest remaining block, even in reverse order", moved, laterDeadline.id)
+        let newerPlan = moved.watchSnapshot(workspaceID: account, now: now)
+        try check("Delayed Watch deliveries cannot undo a newer revision",
+                  newerPlan.supersedes(decoded) && !workspace.watchSnapshot(workspaceID: account, now: now.addingTimeInterval(1)).supersedes(newerPlan))
+        let completion = PendingMutation(endpoint: "api/native/workspace",
+            body: ["action": .string("update_task"), "id": .string(low.id), "task": .object(["status": .string("done")])],
+            title: low.title, baseTask: low)
+        let offline = TaskCompletionPresentation.workspace(workspace, operations: [completion], blocked: nil, feedback: [:])
+        try checkPlan("Saved offline completion advances all surfaces", offline, laterDeadline.id)
+        let restored = TaskCompletionPresentation.workspace(workspace, operations: [completion], blocked: completion, feedback: [:])
+        try checkPlan("Rejected completion restores the server schedule", restored, low.id)
+        try check("An older reply for the same revision cannot overwrite an offline completion",
+                  !decoded.supersedes(offline.watchSnapshot(workspaceID: account, now: now)))
+        var completed = workspace
+        completed.tasks[0].status = "done"
+        completed.tasks[1].deletedAt = "2026-10-30T16:29:00Z"
+        completed.revision += 1
+        try checkPlan("After reconnect, completed and deleted tasks with lingering blocks are excluded", completed, newer.id)
+        completed.blocks = []
+        try checkPlan("An empty synced calendar clears all task links", completed, nil)
         try check("The Watch does not show Monday's task after Friday or on the weekend",
                   decoded.next(at: date("2026-10-31T01:00:00Z")) == nil && decoded.next(at: date("2026-10-31T19:00:00Z")) == nil)
         try check("Cached timelines advance at local midnight after the daylight-saving change",
@@ -59,9 +115,6 @@ import Foundation
         var invalid = decoded
         invalid.timeZone = "invalid"
         try check("Invalid workspace time zones are rejected", !invalid.valid)
-        invalid = decoded
-        invalid.taskOrder = [first.id, first.id]
-        try check("Duplicate ordering IDs are rejected", !invalid.valid)
     }
     static func main() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ft-watch-queue-" + UUID().uuidString)
@@ -171,11 +224,11 @@ import Foundation
                           estimateMinutes: 60, priority: .medium, dueDate: "2026-11-02", status: "ready")
         }
         let bounded = WatchPlanSnapshot.bounded(workspaceID: accountA, updatedAt: now, blocks: [current], tasks: oversizedTasks,
-                                               timeZone: "UTC", taskOrder: [task.id])
+                                               timeZone: "UTC", revision: 42)
         try check("Large task lists fit the account-bound transport without losing the total count",
                   bounded.valid && (try JSONEncoder().encode(bounded).count) <= 44_000
                   && bounded.totalTaskCount == 180 && bounded.listedTasks.count < 128 && bounded.next(at: now) == current
-                  && bounded.timeZone == "UTC" && bounded.taskOrder == [task.id])
+                  && bounded.timeZone == "UTC" && bounded.revision == 42)
         let boundedLink = WatchWorkspaceLink(workspaceID: accountA, plan: bounded)
         try check("The largest emitted task list passes the receiver's payload guard", WatchWorkspaceLink(message: boundedLink.message) == boundedLink)
         let completion = WatchCaptureResult(id: first.id, workspaceID: accountA, tasks: [detailedTask], totalTaskCount: 1)

@@ -213,7 +213,7 @@ import WidgetKit
         connected = workspaceID != nil
         phoneNeedsSignIn = workspaceID == nil
         if accountChanged || workspaceID == nil { plan = nil; sentActions = [:] }
-        if let latest = link.plan { plan = latest }
+        if let latest = link.plan, latest.supersedes(plan) { plan = latest }
         if let plan {
             sentActions = sentActions.filter { plan.task($0.key)?.updatedAt == $0.value }
         }

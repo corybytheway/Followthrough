@@ -144,10 +144,7 @@ import Security
             openPendingTask()
             NativeSyncLog.record("outbox_loaded", count: pending.count)
         }
-        publishWatchWorkspace()
-        #if os(iOS)
-        ControlCapturePreview.publish(controlCapturePreview())
-        #endif
+        updateWidget()
     }
     private var identity: String { server + ":" + (session?.ownerId ?? "") }
     var watchWorkspaceID: String? {
@@ -160,27 +157,14 @@ import Security
         // changes and the phone app has not been opened in the foreground.
         if connected { Task { await sync() } }
     }
-    var watchPlan: WatchPlanSnapshot? {
-        guard let workspaceID = watchWorkspaceID, let workspace else { return nil }
-        let blocks = workspace.blocks.filter { $0.endDate > .now }.sorted { $0.startDate < $1.startDate }
-        let upcoming = blocks.compactMap { block -> WatchPlanBlock? in
-            guard let task = workspace.tasks.first(where: { $0.id == block.taskId }), task.active else { return nil }
-            return WatchPlanBlock(task: watchTask(task, in: workspace), start: block.startDate, end: block.endDate)
-        }
-        return WatchPlanSnapshot.bounded(workspaceID: workspaceID,
-            updatedAt: lastSynced ?? Date.iso(workspace.plannedAt ?? "") ?? .now,
-            blocks: upcoming, tasks: workspace.tasksForList(includeCompleted: false).map { watchTask($0, in: workspace) },
-            timeZone: workspace.settings.timeZone, taskOrder: workspace.availableTasks.map(\.id))
+    // Include saved offline completions, without the temporary checkmark animation.
+    var upNextWorkspace: Workspace? {
+        guard let workspace, !pending.isEmpty else { return workspace }
+        return TaskCompletionPresentation.workspace(workspace, operations: pending, blocked: blockedOperation, feedback: [:])
     }
-    private func watchTask(_ task: FTTask, in workspace: Workspace) -> WatchPlanTask {
-        let project = workspace.project(task.projectId)
-        return WatchPlanTask(id: task.id, title: String(task.title.prefix(300)),
-            project: project.map { String($0.label.prefix(80)) },
-            remainingMinutes: task.remainingMinutes, updatedAt: task.updatedAt,
-            canComplete: !workspace.hasUnfinishedPrerequisites(for: task),
-            projectName: project.map { String($0.name.prefix(200)) }, projectColor: project?.color,
-            estimateMinutes: task.estimateMinutes, priority: WatchTaskPriority(rawValue: task.priority.rawValue),
-            dueDate: task.dueDate, status: task.status)
+    var watchPlan: WatchPlanSnapshot? {
+        guard let workspaceID = watchWorkspaceID else { return nil }
+        return upNextWorkspace?.watchSnapshot(workspaceID: workspaceID, now: .now)
     }
 
     private func publishWatchWorkspace() {
@@ -464,6 +448,7 @@ import Security
                 workspace = latest
                 persist()
             }
+            if identity == workspaceIdentity { updateWidget() }
         }
     }
 
@@ -746,7 +731,7 @@ import Security
         let group = "capture_" + SHA256.hash(data: Data(((session?.ownerId ?? "") + ":" + request.id).utf8)).map { String(format: "%02x", $0) }.joined()
         guard let tasks = MutationResult(state: workspace, result: nil).confirmedCapture(group: group) else { return nil }
         return WatchCaptureResult(id: request.id, workspaceID: request.workspaceID,
-            tasks: tasks.prefix(16).map { watchTask($0, in: workspace) }, totalTaskCount: tasks.count)
+            tasks: tasks.prefix(16).map(workspace.watchTask), totalTaskCount: tasks.count)
     }
 
     func watchCaptureFailure(for request: WatchCaptureRequest) -> String? {
@@ -821,7 +806,7 @@ import Security
 
     private func controlCapturePreview() -> ControlCapturePreview? {
         guard let workspace, let workspaceID = watchWorkspaceID,
-              let task = workspace.todayTasks.first, task.active,
+              let task = upNextWorkspace?.nextScheduledTask(), task.active,
               !pending.contains(where: { $0.body["id"] == .string(task.id) }) else { return nil }
 
         var actions: [ControlCaptureTaskAction] = []
@@ -852,6 +837,7 @@ import Security
         guard !authorizing else { error = "Finish connecting your workspace before saving a task."; return false }
         pending.append(operation)
         guard persist() else { pending.removeLast(); return false }
+        if TaskEditReconciliation.patch(operation)?["status"] != nil { updateWidget() }
         if startSync { Task { await sync() } }
         return true
     }
@@ -974,7 +960,7 @@ import Security
             // retain the session so disconnection cannot falsely report revocation.
             if (error as? APIError)?.status != 401 { self.error = "Connect to the server to disconnect this device securely. " + error.localizedDescription; return }
         }
-        Keychain.remove(server); session = nil; connected = false; clearLocalData(); updateWidget(); publishWatchWorkspace()
+        Keychain.remove(server); session = nil; connected = false; clearLocalData(); updateWidget()
     }
     private func clearLocalData() {
         suggestions = nil; suggestionsError = nil; suggestionsConnected = false
@@ -1163,15 +1149,10 @@ import Security
         }
     }
     private func updateWidget() {
-        let next = workspace?.todayTasks.first
-        SharedStorage.savePreview(.init(
-            title: next?.title ?? (connected ? "That’s it for today!" : "Open Followthrough"),
-            taskId: next?.id,
-            project: workspace?.project(next?.projectId)?.label,
-            remaining: next?.remainingLabel,
-            updatedAt: .now,
-            hasSyncedWorkspace: workspace != nil
-        ))
+        let now = Date.now
+        SharedStorage.saveWidgetPlan(upNextWorkspace.map {
+            WidgetPlan(workspace: $0, now: now, updatedAt: lastSynced ?? Date.iso($0.plannedAt ?? "") ?? now)
+        })
         #if os(iOS)
         ControlCapturePreview.publish(controlCapturePreview())
         #endif

@@ -55,7 +55,30 @@ For page-state regression tests, start `python3 native/Scripts/serve-page-state-
 
 For menu bar capture regressions, start `python3 native/Scripts/serve-menu-bar-capture-fixture.py`, then run the three `testMenuBarCapture…` tests in `FollowthroughMacUITests` with parallel testing disabled. The disposable loopback workspace on port 4527 checks repeated capture alongside an unsaved task editor, retry with the same request ID, correction after rejection, and the normal app receipt when no editor is open. Each launch uses separate local storage. While a task editor is open, capture results and retry/edit controls stay in the menu bar so its draft remains available.
 
-For Watch checks, compile `Shared/Models.swift`, `Shared/PhoneOutbox.swift`, `Shared/WatchPlan.swift`, `Shared/WatchCapture.swift`, `App/WatchTaskActionPolicy.swift`, and `Scripts/verify-watch-capture.swift` together with `swiftc -parse-as-library`, then run the executable. These checks use disposable files to cover account-bound delivery, restart recovery, queue migration, phone acknowledgment ownership, scheduled timeline transitions, graduated added time, and postponement workdays/time zones/deadlines. The Watch's Up next complication follows the menu bar: only unexpired blocks starting today in the workspace time zone qualify, and the app's priority/deadline task order chooses among them. Otherwise it shows “That’s it for today!” Future days remain cached, with local-midnight timeline entries to make their work eligible on the correct day. Regression checks compare the Watch directly with `Workspace.todayTasks(at:)`, including weekends, UTC midnight, and a daylight-saving transition. Opening the Watch app actively requests the paired phone’s account link and plan; **Connect to iPhone** retries it. Build **FollowthroughWatch** for the app and its embedded **FollowthroughWatchWidgets** extension. Real paired devices and watch-face placement are still required to verify delivery and complication interactions.
+### How Up Next stays aligned with the calendar
+
+The server's scheduled task blocks determine Up Next. No display is authoritative. In the workspace time zone, choose the earliest unexpired block starting today for an active task. At the exact end, advance to the next block even across a break. Exclude busy events, missing tasks, archived, deleted and completed tasks. If today has no remaining work, wait for local midnight before showing tomorrow's work. The Today list still uses priority and deadlines.
+
+| Surface | Data source and update timing |
+| --- | --- |
+| Mac menu bar | Uses the local workspace, including saved offline completions. Opening the popover requests a refresh through the existing sync coordinator. While open, it checks every minute and advances locally at schedule boundaries. |
+| iPhone Lock Screen Up Next and Home Screen widget | Both use the app's atomic App Group snapshot. The app writes up to 24 upcoming blocks and asks WidgetKit to reload after sync and saved status changes. Each timeline includes local midnight, starts and ends, with a reload requested after 15 minutes. |
+| Apple Watch Up next | The paired phone sends the same schedule through WatchConnectivity. The Watch saves an account-bound copy for its complication and rejects older same-account revisions or older publications of the same revision. The same timeline rules apply, subject to the Watch payload size limit. |
+
+Before the fix, the menu and Watch could pick a higher-priority afternoon task during a morning block. The phone widgets stored just that one task, so reloading the widget after the block ended could still show it. A delayed Watch reply could also replace a newer plan. With the shared selector, cached timelines advance without a network round trip. Remote edits still need a workspace sync and delivery, and the system controls when widgets redraw. Opening Followthrough rebuilds the cache after upgrading from a single-task preview.
+
+Run the cross-surface regression suite from `native/` with fictional data. It compares the menu selector, serialized widget timeline and Watch snapshot with explicit calendar expectations, including a daylight-saving weekend, rescheduling, offline completion and reconciliation.
+
+```sh
+swiftc -parse-as-library Shared/Models.swift Shared/UpNext.swift Shared/PhoneOutbox.swift \
+  Shared/WatchPlan.swift Shared/WatchCapture.swift App/WatchTaskActionPolicy.swift \
+  Scripts/verify-watch-capture.swift -o /tmp/verify-watch-capture
+/tmp/verify-watch-capture
+```
+
+The suite also covers account-bound delivery, restart recovery, queue migration, phone acknowledgment ownership, added time and postponement rules. Opening the Watch app actively requests the paired phone’s account link and plan; **Connect to iPhone** retries it. Build **FollowthroughWatch** for the app and its embedded **FollowthroughWatchWidgets** extension. Real paired devices and watch-face placement are still required to verify delivery and complication interactions.
+
+On December 12, 2026, the original code replayed a 9:30 a.m. block as the higher-priority 1 p.m. task. After the final block ended, the phone widgets still held that task. The updated replay matched the calendar at all 12 checkpoints. A local SwiftUI render verified the open Mac menu advanced without reopening. Isolated iPhone 17e (iOS 27.2) and Series 11 (watchOS 26.4) simulator harnesses verified provider entries and task URLs using fictional data. These checks excluded paired-device delivery, physical widget placement and system redraw latency.
 
 Debug iPhone builds write `Library/Caches/watch-connection-status.json` and a bounded `Library/Caches/native-sync-status.log` for device setup diagnostics. They contain connection flags, timestamps, API paths/status codes and pending counts, never task text, account IDs, bodies, or credentials. Debug Watch builds show their build number in connection details.
 
