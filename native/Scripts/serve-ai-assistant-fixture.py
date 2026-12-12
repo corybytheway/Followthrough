@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=4537)
     parser.add_argument('--directory', type=Path, default=Path('/private/tmp/ft-ai-assistant-fixture'))
+    parser.add_argument('--default-assistant', choices=['chatgpt', 'claude', 'gemini', 'gemini_ai_studio', 'grok', 'perplexity', 'copilot'])
     args = parser.parse_args()
     origin = f'http://127.0.0.1:{args.port}'
     args.directory.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,8 @@ def main():
         'integrations': {'ai': False, 'google': False, 'icloud': False, 'zoho': False, 'background': False,
                          'email': {'connected': False, 'address': '', 'allowedSenders': []}, 'emailSetupAvailable': False},
     }
+    if args.default_assistant:
+        workspace['settings']['aiAssistant'] = args.default_assistant
     state = {'workspace': workspace, 'requests': [], 'initialSettings': copy.deepcopy(workspace['settings'])}
     lock = threading.RLock()
 
@@ -103,11 +106,18 @@ def main():
                     if not isinstance(patch, dict) or ('aiAssistant' in patch and patch['aiAssistant'] not in ['chatgpt', 'claude', 'gemini', 'gemini_ai_studio', 'grok', 'perplexity', 'copilot']):
                         self.respond(400, {'error': 'Invalid assistant preference.'})
                         return
+                    if 'askForAssistant' in patch and not isinstance(patch['askForAssistant'], bool):
+                        self.respond(400, {'error': 'Invalid ask preference.'})
+                        return
                     workspace['settings'].update(patch)
                     workspace['revision'] += 1
                     persist()
                     self.respond(200, {'state': workspace, 'result': {}})
                 elif self.path == '/api/native/handoff':
+                    assistant = body.get('assistant')
+                    if workspace['settings'].get('askForAssistant', False) != (assistant is not None):
+                        self.respond(409, {'error': 'Unexpected assistant choice.'})
+                        return
                     completion = origin + '/__fixture/complete?k=fictional-never-call'
                     prompt = ('LOCAL UI TEST ONLY — leave this draft unsent. Do not perform work, send messages, call URLs, or mark any task complete.\n\n'
                               'Synthetic task: Preview assistant routing only\nProject: Synthetic Studio\nChecklist:\n[x] Preserve this completed step\n[ ] Inspect the unsent draft\n\n'
@@ -115,7 +125,7 @@ def main():
                               'Original input: Synthetic UI fixture. No user data, connected services, or real work. ✨ & +')
                     self.respond(200, {'taskId': 'assistant-routing-draft', 'title': 'Preview assistant routing only',
                                       'prompt': prompt, 'completionUrl': completion,
-                                      'assistant': workspace['settings'].get('aiAssistant', 'chatgpt')})
+                                      'assistant': assistant or workspace['settings'].get('aiAssistant', 'chatgpt')})
                 else:
                     self.respond(403, {'error': 'This fixture permits only preference updates and synthetic handoff drafts.'})
 

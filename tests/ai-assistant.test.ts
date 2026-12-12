@@ -27,6 +27,14 @@ void test('existing accounts keep the ChatGPT default and invalid preferences ca
   assert.throws(() => settingsInput({ aiAssistant: 'unsupported' }, original));
 });
 
+void test('changing assistant preferences preserves existing custom planning durations', () => {
+  const original = { ...initialWorkspace().settings, breakEveryMinutes: 75, breakMinutes: 17 };
+  const updated = settingsInput({ askForAssistant: true }, original);
+  assert.deepEqual(updated, { ...original, askForAssistant: true });
+  assert.deepEqual(settingsInput({ aiAssistant: 'copilot' }, updated), { ...updated, aiAssistant: 'copilot' });
+  assert.throws(() => settingsInput({ askForAssistant: true, breakMinutes: 14 }, original));
+});
+
 void test('work-hours drafts preserve a preference changed on another client', () => {
   const baseline = initialWorkspace().settings;
   const draft = { ...baseline, workStart: '10:00' };

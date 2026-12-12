@@ -13,9 +13,9 @@ import {
   type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { TaskHandoffDialog } from '@/components/task-handoff-dialog';
+import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
-import { assistantDestination } from '@/lib/ai-assistant';
+import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
 import { launchAssistantInBrowser } from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
@@ -1438,6 +1438,7 @@ function TaskEditor({
     { blockers },
     state.tasks,
   );
+  const [choosingFor, setChoosingFor] = useState<string | null>(null);
   const [openingHandoff, setOpeningHandoff] = useState(false);
   const handoffAssistant = assistantDestination('', state.settings.aiAssistant);
   const [handoffFallback, setHandoffFallback] = useState<{
@@ -1455,13 +1456,17 @@ function TaskEditor({
     },
     [taskVersion],
   );
-  async function openTaskHandoff() {
+  async function openTaskHandoff(assistant?: AIAssistant) {
     if (openingHandoff || saving || hasUnsavedChanges()) {
       setLocalError('Save your changes before handing off this task.');
       return;
     }
-    setOpeningHandoff(true);
     setLocalError('');
+    if (!assistant && state.settings.askForAssistant) {
+      setChoosingFor(taskVersion);
+      return;
+    }
+    setOpeningHandoff(true);
     const controller = new AbortController();
     handoffRequest.current?.abort();
     handoffRequest.current = controller;
@@ -1473,17 +1478,23 @@ function TaskEditor({
         body: JSON.stringify({
           id: initial.id,
           expectedUpdatedAt: initial.updatedAt,
+          assistant,
         }),
       });
       const result = (await response.json()) as {
         error?: string;
+        assistantChoices?: unknown[];
         handoff?: { prompt: string; assistant?: string };
       };
-      if (!response.ok || !result.handoff?.prompt)
+      if (controller.signal.aborted) return;
+      if (response.ok && !assistant && result.assistantChoices) {
+        setChoosingFor(taskVersion);
+        return;
+      }
+      if (!response.ok || !result.handoff?.prompt || (assistant && result.handoff.assistant !== assistant))
         throw new Error(
           result.error || 'Could not prepare this task. Try again.',
         );
-      if (controller.signal.aborted) return;
       const destination = assistantDestination(
         result.handoff.prompt,
         result.handoff.assistant,
@@ -1652,7 +1663,16 @@ function TaskEditor({
             {openingHandoff ? <Loader2 className="spin" /> : <ArrowUpRight />}{' '}
             {openingHandoff ? 'Opening assistant…' : 'Do this for me'}
           </Button>
-          {!handoffAssistant.browserPrefillsPrompt && (
+          {choosingFor === taskVersion && (
+            <AssistantChooser
+              onCancel={() => setChoosingFor(null)}
+              onSelect={(assistant) => {
+                setChoosingFor(null);
+                void openTaskHandoff(assistant);
+              }}
+            />
+          )}
+          {!state.settings.askForAssistant && !handoffAssistant.browserPrefillsPrompt && (
             <p className="secondary-text">
               Copy task details and open {handoffAssistant.name}
             </p>
@@ -2291,12 +2311,8 @@ function SettingsPanel({
       <div className="connections">
         <AIAssistantSettings
           value={state.settings.aiAssistant}
-          save={(assistant) =>
-            commit({
-              action: 'update_settings',
-              settings: { aiAssistant: assistant },
-            })
-          }
+          askForAssistant={state.settings.askForAssistant}
+          save={(settings) => commit({ action: 'update_settings', settings })}
         />
         <CalendarSettings />
         <SuggestionSettings />

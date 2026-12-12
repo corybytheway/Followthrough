@@ -2,7 +2,7 @@
 import { requireOwner, jsonBody, fail } from '@/lib/http';
 import { object, text, InputError } from '@/lib/validation';
 import { readWorkspace } from '@/lib/store';
-import { createTaskHandoff } from '@/lib/task-handoff';
+import { createTaskHandoff, resolveHandoffAssistant } from '@/lib/task-handoff';
 export async function POST(request: Request) {
   try {
     const owner = await requireOwner(request, true),
@@ -16,13 +16,22 @@ export async function POST(request: Request) {
         new InputError('This task changed. Reopen it before handing it off.'),
         { status: 409 },
       );
-    if (workspace.settings.aiAssistant === 'gemini_ai_studio' &&
+    const assistant = resolveHandoffAssistant(workspace.settings, input.assistant);
+    if (assistant instanceof Response) {
+      if (input.supportsAssistantChooser !== true)
+        throw Object.assign(
+          new InputError('Update Followthrough or turn off “Ask every time” in web settings to hand off this task.'),
+          { status: 409 },
+        );
+      return assistant;
+    }
+    if (assistant === 'gemini_ai_studio' &&
         (!Array.isArray(input.supportedAssistants) || !input.supportedAssistants.includes('gemini_ai_studio')))
       throw Object.assign(
         new InputError('Update Followthrough to use Gemini (AI Studio).'),
         { status: 409 },
       );
-    return Response.json(await createTaskHandoff(owner, workspace, task), {
+    return Response.json(await createTaskHandoff(owner, workspace, task, assistant), {
       headers: {
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',

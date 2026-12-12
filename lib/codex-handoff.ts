@@ -7,6 +7,7 @@ export function codexHandoff(
   workspace: Workspace,
   task: Task,
   completionUrl: string,
+  assistant = aiAssistant(workspace.settings.aiAssistant),
 ) {
   if (task.deletedAt || task.status === 'done' || task.status === 'archived')
     throw new InputError('Reopen this task before handing it off.');
@@ -41,7 +42,7 @@ export function codexHandoff(
   ];
   return {
     taskId: task.id,
-    assistant: aiAssistant(workspace.settings.aiAssistant),
+    assistant,
     completionUrl,
     title: task.title,
     projectName: project?.name || null,

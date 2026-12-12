@@ -4,13 +4,35 @@ import { actionHandle } from './calendar-action-owner';
 import { calendarActionToken } from './calendar-action-token';
 import { calendarConfig } from './calendar-store';
 import { codexHandoff } from './codex-handoff';
-import type { Task, Workspace } from './model';
+import type { Settings, Task, Workspace } from './model';
+import { AI_ASSISTANTS, aiAssistant, type AIAssistant } from './ai-assistant';
 import { InputError } from './validation';
+
+// Resolve after checking ownership and task version. Never issue a brief or
+// completion link until the destination is known, even for a stale client.
+export function resolveHandoffAssistant(
+  settings: Settings,
+  choice: unknown,
+): AIAssistant | Response {
+  if (choice !== undefined) {
+    const selected = AI_ASSISTANTS.find(({ id }) => id === choice);
+    if (!selected) throw new InputError('Choose a supported AI assistant.');
+    if (!settings.askForAssistant)
+      throw Object.assign(new InputError('Assistant settings changed. Try again.'), { status: 409 });
+    return selected.id;
+  }
+  if (!settings.askForAssistant) return aiAssistant(settings.aiAssistant);
+  return Response.json(
+    { ok: true, assistantChoices: AI_ASSISTANTS },
+    { headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } },
+  );
+}
 
 export async function createTaskHandoff(
   owner: string,
   workspace: Workspace,
   task: Task,
+  assistant = aiAssistant(workspace.settings.aiAssistant),
 ) {
   const secret = calendarConfig().CALENDAR_ACTION_SECRET || '';
   if (!secret)
@@ -29,5 +51,6 @@ export async function createTaskHandoff(
     workspace,
     task,
     `${ACTIONS_ORIGIN}/api/tasks/complete?k=${encodeURIComponent(token)}`,
+    assistant,
   );
 }

@@ -113,6 +113,7 @@ export type Block = {
 };
 export type Settings = {
   aiAssistant?: import('./ai-assistant').AIAssistant;
+  askForAssistant?: boolean;
   timeZone: string;
   workStart: string;
   workEnd: string;

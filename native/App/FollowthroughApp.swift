@@ -2002,6 +2002,7 @@ struct MenuBarContent: View {
     @State private var captureError: String?
     @State private var openingHandoff = false
     @State private var preparedHandoff: TaskHandoff?
+    @State private var choosingAssistant = false
     @State private var handoffError: String?
     @State private var handoffNotice: String?
     private var nextTask: FTTask? { store.presentationWorkspace?.todayTasks.first }
@@ -2024,6 +2025,9 @@ struct MenuBarContent: View {
                     onComplete: { store.complete(task) },
                     onHandoff: { handoff(task) }
                 )
+                .assistantChooser(isPresented: $choosingAssistant) { handoff(task, assistant: $0) }
+                .onChange(of: task.id) { choosingAssistant = false }
+                .onChange(of: task.updatedAt) { choosingAssistant = false }
                 .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
             } else {
                 Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
@@ -2098,14 +2102,22 @@ struct MenuBarContent: View {
         showMainWindow()
     }
 
-    private func handoff(_ task: FTTask) {
+    private func handoff(_ task: FTTask, assistant: AIAssistant? = nil) {
         guard !openingHandoff else { return }
-        openingHandoff = true
         handoffError = nil
+        if assistant == nil && store.askForAssistant {
+            choosingAssistant = true
+            return
+        }
+        openingHandoff = true
         handoffNotice = nil
         Task {
             do {
-                let handoff = try await store.handoff(task)
+                guard let handoff = try await store.handoff(task, assistant: assistant) else {
+                    openingHandoff = false
+                    choosingAssistant = true
+                    return
+                }
                 openingHandoff = false
                 if handoff.requiresPaste { preparedHandoff = handoff }
                 else { openPreparedHandoff(handoff) }

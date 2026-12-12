@@ -129,6 +129,7 @@ function fixture() {
     './calendar-action-token': token,
     './calendar-store': calendar,
     './codex-handoff': handoff,
+    './ai-assistant': assistants,
     './validation': validation,
   });
   const completionRoute = load<typeof CompletionRoute>(
@@ -270,7 +271,7 @@ function fixture() {
       });
       return patch ? api.POST(request) : api.GET(request);
     },
-    prepare: (kind: 'web' | 'native', authorized = true, supportedAssistants: string[] | null = assistants.AI_ASSISTANTS.map(value => value.id)) =>
+    prepare: (kind: 'web' | 'native', authorized = true, supportedAssistants: string[] | null = assistants.AI_ASSISTANTS.map(value => value.id), assistant?: unknown) =>
       (kind === 'web' ? web : native).POST(
         new Request(
           `https://followthrough.link/api/${kind === 'web' ? 'codex' : 'native'}/handoff`,
@@ -287,19 +288,33 @@ function fixture() {
             body: JSON.stringify({
               id: task.id,
               expectedUpdatedAt: task.updatedAt,
-              ...(kind === 'native' && supportedAssistants ? { supportedAssistants } : {}),
+              assistant,
+              ...(kind === 'native' && supportedAssistants ? { supportedAssistants, supportsAssistantChooser: true } : {}),
             }),
           },
         ),
       ),
     complete: (url: string) =>
       completionRoute.POST(new Request(url, { method: 'POST' })),
-    calendarAction: async (action: 'send_codex' | 'complete') =>
+    calendarHandoff: async (assistant?: unknown) => web.POST(
+      new Request('https://followthrough.link/api/codex/handoff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          k: await token.calendarActionToken(
+            await owners.actionHandle(owner), task.id, 'send_codex', task.updatedAt, secret,
+          ),
+          assistant,
+        }),
+      }),
+    ),
+    calendarAction: async (action: 'send_codex' | 'complete', assistant?: unknown) =>
       calendarRoute.POST(
         new Request('https://followthrough.link/api/calendars/action', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            assistant,
             k: await token.calendarActionToken(
               await owners.actionHandle(owner),
               task.id,
@@ -613,4 +628,78 @@ void test('AI Studio refuses unsupported native clients instead of silently open
     assert.equal(new URL(destination.browserUrl).searchParams.get('prompt'), handoff.prompt);
     assert.equal(destination.appUrl, null);
   } finally { f.database.close(); }
+});
+
+void test('Ask every time syncs, requests a choice before sharing, and preserves the default', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { aiAssistant: 'claude' });
+    const direct = await (await f.prepare('web')).json() as { handoff: { assistant: string } };
+    assert.equal(direct.handoff.assistant, 'claude');
+    assert.equal((await f.settings('mac', { askForAssistant: true })).status, 200);
+    for (const client of ['web', 'mac', 'iphone'] as const) {
+      const { settings } = await (await f.settings(client)).json() as model.Snapshot;
+      assert.equal(settings.askForAssistant, true);
+      assert.equal(settings.aiAssistant, 'claude');
+    }
+    const routes = [
+      (id?: string) => f.prepare('web', true, undefined, id),
+      (id?: string) => f.prepare('native', true, undefined, id),
+      (id?: string) => f.calendarHandoff(id),
+      (id?: string) => f.calendarAction('send_codex', id),
+    ];
+    for (const prepare of routes) {
+      const chooser = await prepare();
+      assert.equal(chooser.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await chooser.json(), { ok: true, assistantChoices: assistants.AI_ASSISTANTS });
+      for (const { id } of assistants.AI_ASSISTANTS) {
+        const response = await prepare(id);
+        assert.equal(response.status, 200);
+        const payload = await response.json() as {
+          handoff?: { assistant: string; prompt: string };
+          assistant?: string;
+          prompt?: string;
+          destination?: { assistant: string };
+        };
+        const brief = payload.handoff ?? payload;
+        assert.equal(brief.assistant, id);
+        assert.match(brief.prompt ?? '', /\[x\] Research/);
+        if (payload.destination) assert.equal(payload.destination.assistant, id);
+      }
+      assert.equal((await prepare('unlisted')).status, 400);
+      assert.deepEqual(await (await prepare()).json(), { ok: true, assistantChoices: assistants.AI_ASSISTANTS });
+    }
+    const legacy = await f.prepare('native', true, null);
+    assert.equal(legacy.status, 409);
+    assert.match((await legacy.json() as { error: string }).error, /Update Followthrough.*Ask every time/);
+    assert.equal((await f.prepare('native', true, null, 'gemini_ai_studio')).status, 409);
+    assert.equal((await f.prepare('native', false, undefined, 'claude')).status, 401);
+    assert.equal((await f.settings('iphone', { askForAssistant: false })).status, 200);
+    for (const prepare of routes) {
+      const result = await (await prepare()).json() as { handoff?: { assistant: string }; assistant?: string };
+      assert.equal(result.handoff?.assistant ?? result.assistant, 'claude');
+      assert.equal((await prepare('gemini')).status, 409);
+    }
+    assert.deepEqual((await f.store.readWorkspace(f.owner)).workspace.settings, {
+      ...f.workspace.settings, aiAssistant: 'claude', askForAssistant: false,
+    });
+  } finally {
+    f.database.close();
+  }
+});
+
+void test('malformed ask preferences and assistant selections cannot change the saved choice', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { askForAssistant: true });
+    for (const value of ['false', null, 1, [], {}]) {
+      assert.equal((await f.settings('web', { askForAssistant: value })).status, 400);
+      assert.equal((await f.prepare('web', true, undefined, value)).status, 400);
+    }
+    await f.settings('iphone', { aiAssistant: 'copilot' });
+    assert.equal((await f.store.readWorkspace(f.owner)).workspace.settings.askForAssistant, true);
+    assert.deepEqual(await (await f.prepare('native')).json(), { ok: true, assistantChoices: assistants.AI_ASSISTANTS });
+  } finally {
+    f.database.close();
+  }
 });

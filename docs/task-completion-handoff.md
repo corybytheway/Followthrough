@@ -16,6 +16,8 @@ The companion Actions service lives in a separate Sites source repository. Its d
 
 `settings.aiAssistant` accepts `chatgpt`, `claude`, `gemini`, `gemini_ai_studio`, `grok`, `perplexity`, and `copilot`, defaulting older workspaces to ChatGPT. Web, Mac, and iPhone read the same owner workspace. Settings updates patch only supplied fields, preserving concurrent changes and existing work hours. Native handoffs wait for a queued assistant preference to save; older native clients get an update error for unsupported AI Studio.
 
+“Ask every time” is stored in `settings.askForAssistant` and defaults to off. When enabled, web, Mac, iPhone and calendar handoffs offer all seven assistants before sharing the brief. Cancel stops the handoff. Choosing an assistant sends its ID only for that request and preserves the saved default. The server rechecks the task version and choice before creating a completion link. Older native builds need an update or the preference switched off on the web.
+
 The web Settings card is titled “Hand off your tasks”. Its platform-specific footer distinguishes browser prefill, native-app evidence and copied-text delivery. Native Settings has the same shared choice and OS-specific guidance.
 
 Native macOS explicitly tries the installed app before browser fallback, including narrowly validated Safari web apps. Native iOS uses provider universal links with `universalLinksOnly` before opening a browser. AI Studio is intentionally browser-only. Desktop web protocol fallback is best-effort because browsers do not expose reliable installation detection; focus/visibility changes cancel the fallback. iPadOS desktop-style user agents are recognized using touch capability.

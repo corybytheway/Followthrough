@@ -1185,13 +1185,31 @@ import Security
         return response.status
     }
 
-    func handoff(_ task: FTTask) async throws -> TaskHandoff {
+    // Settings patches are independent. Use the newest value of each key,
+    // including changes made while the device is offline.
+    private func pendingSetting(_ key: String) -> JSONValue? {
+        for operation in pending.reversed() where operation.body["action"] == .string("update_settings") {
+            if case .object(let settings)? = operation.body["settings"], let value = settings[key] { return value }
+        }
+        return nil
+    }
+
+    var defaultAssistant: AIAssistant {
+        if case .string(let value)? = pendingSetting("aiAssistant"), let assistant = AIAssistant(rawValue: value) {
+            return assistant
+        }
+        return AIAssistant(rawValue: workspace?.settings.aiAssistant ?? "") ?? .chatgpt
+    }
+
+    var askForAssistant: Bool {
+        if case .bool(let value)? = pendingSetting("askForAssistant") { return value }
+        return workspace?.settings.askForAssistant ?? false
+    }
+
+    // A nil result means another device enabled the chooser since our last sync.
+    func handoff(_ task: FTTask, assistant: AIAssistant?) async throws -> TaskHandoff? {
         let preferenceWaiting = {
-            self.pending.contains { operation in
-                guard operation.body["action"] == .string("update_settings"),
-                      case .object(let settings)? = operation.body["settings"] else { return false }
-                return settings["aiAssistant"] != nil
-            }
+            self.pendingSetting("aiAssistant") != nil || self.pendingSetting("askForAssistant") != nil
         }
         if preferenceWaiting() {
             await sync()
@@ -1203,12 +1221,25 @@ import Security
                 throw APIError.response(503, "Your AI assistant choice is still waiting to sync. Try again after it is saved.")
             }
         }
-        struct HandoffResponse: Decodable, Sendable { var prompt: String; var assistant: String? }
-        let response: HandoffResponse = try await authorized("api/native/handoff",method:"POST",body:["id":.string(task.id),"expectedUpdatedAt":.string(task.updatedAt),"supportedAssistants":.array(AIAssistant.allCases.map { .string($0.rawValue) })])
-        guard let selected = AIAssistant(rawValue: response.assistant ?? AIAssistant.chatgpt.rawValue) else {
+        struct HandoffResponse: Decodable, Sendable {
+            var prompt: String?
+            var assistant: String?
+            var assistantChoices: [[String: String]]?
+        }
+        var body: [String: JSONValue] = [
+            "id": .string(task.id), "expectedUpdatedAt": .string(task.updatedAt),
+            "supportsAssistantChooser": .bool(true),
+            "supportedAssistants": .array(AIAssistant.allCases.map { .string($0.rawValue) })
+        ]
+        if let assistant { body["assistant"] = .string(assistant.rawValue) }
+        let response: HandoffResponse = try await authorized("api/native/handoff", method: "POST", body: body)
+        if assistant == nil, response.assistantChoices != nil { return nil }
+        guard let prompt = response.prompt, !prompt.isEmpty,
+              let selected = AIAssistant(rawValue: response.assistant ?? AIAssistant.chatgpt.rawValue),
+              assistant == nil || assistant == selected else {
             throw APIError.response(409, "Update Followthrough to use the selected AI assistant.")
         }
-        let handoff = try TaskHandoff(prompt: response.prompt, assistant: selected)
+        let handoff = try TaskHandoff(prompt: prompt, assistant: selected)
         try handoff.prepareForOpening()
         return handoff
     }
