@@ -66,7 +66,8 @@ import Carbon
     private(set) var upNext: MenuBarUpNext?
     @ObservationIgnored private weak var store: WorkspaceStore?
     @ObservationIgnored private var countdownTimer: Timer?
-    @ObservationIgnored private var closedWindowSync: Task<Void, Never>?
+    @ObservationIgnored private var workspaceActive = false
+    @ObservationIgnored private var backgroundSync: Task<Void, Never>?
     private(set) var focusRequestID = 0
     var isShown: Bool { popover.isShown }
     @ObservationIgnored private var statusItem: NSStatusItem?
@@ -108,16 +109,24 @@ import Carbon
         if !visible { popover.performClose(nil) }
         showsUpNext = visible && showUpNext
         statusItem?.isVisible = visible
+        updateBackgroundSync()
     }
 
-    // The window owns the normal sync loop. Keep it going only while a
-    // visible countdown needs schedule changes after the window closes.
-    func workspaceVisibilityChanged(_ visible: Bool) {
-        closedWindowSync?.cancel()
-        closedWindowSync = nil
-        if !visible, showsUpNext, let store {
-            closedWindowSync = Task { await store.syncPeriodically() }
+    // The window's refresh task runs only in the active scene phase. Hiding
+    // the app changes that phase without removing the window's content.
+    func workspaceActivityChanged(_ active: Bool) {
+        workspaceActive = active
+        updateBackgroundSync()
+    }
+
+    private func updateBackgroundSync() {
+        guard showsUpNext, !workspaceActive else {
+            backgroundSync?.cancel()
+            backgroundSync = nil
+            return
         }
+        guard backgroundSync == nil, let store else { return }
+        backgroundSync = Task { await store.syncPeriodically() }
     }
 
     private func observeSchedule() {
@@ -179,6 +188,7 @@ struct MacCaptureShortcutHost: View {
     let shortcut: MacCaptureShortcut
     let menuBar: MacMenuBarCapture
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var phase
     @AppStorage(MenuBarIconAppearance.monochromeDefaultsKey) private var monochrome = false
     @AppStorage(MacMenuBarCapture.visibleDefaultsKey) private var showInMenuBar = true
     @AppStorage(MacMenuBarCapture.upNextDefaultsKey) private var showUpNext = false
@@ -218,8 +228,8 @@ struct MacCaptureShortcutHost: View {
             .onChange(of: showInMenuBar) { _, value in menuBar.updateVisibility(value, showUpNext: showUpNext) }
             .onChange(of: showUpNext) { _, value in menuBar.updateVisibility(showInMenuBar, showUpNext: value) }
             .onChange(of: characterLimit, initial: true) { _, value in menuBar.characterLimit = value }
-            .onAppear { menuBar.workspaceVisibilityChanged(true) }
-            .onDisappear { menuBar.workspaceVisibilityChanged(false) }
+            .onChange(of: phase, initial: true) { _, phase in menuBar.workspaceActivityChanged(phase == .active) }
+            .onDisappear { menuBar.workspaceActivityChanged(false) }
     }
 }
 
