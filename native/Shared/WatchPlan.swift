@@ -104,31 +104,45 @@ struct WatchPlanSnapshot: Codable, Equatable, Sendable {
         return result
     }
 
-    static let blockLimit = 128
+    // Version 1 peers reject the entire context above 64 blocks.
+    static let transferBlockLimit = 64
+    private static let transferBytes = 44_000
 
     /// Reserve space for the transfer envelope. Favor upcoming sessions,
     /// then fit as much of the task list as possible without repeated trimming.
     static func bounded(workspaceID: String, updatedAt: Date, blocks: [WatchPlanBlock], tasks: [WatchPlanTask],
                         timeZone: String? = nil, revision: Int? = nil) -> Self {
+        var retained = Array(blocks.prefix(transferBlockLimit))
+        var clippedForecast = false
         func snapshot(_ blockCount: Int, _ taskCount: Int) -> Self {
-            Self(workspaceID: workspaceID, updatedAt: updatedAt, blocks: Array(blocks.prefix(blockCount)),
-                 tasks: Array(tasks.prefix(taskCount)), totalTaskCount: tasks.count,
-                 timeZone: timeZone, revision: revision, hasMoreBlocks: blockCount < blocks.count ? true : nil)
+            let partial = clippedForecast || blockCount < blocks.count
+            return Self(workspaceID: workspaceID, updatedAt: updatedAt, blocks: Array(retained.prefix(blockCount)),
+                        tasks: Array(tasks.prefix(taskCount)), totalTaskCount: tasks.count,
+                        timeZone: timeZone, revision: revision, hasMoreBlocks: partial ? true : nil)
         }
-        func fits(_ value: Self) -> Bool {
-            ((try? JSONEncoder().encode(value).count) ?? Int.max) <= 44_000
+        func size(_ value: some Encodable) -> Int {
+            (try? JSONEncoder().encode(value).count) ?? Int.max
         }
-        func largestPrefix(_ limit: Int, make: (Int) -> Self) -> Int {
-            if fits(make(limit)) { return limit }
+        func largestPrefix(_ limit: Int, fits: (Int) -> Bool) -> Int {
+            if fits(limit) { return limit }
             var low = 0, high = limit
             while low < high {
                 let mid = (low + high + 1) / 2
-                if fits(make(mid)) { low = mid } else { high = mid - 1 }
+                if fits(mid) { low = mid } else { high = mid - 1 }
             }
             return low
         }
-        let count = largestPrefix(min(blockLimit, blocks.count)) { snapshot($0, 0) }
-        let taskCount = largestPrefix(min(128, tasks.count)) { snapshot(count, $0) }
+        if let windows = retained.first?.forecast?.windows, size(snapshot(retained.count, 0)) > transferBytes {
+            // On a fragmented calendar the forecast alone may exceed the
+            // envelope. Reserve at least half for actual sessions and tasks.
+            let keep = largestPrefix(windows.count) { size(Array(windows.prefix($0))) <= transferBytes / 2 }
+            if keep < windows.count {
+                retained[0].forecast?.windows = Array(windows.prefix(keep))
+                clippedForecast = true
+            }
+        }
+        let count = largestPrefix(retained.count) { size(snapshot($0, 0)) <= transferBytes }
+        let taskCount = largestPrefix(min(128, tasks.count)) { size(snapshot(count, $0)) <= transferBytes }
         return snapshot(count, taskCount)
     }
 
@@ -144,14 +158,18 @@ struct WatchPlanSnapshot: Codable, Equatable, Sendable {
     }
 
     func timelineDates(from now: Date) -> [Date] {
-        Array(blocks.timelineDates(from: now, timeZone: timeZone).prefix(128))
+        blocks.timelineDates(from: now, timeZone: timeZone)
     }
 
+    var needsSyncWhenEmpty: Bool { hasMoreBlocks == true || !blocks.isEmpty }
+
+    // Existing caches may contain up to 128 blocks. Only the sender needs
+    // the stricter cap for a Watch running the previous release.
     var valid: Bool {
-        workspaceID.count == 64 && workspaceID.allSatisfy(\.isHexDigit) && blocks.count <= Self.blockLimit
+        workspaceID.count == 64 && workspaceID.allSatisfy(\.isHexDigit) && blocks.count <= 128
             && blocks.allSatisfy { block in
                 block.task.valid && block.start < block.end &&
-                    (block.rollover?.slots.allSatisfy { $0.start < $0.end } ?? true)
+                    (block.forecast?.windows.allSatisfy(\.valid) ?? true)
             }
             && tasks.map { $0.count <= 128 && $0.allSatisfy(\.valid) && Set($0.map(\.id)).count == $0.count } != false
             && totalTaskCount.map { $0 >= (tasks?.count ?? 0) } != false
@@ -212,8 +230,8 @@ enum WatchPlanStorage {
 extension Workspace {
     func watchSnapshot(workspaceID: String, now: Date) -> WatchPlanSnapshot {
         // One lookahead block records whether the transport omitted work.
-        let upcoming = upcomingBlocks(at: now).prefix(WatchPlanSnapshot.blockLimit + 1).map { block in
-            WatchPlanBlock(task: watchTask(block.task), start: block.start, end: block.end, rollover: block.rollover)
+        let upcoming = upcomingBlocks(at: now).prefix(WatchPlanSnapshot.transferBlockLimit + 1).map { block in
+            WatchPlanBlock(task: watchTask(block.task), start: block.start, end: block.end, forecast: block.forecast)
         }
         return .bounded(workspaceID: workspaceID, updatedAt: now, blocks: upcoming,
                         tasks: tasksForList(includeCompleted: false).map(watchTask),

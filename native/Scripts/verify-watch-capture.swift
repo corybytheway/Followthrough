@@ -155,6 +155,80 @@ import Foundation
                    at: "2026-10-30T17:01:00Z", expected: b.id)
         try replay("A running session stays active even when it could no longer start today", active,
                    at: "2026-10-30T22:00:00Z", expected: a.id)
+        // Planner parity: the 9:00–9:30 task is not the highest ranked.
+        // At 9:31 only a 15-minute task fits before the 10:00 meeting.
+        var compact = rolling
+        var short = task("short", priority: .low)
+        short.estimateMinutes = 15
+        short.remainingMinutes = 15
+        compact.tasks[0].estimateMinutes = 90
+        compact.tasks[0].remainingMinutes = 90
+        compact.tasks[1].priority = .medium
+        compact.tasks[1].estimateMinutes = 30
+        compact.tasks[1].remainingMinutes = 30
+        compact.tasks.append(short)
+        compact.blocks = [
+            .init(id: "first", taskId: b.id, start: "2026-10-30T16:00:00Z", end: "2026-10-30T16:30:00Z"),
+            .init(id: "gap", taskId: short.id, start: "2026-10-30T16:30:00Z", end: "2026-10-30T16:45:00Z"),
+            .init(id: "later", taskId: a.id, start: "2026-10-30T18:00:00Z", end: "2026-10-30T19:30:00Z")
+        ]
+        compact.busy = [.init(id: "call", title: "Meeting", start: "2026-10-30T17:00:00Z",
+                              end: "2026-10-30T18:00:00Z", source: "manual")]
+        try replay("A gap filler can still fit on the exact quarter-hour", compact,
+                   at: "2026-10-30T16:30:00Z", expected: b.id)
+        try replay("A lower-ranked elapsed session rounds up to the next start", compact,
+                   at: "2026-10-30T16:31:00Z", expected: short.id)
+        try replay("The last possible pre-meeting start has passed", compact,
+                   at: "2026-10-30T16:46:00Z", expected: a.id)
+        let compactWatch = compact.watchSnapshot(workspaceID: account, now: synced)
+        try check("The projected start moves forward instead of reusing a stale session time",
+                  compactWatch.next(at: date("2026-10-30T16:31:00Z"))?.start == date("2026-10-30T16:45:00Z"))
+
+        var earlyMeeting = compact
+        earlyMeeting.busy[0].start = "2026-10-30T16:45:00Z"
+        try replay("An earlier calendar entry yields before its original end when it no longer fits", earlyMeeting,
+                   at: "2026-10-30T16:16:00Z", expected: short.id)
+
+        var uneven = rolling
+        uneven.settings.workEnd = "17:05"
+        uneven.tasks[0].splittable = true
+        let unevenPlan = uneven.watchSnapshot(workspaceID: account, now: synced)
+        let close = date("2026-10-31T00:05:00Z")
+        try check("A short final session expires at closing time, even between quarter-hours",
+                  unevenPlan.next(at: close.addingTimeInterval(-1))?.end == close &&
+                  unevenPlan.timelineDates(from: synced).contains(close) &&
+                  unevenPlan.next(at: close)?.start == date("2026-11-02T17:00:00Z"))
+
+        var tight = compact
+        tight.busy = []
+        tight.tasks[0].estimateMinutes = 345
+        tight.tasks[0].remainingMinutes = 345
+        tight.tasks[1].estimateMinutes = 135
+        tight.tasks[1].remainingMinutes = 135
+        tight.blocks = [
+            .init(id: "a", taskId: a.id, start: "2026-10-30T16:00:00Z", end: "2026-10-30T21:45:00Z"),
+            .init(id: "b", taskId: b.id, start: "2026-10-30T21:45:00Z", end: "2026-10-31T00:00:00Z"),
+            .init(id: "later", taskId: short.id, start: "2026-11-02T17:00:00Z", end: "2026-11-02T17:15:00Z")
+        ]
+        try replay("A 135-minute task yields when only two hours remain", tight,
+                   at: "2026-10-30T22:01:00Z", expected: short.id)
+
+        let lateMonday = date("2026-11-03T00:16:00Z")
+        try replay("A Friday cache still rolls to Tuesday late on Monday", rolling,
+                   at: "2026-11-03T00:16:00Z", expected: a.id)
+        let saved = rolling.watchSnapshot(workspaceID: account, now: synced)
+        let savedWidget = WidgetPlan(workspace: rolling, now: synced, updatedAt: synced)
+        try check("Reloading from the same cache reaches the third workday",
+                  saved.next(at: lateMonday)?.start == date("2026-11-03T17:00:00Z") &&
+                  savedWidget.preview(at: savedWidget.timelineDates(from: lateMonday)[0]).taskId == a.id)
+        let monthLater = date("2026-12-01T17:45:00Z")
+        try check("A new timeline reuses saved placements weeks later",
+                  saved.next(at: saved.timelineDates(from: monthLater)[0])?.task.id == a.id &&
+                  savedWidget.preview(at: monthLater).taskId == a.id)
+        let expired = date("2026-12-18T17:00:00Z")
+        try check("A fully exhausted forecast requests sync instead of claiming completion",
+                  saved.next(at: expired) == nil && saved.needsSyncWhenEmpty &&
+                  savedWidget.preview(at: expired).hasSyncedWorkspace == false)
         for status in ["waiting", "done"] {
             let edit = PendingMutation(endpoint: "api/native/workspace",
                 body: ["action": .string("update_task"), "id": .string(a.id), "task": .object(["status": .string(status)])],
@@ -403,6 +477,27 @@ import Foundation
         try check("Payload truncation is explicit and preserves the earliest sessions",
                   truncated.hasMoreBlocks == true && truncated.blocks.first == largeBlocks.first && !truncated.listedTasks.isEmpty &&
                   WatchWorkspaceLink(message: WatchWorkspaceLink(workspaceID: accountA, plan: truncated).message)?.plan == truncated)
+        // Check the maximum accepted by the previous Watch decoder, not
+        // merely the size/validity checks in the current reader.
+        for count in [64, 65, 70] {
+            let sessions = Array(repeating: current, count: count)
+            let compatible = WatchPlanSnapshot.bounded(workspaceID: accountA, updatedAt: now, blocks: sessions, tasks: [task])
+            let message = WatchWorkspaceLink(workspaceID: accountA, plan: compatible).message
+            try check("Version 1 transfer accepts a schedule with \(count) sessions",
+                      compatible.blocks.count == 64 && (compatible.hasMoreBlocks == true) == (count > 64) &&
+                      WatchWorkspaceLink(message: message)?.plan == compatible)
+        }
+        var fragmented = current
+        let windows = (0..<800).map { index in
+            let start = now.addingTimeInterval(Double(index) * 1800)
+            return RolloverWindow(start: start, lastStart: start, limit: start.addingTimeInterval(900),
+                                  duration: 900, alternateID: nil)
+        }
+        fragmented.forecast = .init(highestRankedID: task.id, rolloverAt: now, windows: windows)
+        let clipped = WatchPlanSnapshot.bounded(workspaceID: accountA, updatedAt: now, blocks: [fragmented], tasks: [task])
+        try check("Large forecasts preserve the first placement within the Watch budget",
+                  clipped.blocks.first?.forecast?.windows.first == windows.first && clipped.hasMoreBlocks == true &&
+                  (try JSONEncoder().encode(clipped).count) <= 44_000 && clipped.next(at: now)?.task.id == task.id)
         let boundedLink = WatchWorkspaceLink(workspaceID: accountA, plan: bounded)
         try check("The largest emitted task list passes the receiver's payload guard", WatchWorkspaceLink(message: boundedLink.message) == boundedLink)
         let completion = WatchCaptureResult(id: first.id, workspaceID: accountA, tasks: [detailedTask], totalTaskCount: 1)

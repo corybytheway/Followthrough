@@ -1,19 +1,51 @@
 // Created by Cory McCabe
 import Foundation
 
-/// Forecast the first placement after a session expires. A shorter scheduled
-/// task may fit a gap instead. No busy event details enter either cache.
-struct RolloverSlot: Codable, Equatable, Sendable {
-    static let quantum: TimeInterval = 15 * 60
+/// Consecutive quarter-hour starts that select the same task. Only placement
+/// times and scheduled task IDs enter the cache, never meeting details.
+struct RolloverWindow: Codable, Equatable, Sendable {
     let start: Date
-    let end: Date
+    let lastStart: Date
+    let limit: Date
+    let duration: TimeInterval
     let alternateID: String?
-    var expires: Date { min(end, start.addingTimeInterval(Self.quantum)) }
+
+    var valid: Bool { start <= lastStart && lastStart < limit && duration > 0 }
 }
 
 struct RolloverForecast: Codable, Equatable, Sendable {
-    let highestRankedID: String
-    let slots: [RolloverSlot]
+    static let quantum: TimeInterval = 15 * 60
+    static let timelineLimit = 128
+    let highestRankedID: String?
+    let rolloverAt: Date?
+    var windows: [RolloverWindow]
+
+    static func quarter(_ date: Date, rounding: FloatingPointRoundingRule) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 / quantum).rounded(rounding) * quantum)
+    }
+
+    // lib/scheduler.ts rounds down only once the highest-ranked ready task
+    // has an elapsed block. A lower-ranked gap filler can't trigger rollover.
+    func planningStart(at date: Date) -> Date {
+        Self.quarter(date, rounding: rolloverAt.map { $0 <= date } == true ? .down : .up)
+    }
+
+    func placement(at date: Date) -> (window: RolloverWindow, start: Date)? {
+        let earliest = planningStart(at: date)
+        for window in windows where window.lastStart >= earliest && window.limit > date {
+            var start = max(window.start, earliest)
+            if start.addingTimeInterval(window.duration) <= date { start.addTimeInterval(Self.quantum) }
+            if start <= window.lastStart { return (window, start) }
+        }
+        return nil
+    }
+
+    // Before rollover, a start is usable through its exact timestamp.
+    // After rollover, it lasts until the quarter-hour or work interval ends.
+    func transition(after start: Date, in window: RolloverWindow) -> Date {
+        let step = rolloverAt.map { $0 <= start } == true ? min(Self.quantum, window.duration) : 1
+        return min(start.addingTimeInterval(step), window.limit)
+    }
 }
 
 /// The calendar fixes the order. Each surface carries only the task fields it needs.
@@ -22,7 +54,7 @@ struct UpNextBlock<Task: Identifiable & Codable & Equatable & Sendable>: Codable
     let start: Date
     let end: Date
 
-    var rollover: RolloverForecast? = nil
+    var forecast: RolloverForecast? = nil
 
     static func precedes(_ lhs: Self, _ rhs: Self) -> Bool {
         (lhs.start, lhs.task.id, lhs.end) < (rhs.start, rhs.task.id, rhs.end)
@@ -30,34 +62,28 @@ struct UpNextBlock<Task: Identifiable & Codable & Equatable & Sendable>: Codable
 }
 
 extension Array {
-    // A day boundary must not hide the next scheduled session or cut an
-    // active session short. Start is inclusive and end is exclusive.
     func upNext<T>(at date: Date) -> Element? where Element == UpNextBlock<T> {
         let scheduled = lazy.filter { $0.end > date && $0.start < $0.end }.min(by: Element.precedes)
-        // Keep the live calendar until a session expires. Elapsed time
-        // alone does not complete work (lib/scheduler.ts).
-        guard let prior = first(where: { $0.rollover != nil && $0.end <= date }),
-              let forecast = prior.rollover else { return scheduled }
-        // The planner preserves a running highest-ranked session even if
-        // there is no longer room to start that task from scratch.
+        guard let anchor = first(where: { $0.forecast != nil }), let forecast = anchor.forecast,
+              date >= anchor.start else { return scheduled }
+        // Only the running highest-ranked session is protected by the planner.
         if let scheduled, scheduled.start <= date, scheduled.task.id == forecast.highestRankedID {
             return scheduled
         }
-        guard let slot = forecast.slots.first(where: { $0.expires > date }) else { return scheduled }
+        guard let (window, start) = forecast.placement(at: date) else { return nil }
         let choice: Element
-        if let id = slot.alternateID {
-            guard let other = first(where: { $0.task.id == id }) else { return scheduled }
+        if let id = window.alternateID {
+            guard let other = first(where: { $0.task.id == id }) else { return nil }
             choice = other
         } else {
-            choice = prior
+            choice = anchor
         }
-        if let scheduled {
-            // Preserve a real active split and never pull a later appointment
-            // ahead of an earlier one solely because its priority is higher.
-            if scheduled.task.id == choice.task.id && scheduled.start <= date { return scheduled }
-            if choice.start > slot.start && scheduled.start < choice.start { return scheduled }
+        // Honor an earlier calendar appointment only while it can still fit.
+        if let scheduled, choice.start > start, scheduled.start < choice.start,
+           start.addingTimeInterval(scheduled.end.timeIntervalSince(scheduled.start)) <= window.limit {
+            return scheduled
         }
-        return .init(task: choice.task, start: slot.start, end: slot.end)
+        return .init(task: choice.task, start: start, end: Swift.min(start.addingTimeInterval(window.duration), window.limit))
     }
 
     func timelineDates<T>(from now: Date, timeZone: String?) -> [Date] where Element == UpNextBlock<T> {
@@ -68,12 +94,22 @@ extension Array {
             boundaries.insert(calendar.startOfDay(for: block.start))
             boundaries.insert(block.start)
             boundaries.insert(block.end)
-            for slot in block.rollover?.slots ?? [] {
-                boundaries.insert(slot.start)
-                boundaries.insert(slot.expires)
+            guard let forecast = block.forecast else { continue }
+            if let rolloverAt = forecast.rolloverAt { boundaries.insert(rolloverAt) }
+            // Future reloads read the next batch from the same saved windows.
+            let earliest = forecast.planningStart(at: now)
+            var remaining = RolloverForecast.timelineLimit
+            for window in forecast.windows where window.lastStart >= earliest {
+                var start = Swift.max(window.start, earliest)
+                while start <= window.lastStart && remaining > 0 {
+                    boundaries.insert(forecast.transition(after: start, in: window))
+                    remaining -= 1
+                    start.addTimeInterval(RolloverForecast.quantum)
+                }
+                if remaining == 0 { break }
             }
         }
-        return [now] + boundaries.filter { $0 > now }.sorted()
+        return [now] + boundaries.filter { $0 > now }.sorted().prefix(RolloverForecast.timelineLimit - 1)
     }
 }
 
@@ -95,74 +131,79 @@ extension Workspace {
             return .init(task: task, start: start, end: end)
         }.sorted(by: UpNextBlock.precedes)
         guard let first = result.first else { return [] }
-        // A task with no placement (for example a nine-hour unsplittable
-        // task in an eight-hour day) must not suppress all other rollovers.
         let scheduled = Set(result.map { $0.task.id })
-        let ranked = ready.filter { scheduled.contains($0.id) }
-        let slots = rolloverSlots(after: first, now: now, ranked: ranked, parse: date)
-        if let highest = ranked.first, !slots.isEmpty {
-            result[0].rollover = .init(highestRankedID: highest.id, slots: slots)
+        // Unscheduled tasks take part in the server's rounding decision, but
+        // only tasks with an actual calendar block can appear in the cache.
+        let highest = result.first { $0.task.id == ready.first?.id }
+        let windows = rolloverWindows(from: max(first.start, now), anchor: first,
+                                      ranked: ready.filter { scheduled.contains($0.id) }, parse: date)
+        if !windows.isEmpty {
+            result[0].forecast = .init(highestRankedID: highest?.task.id, rolloverAt: highest?.end, windows: windows)
         }
-        var alternatives = Set(slots.compactMap(\.alternateID))
-        // Retain one copy of any elapsed task that can fill a later gap.
-        return result.filter { $0.end > now || $0.rollover != nil || alternatives.remove($0.task.id) != nil }
+        var alternatives = Set(windows.compactMap(\.alternateID))
+        return result.filter { $0.end > now || $0.forecast != nil || alternatives.remove($0.task.id) != nil }
     }
 
-    /// Only the first placement matters for Up Next. Forecast through
-    /// the next available workday even when it already has a cached plan.
-    private func rolloverSlots(after block: UpNextBlock<FTTask>, now: Date,
-                               ranked: [FTTask], parse: (String) -> Date?) -> [RolloverSlot] {
+    /// For each free interval, assign the starts that can fit the first
+    /// candidate. Only the shorter tail can go to a lower-ranked task.
+    private func rolloverWindows(from now: Date, anchor: UpNextBlock<FTTask>, ranked: [FTTask],
+                                 parse: (String) -> Date?) -> [RolloverWindow] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: settings.timeZone) ?? .current
-        func minutes(_ time: String) -> Int? {
-            let parts = time.split(separator: ":").compactMap { Int($0) }
-            return parts.count == 2 ? parts[0] * 60 + parts[1] : nil
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        func time(_ value: String, on day: Date) -> Date? {
+            let parts = value.split(separator: ":").compactMap { Int($0) }
+            guard parts.count == 2 else { return nil }
+            return calendar.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: day)
         }
-        guard let workStart = minutes(settings.workStart), let workEnd = minutes(settings.workEnd),
-              let firstDay = calendar.dateInterval(of: .day, for: block.start),
-              settings.workDays.contains(calendar.component(.weekday, from: block.start) - 1),
-              (block.task.notBefore ?? "") <= day(block.start) else { return [] }
+        // A session spanning midnight or outside the working day cannot
+        // have been produced by these settings. Keep its calendar bounds.
+        guard settings.workDays.contains(calendar.component(.weekday, from: anchor.start) - 1),
+              let open = time(settings.workStart, on: anchor.start), anchor.start >= open,
+              let close = time(settings.workEnd, on: anchor.start), anchor.end <= close else { return [] }
+        let earliest = RolloverForecast.quarter(now, rounding: .down)
+        let firstDay = calendar.startOfDay(for: now)
         let busyTimes = busy.compactMap { event -> DateInterval? in
             guard let start = parse(event.start), let end = parse(event.end),
-                  end > start, end > block.end else { return nil }
+                  end > start, end > earliest else { return nil }
             return DateInterval(start: start, end: end)
         }.sorted { $0.start < $1.start }
-        let quantum = RolloverSlot.quantum
-        let earliest = Date(timeIntervalSince1970: floor(max(block.end, now).timeIntervalSince1970 / quantum) * quantum)
-        var slots: [RolloverSlot] = []
-        // Use local dates across DST, skipping fully booked workdays.
-        // Bound the search to the planner's 42-day horizon.
+        var windows: [RolloverWindow] = []
+        // Match the planner's 42-day horizon, using local work hours across DST.
         for offset in 0..<42 {
-            guard let date = calendar.date(byAdding: .day, value: offset, to: firstDay.start),
-                  settings.workDays.contains(calendar.component(.weekday, from: date) - 1),
-                  let interval = calendar.dateInterval(of: .day, for: date),
-                  interval.end > earliest else { continue }
-            let count = slots.count
-            let stamp = day(interval.start)
+            guard let day = calendar.date(byAdding: .day, value: offset, to: firstDay),
+                  settings.workDays.contains(calendar.component(.weekday, from: day) - 1),
+                  let open = time(settings.workStart, on: day), let close = time(settings.workEnd, on: day),
+                  close > earliest else { continue }
+            let stamp = formatter.string(from: day)
             let candidates = ranked.filter { ($0.notBefore ?? "") <= stamp }
-            var start = max(interval.start, earliest)
-            while start < interval.end {
-                defer { start.addTimeInterval(quantum) }
-                let clock = calendar.component(.hour, from: start) * 60 + calendar.component(.minute, from: start)
-                guard clock >= workStart, clock < workEnd else { continue }
-                var space = workEnd - clock
-                if let conflict = busyTimes.first(where: { $0.end > start && $0.start < interval.end }) {
-                    space = min(space, Int(floor(conflict.start.timeIntervalSince(start) / quantum)) * 15)
-                }
-                guard space > 0 else { continue }
+            var cursor = max(earliest, RolloverForecast.quarter(open, rounding: .up))
+            func fill(until limit: Date) {
+                guard cursor < limit else { return }
                 for task in candidates {
                     let split = task.splittable && task.estimateMinutes >= 60
-                    let length = split ? min(task.remainingMinutes, settings.maxBlockMinutes, space) : task.remainingMinutes
-                    guard length > 0, length <= space else { continue }
-                    let end = start.addingTimeInterval(Double(length) * 60)
-                    guard end <= interval.end else { continue }
-                    slots.append(.init(start: start, end: end, alternateID: task.id == block.task.id ? nil : task.id))
-                    break
+                    let minutes = split ? min(task.remainingMinutes, settings.maxBlockMinutes) : task.remainingMinutes
+                    let duration = Double(minutes) * 60
+                    let lastStart = RolloverForecast.quarter(limit.addingTimeInterval(split ? -60 : -duration), rounding: .down)
+                    guard duration > 0, lastStart >= cursor else { continue }
+                    windows.append(.init(start: cursor, lastStart: lastStart, limit: limit, duration: duration,
+                                         alternateID: task.id == anchor.task.id ? nil : task.id))
+                    cursor = lastStart.addingTimeInterval(RolloverForecast.quantum)
+                    if cursor >= limit { break }
                 }
             }
-            if offset > 0 && slots.count > count { break }
+            for event in busyTimes where event.end > cursor {
+                if event.start >= close { break }
+                fill(until: RolloverForecast.quarter(event.start, rounding: .down))
+                cursor = max(cursor, RolloverForecast.quarter(event.end, rounding: .up))
+                if cursor >= close { break }
+            }
+            fill(until: close)
         }
-        return slots
+        return windows
     }
 
     func nextScheduledTask(at date: Date = .now) -> FTTask? {
@@ -190,19 +231,19 @@ struct WidgetPlan: Codable, Sendable {
             let task = block.task
             let preview = Preview(id: task.id, title: task.title, project: workspace.project(task.projectId)?.label,
                                   remaining: task.remainingLabel)
-            return .init(task: preview, start: block.start, end: block.end, rollover: block.rollover)
+            return .init(task: preview, start: block.start, end: block.end, forecast: block.forecast)
         }
     }
 
     func preview(at date: Date) -> SharedPreview {
         let next = blocks.upNext(at: date)?.task
-        return .init(title: next?.title ?? "That’s it for today!", taskId: next?.id,
-                     project: next?.project, remaining: next?.remaining, updatedAt: updatedAt, hasSyncedWorkspace: true)
+        let expired = next == nil && !blocks.isEmpty
+        return .init(title: next?.title ?? (expired ? "Open Followthrough to sync" : "That’s it for today!"), taskId: next?.id,
+                     project: next?.project, remaining: next?.remaining, updatedAt: updatedAt, hasSyncedWorkspace: !expired)
     }
 
     func timelineDates(from now: Date) -> [Date] {
-        // Reloading can schedule the next batch from the complete on-disk plan.
-        Array(blocks.timelineDates(from: now, timeZone: timeZone).prefix(128))
+        blocks.timelineDates(from: now, timeZone: timeZone)
     }
 }
 

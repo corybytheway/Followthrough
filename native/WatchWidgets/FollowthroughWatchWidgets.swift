@@ -44,7 +44,7 @@ private struct UpNextComplicationView: View {
                         Text(block.task.title)
                     }
                 }
-                else if entry.snapshot == nil || entry.snapshot?.hasMoreBlocks == true { Text("Open Followthrough to sync") }
+                else if entry.snapshot?.needsSyncWhenEmpty != false { Text("Open Followthrough to sync") }
                 else { Text("That’s it for today!") }
             }
             .font(.headline).lineLimit(2).privacySensitive()
