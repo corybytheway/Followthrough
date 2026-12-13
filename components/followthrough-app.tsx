@@ -16,7 +16,11 @@ import { flushSync } from 'react-dom';
 import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
 import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
-import { launchAssistantInBrowser, readHandoffResponse } from '@/lib/assistant-launch';
+import {
+  launchAssistantInBrowser,
+  readHandoffResponse,
+  reviewedHandoffTarget,
+} from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
 import {
@@ -198,6 +202,7 @@ export default function FollowthroughApp({
   const [tab, setTab] = useState<WorkspaceTab>(initialTab),
     [source, setSource] = useState(''),
     [editing, setEditing] = useState<string | null>(null);
+  const [editorRevision, setEditorRevision] = useState(0);
   const [projectDialog, setProjectDialog] = useState(false),
     [editingProject, setEditingProject] = useState<Project | null>(null),
     [busyDialog, setBusyDialog] = useState(false),
@@ -1287,7 +1292,8 @@ export default function FollowthroughApp({
           </SheetHeader>
           {selected && (
             <TaskEditor
-              key={selected.id}
+              key={selected.id + ':' + editorRevision}
+              onReviewLatest={() => setEditorRevision((revision) => revision + 1)}
               initial={selected}
               state={state}
               saving={saving}
@@ -1399,6 +1405,7 @@ function TaskEditor({
   state,
   saving,
   onHandoffConflict,
+  onReviewLatest,
   onSave,
   onDelete,
   onRestore,
@@ -1407,6 +1414,7 @@ function TaskEditor({
   state: Snapshot;
   saving: boolean;
   onHandoffConflict: (signal: AbortSignal) => Promise<void>;
+  onReviewLatest: () => void;
   onSave: (task: Action, requestId: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onRestore: () => Promise<void>;
@@ -1454,6 +1462,7 @@ function TaskEditor({
   } | null>(null);
   const stopHandoffLaunch = useRef<(() => void) | null>(null);
   const handoffRequest = useRef<AbortController | null>(null);
+  const handoffTarget = reviewedHandoffTarget(openedTask, initial);
   const taskVersion = `${initial.id}:${initial.updatedAt}`;
   useEffect(
     () => () => {
@@ -1463,6 +1472,7 @@ function TaskEditor({
     [taskVersion],
   );
   async function openTaskHandoff(assistant?: AIAssistant) {
+    if (!handoffTarget) return;
     if (openingHandoff || saving || hasUnsavedChanges()) {
       setLocalError('Save your changes before handing off this task.');
       return;
@@ -1481,11 +1491,7 @@ function TaskEditor({
         signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: initial.id,
-          expectedUpdatedAt: initial.updatedAt,
-          assistant,
-        }),
+        body: JSON.stringify({ ...handoffTarget, assistant }),
       });
       const handoff = await readHandoffResponse(response, assistant, () =>
         onHandoffConflict(controller.signal),
@@ -1649,7 +1655,21 @@ function TaskEditor({
           <Check /> {status === 'done' ? 'Reopen task' : 'Mark complete'}
         </Button>
       )}
-      {initial.id && status !== 'done' && status !== 'archived' && (
+      {initial.id && status !== 'done' && status !== 'archived' && !handoffTarget && (
+        <>
+          <p className="form-error" role="alert">
+            This task changed while it was open. Review the latest details before handing it off.
+          </p>
+          {hasUnsavedChanges() ? (
+            <p className="secondary-text">Save your edits or close the task to discard them.</p>
+          ) : (
+            <Button type="button" variant="outline" disabled={saving} onClick={onReviewLatest}>
+              Review updated task
+            </Button>
+          )}
+        </>
+      )}
+      {initial.id && status !== 'done' && status !== 'archived' && handoffTarget && (
         <>
           <Button
             type="button"

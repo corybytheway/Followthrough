@@ -55,7 +55,7 @@ export async function POST(request: Request) {
         ),
         { status: 409 },
       );
-    const assistant = resolveHandoffAssistant(workspace.settings, input.assistant);
+    const assistant = resolveHandoffAssistant(task, workspace.settings, input.assistant);
     if (assistant instanceof Response) return assistant;
     const handoff = await createTaskHandoff(owner, workspace, task, assistant);
     const destination = assistantDestination(handoff.prompt, handoff.assistant);

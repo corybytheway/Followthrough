@@ -3,7 +3,7 @@ import { ACTIONS_ORIGIN } from './app-origin';
 import { actionHandle } from './calendar-action-owner';
 import { calendarActionToken } from './calendar-action-token';
 import { calendarConfig } from './calendar-store';
-import { codexHandoff } from './codex-handoff';
+import { assertTaskCanBeHandedOff, codexHandoff } from './codex-handoff';
 import type { Settings, Task, Workspace } from './model';
 import { AI_ASSISTANTS, aiAssistant, type AIAssistant } from './ai-assistant';
 import { InputError } from './validation';
@@ -11,9 +11,11 @@ import { InputError } from './validation';
 // Resolve after checking ownership and task version. Never issue a brief or
 // completion link until the destination is known, even for a stale client.
 export function resolveHandoffAssistant(
+  task: Task,
   settings: Settings,
   choice: unknown,
 ): AIAssistant | Response {
+  assertTaskCanBeHandedOff(task);
   if (choice !== undefined) {
     const selected = AI_ASSISTANTS.find(({ id }) => id === choice);
     if (!selected) throw new InputError('Choose a supported AI assistant.');

@@ -3,14 +3,18 @@ import type { Task, Workspace } from './model';
 import { InputError } from './validation';
 import { aiAssistant } from './ai-assistant';
 
+export function assertTaskCanBeHandedOff(task: Task) {
+  if (task.deletedAt || task.status === 'done' || task.status === 'archived')
+    throw new InputError('Reopen this task before handing it off.');
+}
+
 export function codexHandoff(
   workspace: Workspace,
   task: Task,
   completionUrl: string,
   assistant = aiAssistant(workspace.settings.aiAssistant),
 ) {
-  if (task.deletedAt || task.status === 'done' || task.status === 'archived')
-    throw new InputError('Reopen this task before handing it off.');
+  assertTaskCanBeHandedOff(task);
   const project = workspace.projects.find(
     (candidate) => candidate.id === task.projectId,
   );

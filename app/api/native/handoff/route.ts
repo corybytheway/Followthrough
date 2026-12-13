@@ -16,7 +16,7 @@ export async function POST(request: Request) {
         new InputError('This task changed. Reopen it before handing it off.'),
         { status: 409 },
       );
-    const assistant = resolveHandoffAssistant(workspace.settings, input.assistant);
+    const assistant = resolveHandoffAssistant(task, workspace.settings, input.assistant);
     if (assistant instanceof Response) {
       if (input.supportsAssistantChooser !== true)
         throw Object.assign(

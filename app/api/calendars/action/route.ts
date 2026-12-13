@@ -96,7 +96,7 @@ export async function POST(request: Request) {
       );
 
     if (action === 'send_codex') {
-      const assistant = resolveHandoffAssistant(current.workspace.settings, input.assistant);
+      const assistant = resolveHandoffAssistant(task, current.workspace.settings, input.assistant);
       if (assistant instanceof Response) return assistant;
       return Response.json(
         {

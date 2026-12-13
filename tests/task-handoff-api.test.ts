@@ -14,7 +14,7 @@ import * as handoff from '../lib/codex-handoff';
 import * as reference from '../lib/task-reference';
 import * as origin from '../lib/app-origin';
 import * as assistants from '../lib/ai-assistant';
-import { readHandoffResponse } from '../lib/assistant-launch';
+import { readHandoffResponse, reviewedHandoffTarget } from '../lib/assistant-launch';
 import * as calendarActions from '../lib/calendar-actions';
 import * as taskDuration from '../lib/task-duration';
 import type * as Owner from '../lib/calendar-action-owner';
@@ -272,7 +272,13 @@ function fixture() {
       });
       return patch ? api.POST(request) : api.GET(request);
     },
-    prepare: (kind: 'web' | 'native', authorized = true, supportedAssistants: string[] | null = assistants.AI_ASSISTANTS.map(value => value.id), assistant?: unknown) =>
+    prepare: (
+      kind: 'web' | 'native',
+      authorized = true,
+      supportedAssistants: string[] | null = assistants.AI_ASSISTANTS.map(value => value.id),
+      assistant?: unknown,
+      target = { id: task.id, expectedUpdatedAt: task.updatedAt },
+    ) =>
       (kind === 'web' ? web : native).POST(
         new Request(
           `https://followthrough.link/api/${kind === 'web' ? 'codex' : 'native'}/handoff`,
@@ -287,8 +293,7 @@ function fixture() {
                 : {}),
             },
             body: JSON.stringify({
-              id: task.id,
-              expectedUpdatedAt: task.updatedAt,
+              ...target,
               assistant,
               ...(kind === 'native' && supportedAssistants ? { supportedAssistants, supportsAssistantChooser: true } : {}),
             }),
@@ -543,6 +548,42 @@ void test('existing calendar handoffs receive the same completion-only brief and
   }
 });
 
+void test('a web refresh cannot hand off changed notes until the updated task is reviewed', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { askForAssistant: true });
+    const opened = { ...f.task };
+    let latest = opened;
+    const refresh = async () => {
+      const snapshot = await (await f.settings('web')).json() as model.Snapshot;
+      latest = snapshot.tasks[0];
+    };
+    const original = reviewedHandoffTarget(opened, { ...opened });
+    assert.ok(original);
+    assert.equal(reviewedHandoffTarget(opened, { ...opened, id: 'other' }), null);
+
+    const { workspace } = await f.store.readWorkspace(f.owner);
+    const changed = workspace.tasks[0];
+    changed.notes = 'Updated on another device';
+    changed.updatedAt = new Date(Date.parse(opened.updatedAt) + 1000).toISOString();
+    f.save(workspace);
+    const conflict = await f.prepare('web', true, undefined, 'gemini', original);
+    assert.equal(conflict.status, 409);
+    await assert.rejects(readHandoffResponse(conflict, 'gemini', refresh), /task has changed/);
+    assert.equal(latest.notes, changed.notes);
+    assert.equal(reviewedHandoffTarget(opened, latest), null);
+
+    const reviewed = reviewedHandoffTarget({ ...latest }, latest);
+    assert.deepEqual(reviewed, { id: opened.id, expectedUpdatedAt: changed.updatedAt });
+    assert.ok(reviewed);
+    const retry = await f.prepare('web', true, undefined, 'gemini', reviewed);
+    const handoff = await readHandoffResponse(retry, 'gemini', refresh);
+    assert.match(handoff?.prompt ?? '', /Updated on another device/);
+  } finally {
+    f.database.close();
+  }
+});
+
 void test('a stale web choice refreshes settings and requires a new click before using the default', async () => {
   const f = fixture();
   try {
@@ -695,6 +736,40 @@ void test('AI Studio refuses unsupported native clients instead of silently open
   } finally { f.database.close(); }
 });
 
+function handoffRoutes(f: ReturnType<typeof fixture>) {
+  return [
+    (id?: string) => f.prepare('web', true, undefined, id),
+    (id?: string) => f.prepare('native', true, undefined, id),
+    (id?: string) => f.calendarHandoff(id),
+    (id?: string) => f.calendarAction('send_codex', id),
+  ];
+}
+
+for (const status of ['done', 'archived', 'deleted'] as const) {
+  void test(status + ' tasks never offer an assistant chooser or a brief', async () => {
+    const f = fixture();
+    try {
+      f.workspace.settings.askForAssistant = true;
+      if (status === 'deleted') f.task.deletedAt = f.task.updatedAt;
+      else f.task.status = status;
+      f.save(f.workspace);
+      for (const prepare of handoffRoutes(f)) {
+        for (const choice of [undefined, 'gemini']) {
+          const response = await prepare(choice);
+          if (status === 'deleted') assert.ok([400, 409].includes(response.status));
+          else assert.equal(response.status, 400);
+          const result = await response.json() as Record<string, unknown>;
+          assert.ok(result.error);
+          for (const key of ['assistantChoices', 'handoff', 'prompt', 'completionUrl', 'destination'])
+            assert.equal(key in result, false);
+        }
+      }
+    } finally {
+      f.database.close();
+    }
+  });
+}
+
 void test('Ask every time syncs, requests a choice before sharing, and preserves the default', async () => {
   const f = fixture();
   try {
@@ -707,12 +782,7 @@ void test('Ask every time syncs, requests a choice before sharing, and preserves
       assert.equal(settings.askForAssistant, true);
       assert.equal(settings.aiAssistant, 'claude');
     }
-    const routes = [
-      (id?: string) => f.prepare('web', true, undefined, id),
-      (id?: string) => f.prepare('native', true, undefined, id),
-      (id?: string) => f.calendarHandoff(id),
-      (id?: string) => f.calendarAction('send_codex', id),
-    ];
+    const routes = handoffRoutes(f);
     for (const prepare of routes) {
       const chooser = await prepare();
       assert.equal(chooser.headers.get('cache-control'), 'no-store');
