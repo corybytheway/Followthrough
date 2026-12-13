@@ -62,10 +62,23 @@ final class FollowthroughUITests: XCTestCase {
         action.tap()
         let gemini = app.buttons["chooseAssistant-gemini"].firstMatch
         XCTAssertTrue(gemini.waitForExistence(timeout: 4), app.debugDescription)
-        let cancel = app.buttons["cancelAssistantChoice"]
-        XCTAssertTrue(cancel.isHittable)
-        cancel.tap()
+        let chooser = app.sheets["Choose an assistant"].firstMatch
+        XCTAssertTrue(chooser.waitForExistence(timeout: 4))
+        for id in ["chatgpt", "claude", "gemini", "gemini_ai_studio", "grok", "perplexity", "copilot"] {
+            XCTAssertTrue(chooser.buttons["chooseAssistant-\(id)"].firstMatch.exists)
+        }
+        record("Assistant dialog after editing")
+        // iOS omits the Cancel button when tapping outside dismisses the popover.
+        let outside = app.otherElements["PopoverDismissRegion"].firstMatch
+        if outside.exists {
+            // With the keyboard open iOS may place the dialog on either side.
+            let edge: CGFloat = chooser.frame.midX < outside.frame.midX ? 0.95 : 0.05
+            outside.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.2)).tap()
+        } else {
+            chooser.buttons["Cancel"].firstMatch.tap()
+        }
         XCTAssertTrue(gemini.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(action.isEnabled)
         action.tap()
         XCTAssertTrue(gemini.waitForExistence(timeout: 4))
         gemini.tap()
@@ -89,6 +102,7 @@ final class FollowthroughUITests: XCTestCase {
         setAsk(true)
         action.tap()
         XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        record("Assistant confirmation dialog")
         var remote = URLRequest(url: URL(string: server + "/api/native/workspace")!)
         remote.httpMethod = "POST"
         remote.setValue("application/json", forHTTPHeaderField: "Content-Type")
