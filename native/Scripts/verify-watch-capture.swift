@@ -46,9 +46,9 @@ import Foundation
             ("2026-10-30T15:00:00Z", low.id), ("2026-10-30T16:30:00Z", low.id),
             ("2026-10-30T17:00:00Z", laterDeadline.id), ("2026-10-30T18:00:00Z", newer.id),
             ("2026-10-30T19:00:00Z", tied.id), ("2026-10-30T20:00:00Z", first.id),
-            ("2026-10-30T21:00:00Z", low.id), ("2026-10-31T01:00:00Z", low.id),
-            ("2026-10-31T19:00:00Z", low.id), ("2026-11-02T07:59:59Z", low.id),
-            ("2026-11-02T08:00:00Z", low.id), ("2026-11-02T18:00:00Z", nil)
+            ("2026-10-30T21:00:00Z", first.id), ("2026-10-31T01:00:00Z", first.id),
+            ("2026-10-31T19:00:00Z", first.id), ("2026-11-02T07:59:59Z", first.id),
+            ("2026-11-02T08:00:00Z", first.id), ("2026-11-02T18:00:00Z", first.id)
         ]
         for (stamp, expected) in cases {
             let now = date(stamp)
@@ -65,6 +65,137 @@ import Foundation
             try check(label, state.nextScheduledTask(at: now)?.id == expected &&
                       watch.next(at: now)?.task.id == expected && widget.preview(at: now).taskId == expected)
         }
+        // Like the planner's unfinished-task fixture, A is 9–10, B is
+        // 10–11. With no progress reported, a fresh read rolls A to 10–11
+        // even when the workspace revision has not changed.
+        var rolling = workspace
+        var a = first, b = low
+        a.splittable = false
+        b.splittable = false
+        rolling.tasks = [a, b]
+        rolling.blocks = [
+            .init(id: "a", taskId: a.id, start: "2026-10-30T16:00:00Z", end: "2026-10-30T17:00:00Z"),
+            .init(id: "b", taskId: b.id, start: "2026-10-30T17:00:00Z", end: "2026-10-30T18:00:00Z")
+        ]
+        func replay(_ name: String, _ state: Workspace, at stamp: String, expected: String?) throws {
+            let instant = date(stamp)
+            let phone = WidgetPlan(workspace: state, now: synced, updatedAt: synced)
+            let cached = try JSONDecoder().decode(WidgetPlan.self, from: JSONEncoder().encode(phone))
+            let link = WatchWorkspaceLink(workspaceID: account, plan: state.watchSnapshot(workspaceID: account, now: synced))
+            guard let watch = WatchWorkspaceLink(message: link.message)?.plan else { throw Failure(message: name) }
+            let phoneEntry = cached.timelineDates(from: synced).last { $0 <= instant }!
+            let watchEntry = watch.timelineDates(from: synced).last { $0 <= instant }!
+            try check(name, state.nextScheduledTask(at: instant)?.id == expected &&
+                      watch.next(at: watchEntry)?.task.id == expected && cached.preview(at: phoneEntry).taskId == expected &&
+                      cached.preview(at: instant).taskId == expected && watch.next(at: instant)?.task.id == expected)
+        }
+        try replay("An unfinished high-priority session rolls forward at 10:01", rolling,
+                   at: "2026-10-30T17:01:00Z", expected: a.id)
+        try replay("An exhausted Friday schedule rolls unfinished work to Monday", rolling,
+                   at: "2026-10-31T00:00:00Z", expected: a.id)
+        let friday = date("2026-10-30T23:15:00Z")
+        let afterWeekend = rolling.watchSnapshot(workspaceID: account, now: synced).next(at: friday)
+        try check("The next placement skips the weekend and honors the daylight-saving change",
+                  afterWeekend?.start == date("2026-11-02T17:00:00Z") && afterWeekend?.end == date("2026-11-02T18:00:00Z"))
+        var monday = rolling
+        monday.busy = [.init(id: "meeting", title: "Meeting", start: "2026-11-02T17:00:00Z",
+                             end: "2026-11-02T18:00:00Z", source: "manual")]
+        try check("The first slot on the next working day skips an early meeting",
+                  monday.watchSnapshot(workspaceID: account, now: synced).next(at: friday)?.start == date("2026-11-02T18:00:00Z"))
+        try replay("Cached and freshly computed predictions agree after the weekend", monday,
+                   at: "2026-11-02T18:01:00Z", expected: a.id)
+        var fullDay = monday
+        fullDay.busy[0].end = "2026-11-03T01:00:00Z"
+        try check("A fully booked Monday moves the first slot to Tuesday",
+                  fullDay.watchSnapshot(workspaceID: account, now: synced).next(at: friday)?.start == date("2026-11-03T17:00:00Z"))
+
+        var reserved = rolling
+        reserved.tasks[1].notBefore = "2026-11-02"
+        reserved.blocks[1] = .init(id: "monday", taskId: b.id, start: "2026-11-02T17:00:00Z", end: "2026-11-02T18:00:00Z")
+        try replay("A lower-priority Monday block does not displace unfinished Friday work", reserved,
+                   at: "2026-10-31T01:00:00Z", expected: a.id)
+        reserved.tasks[0].status = "done"
+        try replay("Finishing Friday work restores Monday's scheduled task", reserved,
+                   at: "2026-10-31T01:00:00Z", expected: b.id)
+        try replay("A plan saved before the first eligible day can still roll forward", reserved,
+                   at: "2026-11-02T18:01:00Z", expected: b.id)
+
+        var impossible = rolling
+        var oversized = task("oversized", priority: .top)
+        oversized.estimateMinutes = 540
+        oversized.remainingMinutes = 540
+        oversized.splittable = false
+        impossible.tasks.append(oversized)
+        try replay("An unscheduled task too long to fit does not block rollover", impossible,
+                   at: "2026-10-30T17:01:00Z", expected: a.id)
+        var gap = rolling
+        gap.tasks[1].estimateMinutes = 15
+        gap.tasks[1].remainingMinutes = 15
+        gap.blocks[1].end = "2026-10-30T17:15:00Z"
+        gap.busy = [.init(id: "busy", title: "Meeting", start: "2026-10-30T17:15:00Z",
+                          end: "2026-10-30T18:00:00Z", source: "manual")]
+        try replay("A short gap before a meeting cannot fit the single-session task", gap,
+                   at: "2026-10-30T17:01:00Z", expected: b.id)
+        try replay("The unfinished task is next after the short gap", gap,
+                   at: "2026-10-30T17:16:00Z", expected: a.id)
+        try replay("A shorter unfinished task can fill the last quarter-hour of the day", gap,
+                   at: "2026-10-30T23:45:00Z", expected: b.id)
+        try replay("After closing, the longer task is first on the next working day", gap,
+                   at: "2026-10-31T00:00:00Z", expected: a.id)
+        var active = gap
+        active.tasks[0].estimateMinutes = 135
+        active.tasks[0].remainingMinutes = 135
+        active.blocks = [
+            .init(id: "early", taskId: b.id, start: "2026-10-30T16:00:00Z", end: "2026-10-30T16:15:00Z"),
+            .init(id: "late", taskId: a.id, start: "2026-10-30T20:00:00Z", end: "2026-10-30T22:15:00Z")
+        ]
+        active.busy[0].start = "2026-10-30T18:00:00Z"
+        active.busy[0].end = "2026-10-30T20:00:00Z"
+        try replay("A short task can repeat when the long one cannot fit before a meeting", active,
+                   at: "2026-10-30T17:01:00Z", expected: b.id)
+        try replay("A running session stays active even when it could no longer start today", active,
+                   at: "2026-10-30T22:00:00Z", expected: a.id)
+        for status in ["waiting", "done"] {
+            let edit = PendingMutation(endpoint: "api/native/workspace",
+                body: ["action": .string("update_task"), "id": .string(a.id), "task": .object(["status": .string(status)])],
+                title: a.title, baseTask: a)
+            let projected = TaskCompletionPresentation.workspace(rolling, operations: [edit], blocked: nil, feedback: [:])
+            try replay("Offline \(status) prevents rollover from a stale block", projected,
+                       at: "2026-10-30T17:01:00Z", expected: b.id)
+        }
+
+        // The highest-ranked task starts tomorrow. Today's 26 short sessions
+        // must remain reachable independently of the rollover prediction.
+        var dense = workspace
+        a.notBefore = "2026-11-02"
+        dense.tasks = [a]
+        dense.blocks = []
+        let format = ISO8601DateFormatter()
+        for index in 1...26 {
+            var short = b
+            short.id = "short-\(index)"
+            short.estimateMinutes = 15
+            short.remainingMinutes = 15
+            dense.tasks.append(short)
+            let start = date("2026-10-30T16:00:00Z").addingTimeInterval(Double(index - 1) * 900)
+            dense.blocks.append(.init(id: short.id, taskId: short.id, start: format.string(from: start),
+                                      end: format.string(from: start.addingTimeInterval(900))))
+        }
+        dense.blocks.append(.init(id: "later", taskId: a.id, start: "2026-11-02T17:00:00Z", end: "2026-11-02T18:00:00Z"))
+        let phoneBlocks = WidgetPlan(workspace: dense, now: synced, updatedAt: synced).blocks
+        let watchBlocks = dense.watchSnapshot(workspaceID: account, now: synced).blocks
+        try check("Both caches retain the 25th and 26th sessions",
+                  phoneBlocks.count == 27 && watchBlocks.count == 27 &&
+                  phoneBlocks[24].task.id == "short-25" && watchBlocks[25].task.id == "short-26")
+        try replay("A future start restriction does not suppress today's unfinished work", dense,
+                   at: "2026-10-30T22:01:00Z", expected: "short-1")
+        for index in 1...24 { dense.tasks[index].status = "done" }
+        try replay("Session 25 follows completion of the first 24 tasks", dense,
+                   at: "2026-10-30T22:01:00Z", expected: "short-25")
+        dense.tasks[25].status = "done"
+        try replay("Session 26 follows completion of task 25", dense,
+                   at: "2026-10-30T22:16:00Z", expected: "short-26")
+
         var unavailable = workspace
         unavailable.tasks[0].status = "waiting"
         unavailable.tasks[1].blockers = [first.id]
@@ -145,6 +276,27 @@ import Foundation
         try check("An explicit signed-out response clears the Watch account", WatchWorkspaceLink(message: signedOut.message) == signedOut)
         try check("Malformed account links are rejected", WatchWorkspaceLink(message: ["kind": "workspaceContext", "version": 1, "workspace": "invalid"]) == nil)
         try check("Unsupported connection requests are rejected", !WatchWorkspaceLink.isRequest(["kind": "workspaceRequest", "version": 2]))
+        let suiteName = "UpNextChecks-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let earlier = Date(timeIntervalSince1970: 1_792_000_000)
+        let old = WatchWorkspaceLink.publication(workspaceID: accountA, plan: nil, defaults: defaults, now: earlier)
+        let logout = WatchWorkspaceLink.publication(workspaceID: nil, plan: nil, defaults: defaults, now: earlier)
+        let switched = WatchWorkspaceLink.publication(workspaceID: accountB, plan: nil, defaults: defaults,
+                                                     now: earlier.addingTimeInterval(-1))
+        try check("Account order survives serialization, including sign-out", WatchWorkspaceLink(message: logout.message) == logout)
+        try check("A delayed reply cannot restore a signed-out account",
+                  !old.follows(logout.sequence!, currentWorkspace: nil, isContext: false))
+        try check("Older contexts and sign-outs cannot undo an account switch",
+                  !old.follows(switched.sequence!, currentWorkspace: accountB, isContext: true) &&
+                  !logout.follows(switched.sequence!, currentWorkspace: accountB, isContext: false))
+        try check("A newer sign-in is accepted despite clock rollback and duplicate delivery is ignored",
+                  switched.follows(logout.sequence!, currentWorkspace: nil, isContext: false) &&
+                  !switched.follows(switched.sequence!, currentWorkspace: accountB, isContext: true))
+        try check("Legacy contexts can pair but cannot override a sequenced sign-out",
+                  link.follows(0, currentWorkspace: nil, isContext: true) &&
+                  !link.follows(logout.sequence!, currentWorkspace: nil, isContext: true) &&
+                  !link.follows(0, currentWorkspace: accountB, isContext: false))
         let first = try WatchCaptureRequest(workspaceID: accountA, source: "  Watch test request  ")
         let second = try WatchCaptureRequest(workspaceID: accountB, source: "Other account request")
         try check("Wire format preserves the request ID and account", WatchCaptureRequest(message: first.message) == first)
@@ -246,6 +398,11 @@ import Foundation
                   bounded.valid && (try JSONEncoder().encode(bounded).count) <= 44_000
                   && bounded.totalTaskCount == 180 && bounded.listedTasks.count < 128 && bounded.next(at: now) == current
                   && bounded.timeZone == "UTC" && bounded.revision == 42)
+        let largeBlocks = oversizedTasks.map { WatchPlanBlock(task: $0, start: current.start, end: current.end) }
+        let truncated = WatchPlanSnapshot.bounded(workspaceID: accountA, updatedAt: now, blocks: largeBlocks, tasks: oversizedTasks)
+        try check("Payload truncation is explicit and preserves the earliest sessions",
+                  truncated.hasMoreBlocks == true && truncated.blocks.first == largeBlocks.first && !truncated.listedTasks.isEmpty &&
+                  WatchWorkspaceLink(message: WatchWorkspaceLink(workspaceID: accountA, plan: truncated).message)?.plan == truncated)
         let boundedLink = WatchWorkspaceLink(workspaceID: accountA, plan: bounded)
         try check("The largest emitted task list passes the receiver's payload guard", WatchWorkspaceLink(message: boundedLink.message) == boundedLink)
         let completion = WatchCaptureResult(id: first.id, workspaceID: accountA, tasks: [detailedTask], totalTaskCount: 1)

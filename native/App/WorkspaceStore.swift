@@ -398,9 +398,15 @@ import Security
 
     func syncPeriodically() async {
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(60)) }
+            // Align reads to session boundaries even when the scheduler
+            // rolls work forward without changing the workspace revision.
+            let now = Date.now
+            let boundary = upNextWorkspace?.upcomingBlocks(at: now).upNext(at: now)?.end
+            let delay = boundary.map { $0.timeIntervalSince(now) } ?? .infinity
+            do { try await Task.sleep(for: .seconds(min(60, delay))) }
             catch { return }
-            await refreshWorkspaceIfDue()
+            if delay <= 60 { await sync(afterExternalChange: true) }
+            else { await refreshWorkspaceIfDue() }
         }
     }
 
