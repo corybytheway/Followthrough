@@ -1998,6 +1998,7 @@ struct MenuBarContent: View {
     @State private var captureError: String?
     @State private var openingHandoff = false
     @State private var preparedHandoff: TaskHandoff?
+    @State private var assistantChoiceTask: FTTask?
     @State private var handoffError: String?
     @State private var handoffNotice: String?
     private var nextTask: FTTask? { menuBar.upNext?.task }
@@ -2020,6 +2021,14 @@ struct MenuBarContent: View {
                     onComplete: { store.complete(task) },
                     onHandoff: { handoff(task) }
                 )
+                .popover(item: $assistantChoiceTask) { requested in
+                    AssistantChoices { assistant in
+                        assistantChoiceTask = nil
+                        handoff(requested, assistant: assistant)
+                    } cancel: {
+                        assistantChoiceTask = nil
+                    }
+                }
                 .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
             } else {
                 Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
@@ -2040,6 +2049,13 @@ struct MenuBarContent: View {
         }
         .padding(12)
         .frame(width: 340)
+        .onChange(of: nextTask) { previous, current in
+            guard previous?.isSameVersion(as: current) != true else { return }
+            assistantChoiceTask = nil
+            preparedHandoff = nil
+            handoffError = nil
+            handoffNotice = nil
+        }
         .onChange(of: store.captureReceipt?.phase) { _, _ in followCaptureProgress() }
         .onChange(of: store.captureText) { captureError = nil }
         .onAppear(perform: followCaptureProgress)
@@ -2095,23 +2111,36 @@ struct MenuBarContent: View {
         showMainWindow()
     }
 
-    private func handoff(_ task: FTTask) {
-        guard !openingHandoff else { return }
-        openingHandoff = true
+    private func handoff(_ task: FTTask, assistant: AIAssistant? = nil) {
+        // The next task can change while the server or the chooser is open.
+        guard !openingHandoff, task.isSameVersion(as: nextTask) else { return }
         handoffError = nil
         handoffNotice = nil
+        if assistant == nil && store.askForAssistant {
+            assistantChoiceTask = task
+            return
+        }
+        openingHandoff = true
         Task {
             do {
-                let handoff = try await store.handoff(task)
+                let handoff = try await store.handoff(task, assistant: assistant)
                 openingHandoff = false
-                if handoff.requiresPaste { preparedHandoff = handoff }
-                else { openPreparedHandoff(handoff) }
+                guard task.isSameVersion(as: nextTask) else { return }
+                guard let handoff else {
+                    assistantChoiceTask = task
+                    return
+                }
+                if handoff.requiresPaste {
+                    try handoff.prepareForOpening()
+                    preparedHandoff = handoff
+                } else { openPreparedHandoff(handoff) }
             } catch {
                 openingHandoff = false
-                handoffError = error.localizedDescription
+                if task.isSameVersion(as: nextTask) { handoffError = error.localizedDescription }
             }
         }
     }
+
     private func openPreparedHandoff(_ handoff: TaskHandoff) {
         guard !openingHandoff else { return }
         openingHandoff = true

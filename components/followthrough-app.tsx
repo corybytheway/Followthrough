@@ -13,10 +13,14 @@ import {
   type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { TaskHandoffDialog } from '@/components/task-handoff-dialog';
+import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
-import { assistantDestination } from '@/lib/ai-assistant';
-import { launchAssistantInBrowser } from '@/lib/assistant-launch';
+import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
+import {
+  launchAssistantInBrowser,
+  readHandoffResponse,
+  reviewedHandoffTarget,
+} from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
 import {
@@ -198,6 +202,7 @@ export default function FollowthroughApp({
   const [tab, setTab] = useState<WorkspaceTab>(initialTab),
     [source, setSource] = useState(''),
     [editing, setEditing] = useState<string | null>(null);
+  const [editorRevision, setEditorRevision] = useState(0);
   const [projectDialog, setProjectDialog] = useState(false),
     [editingProject, setEditingProject] = useState<Project | null>(null),
     [busyDialog, setBusyDialog] = useState(false),
@@ -1287,10 +1292,15 @@ export default function FollowthroughApp({
           </SheetHeader>
           {selected && (
             <TaskEditor
-              key={selected.id}
+              key={selected.id + ':' + editorRevision}
+              onReviewLatest={() => setEditorRevision((revision) => revision + 1)}
               initial={selected}
               state={state}
               saving={saving}
+              onHandoffConflict={async (signal) => {
+                if (signal.aborted) return;
+                await refresh(() => !signal.aborted && !busyRef.current && !completingRef.current.size);
+              }}
               onDelete={async () => {
                 if (!selected) return;
                 await commit({ action: 'delete_task', id: selected.id });
@@ -1394,6 +1404,8 @@ function TaskEditor({
   initial,
   state,
   saving,
+  onHandoffConflict,
+  onReviewLatest,
   onSave,
   onDelete,
   onRestore,
@@ -1401,6 +1413,8 @@ function TaskEditor({
   initial: Task;
   state: Snapshot;
   saving: boolean;
+  onHandoffConflict: (signal: AbortSignal) => Promise<void>;
+  onReviewLatest: () => void;
   onSave: (task: Action, requestId: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onRestore: () => Promise<void>;
@@ -1438,6 +1452,7 @@ function TaskEditor({
     { blockers },
     state.tasks,
   );
+  const [choosingFor, setChoosingFor] = useState<string | null>(null);
   const [openingHandoff, setOpeningHandoff] = useState(false);
   const handoffAssistant = assistantDestination('', state.settings.aiAssistant);
   const [handoffFallback, setHandoffFallback] = useState<{
@@ -1447,6 +1462,7 @@ function TaskEditor({
   } | null>(null);
   const stopHandoffLaunch = useRef<(() => void) | null>(null);
   const handoffRequest = useRef<AbortController | null>(null);
+  const handoffTarget = reviewedHandoffTarget(openedTask, initial);
   const taskVersion = `${initial.id}:${initial.updatedAt}`;
   useEffect(
     () => () => {
@@ -1455,13 +1471,18 @@ function TaskEditor({
     },
     [taskVersion],
   );
-  async function openTaskHandoff() {
+  async function openTaskHandoff(assistant?: AIAssistant) {
+    if (!handoffTarget) return;
     if (openingHandoff || saving || hasUnsavedChanges()) {
       setLocalError('Save your changes before handing off this task.');
       return;
     }
-    setOpeningHandoff(true);
     setLocalError('');
+    if (!assistant && state.settings.askForAssistant) {
+      setChoosingFor(taskVersion);
+      return;
+    }
+    setOpeningHandoff(true);
     const controller = new AbortController();
     handoffRequest.current?.abort();
     handoffRequest.current = controller;
@@ -1470,32 +1491,25 @@ function TaskEditor({
         signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: initial.id,
-          expectedUpdatedAt: initial.updatedAt,
-        }),
+        body: JSON.stringify({ ...handoffTarget, assistant }),
       });
-      const result = (await response.json()) as {
-        error?: string;
-        handoff?: { prompt: string; assistant?: string };
-      };
-      if (!response.ok || !result.handoff?.prompt)
-        throw new Error(
-          result.error || 'Could not prepare this task. Try again.',
-        );
-      if (controller.signal.aborted) return;
-      const destination = assistantDestination(
-        result.handoff.prompt,
-        result.handoff.assistant,
+      const handoff = await readHandoffResponse(response, assistant, () =>
+        onHandoffConflict(controller.signal),
       );
+      if (controller.signal.aborted) return;
+      if (!handoff) {
+        setChoosingFor(taskVersion);
+        return;
+      }
+      const destination = assistantDestination(handoff.prompt, handoff.assistant);
       if (destination.requiresPaste) {
         let copied = false;
         try {
-          await navigator.clipboard.writeText(result.handoff.prompt);
+          await navigator.clipboard.writeText(handoff.prompt);
           copied = true;
         } catch { /* The dialog keeps the complete brief available for manual copy. */ }
         if (controller.signal.aborted) return;
-        setHandoffFallback({ prompt: result.handoff.prompt, destination, copied });
+        setHandoffFallback({ prompt: handoff.prompt, destination, copied });
         return;
       }
       if (controller.signal.aborted) return;
@@ -1641,7 +1655,21 @@ function TaskEditor({
           <Check /> {status === 'done' ? 'Reopen task' : 'Mark complete'}
         </Button>
       )}
-      {initial.id && status !== 'done' && status !== 'archived' && (
+      {initial.id && status !== 'done' && status !== 'archived' && !handoffTarget && (
+        <>
+          <p className="form-error" role="alert">
+            This task changed while it was open. Review the latest details before handing it off.
+          </p>
+          {hasUnsavedChanges() ? (
+            <p className="secondary-text">Save your edits or close the task to discard them.</p>
+          ) : (
+            <Button type="button" variant="outline" disabled={saving} onClick={onReviewLatest}>
+              Review updated task
+            </Button>
+          )}
+        </>
+      )}
+      {initial.id && status !== 'done' && status !== 'archived' && handoffTarget && (
         <>
           <Button
             type="button"
@@ -1652,7 +1680,16 @@ function TaskEditor({
             {openingHandoff ? <Loader2 className="spin" /> : <ArrowUpRight />}{' '}
             {openingHandoff ? 'Opening assistant…' : 'Do this for me'}
           </Button>
-          {!handoffAssistant.browserPrefillsPrompt && (
+          {choosingFor === taskVersion && (
+            <AssistantChooser
+              onCancel={() => setChoosingFor(null)}
+              onSelect={(assistant) => {
+                setChoosingFor(null);
+                void openTaskHandoff(assistant);
+              }}
+            />
+          )}
+          {!state.settings.askForAssistant && !handoffAssistant.browserPrefillsPrompt && (
             <p className="secondary-text">
               Copy task details and open {handoffAssistant.name}
             </p>
@@ -2291,12 +2328,8 @@ function SettingsPanel({
       <div className="connections">
         <AIAssistantSettings
           value={state.settings.aiAssistant}
-          save={(assistant) =>
-            commit({
-              action: 'update_settings',
-              settings: { aiAssistant: assistant },
-            })
-          }
+          askForAssistant={state.settings.askForAssistant}
+          save={(settings) => commit({ action: 'update_settings', settings })}
         />
         <CalendarSettings />
         <SuggestionSettings />

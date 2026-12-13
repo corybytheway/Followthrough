@@ -14,6 +14,7 @@ struct TaskEditor: View {
     @State private var handoffError: String?
     @State private var openingHandoff = false
     @State private var preparedHandoff: TaskHandoff?
+    @State private var choosingAssistant = false
 
     init(store: WorkspaceStore, task: FTTask) {
         self.store = store
@@ -35,11 +36,15 @@ struct TaskEditor: View {
                         completed: task.status == "done",
                         active: task.active,
                         canComplete: store.canComplete(task),
+                        hasUnsavedChanges: hasChanges,
                         openingHandoff: openingHandoff,
-                        assistant: handoffAssistant,
+                        assistant: store.askForAssistant ? nil : store.defaultAssistant,
                         onComplete: { if store.complete(task) { dismiss() } },
-                        onHandoff: handoff
+                        onHandoff: { handoff() }
                     )
+                    .assistantChooser(isPresented: $choosingAssistant) { handoff(assistant: $0) }
+                    .onChange(of: task.id) { choosingAssistant = false }
+                    .onChange(of: task.updatedAt) { choosingAssistant = false }
                     .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
                     if let handoffError { Text(handoffError).foregroundStyle(.red) }
                     TaskIdentityFields(draft: $draft, projects: store.workspace?.projectsAlphabetically ?? [])
@@ -139,25 +144,28 @@ struct TaskEditor: View {
         else { dismiss() }
     }
 
-    private var handoffAssistant: AIAssistant {
-        for operation in store.pending.reversed() where operation.body["action"] == .string("update_settings") {
-            if case .object(let settings)? = operation.body["settings"],
-               case .string(let value)? = settings["aiAssistant"],
-               let assistant = AIAssistant(rawValue: value) { return assistant }
-        }
-        return AIAssistant(rawValue: store.workspace?.settings.aiAssistant ?? "") ?? .chatgpt
-    }
-
-    private func handoff() {
-        guard !openingHandoff else { return }
-        openingHandoff = true
+    private func handoff(assistant: AIAssistant? = nil) {
+        guard !openingHandoff, !hasChanges else { return }
         handoffError = nil
+        if assistant == nil && store.askForAssistant {
+            choosingAssistant = true
+            return
+        }
+        openingHandoff = true
         Task {
             do {
-                let handoff = try await store.handoff(task)
+                let result = try await store.handoff(task, assistant: assistant)
                 openingHandoff = false
-                if handoff.requiresPaste { preparedHandoff = handoff }
-                else { openPreparedHandoff(handoff) }
+                // The editor stays editable while the saved task is fetched.
+                guard !hasChanges else { return }
+                guard let handoff = result else {
+                    choosingAssistant = true
+                    return
+                }
+                if handoff.requiresPaste {
+                    try handoff.prepareForOpening()
+                    preparedHandoff = handoff
+                } else { openPreparedHandoff(handoff) }
             } catch {
                 openingHandoff = false
                 handoffError = error.localizedDescription
@@ -167,7 +175,7 @@ struct TaskEditor: View {
 
 
     private func openPreparedHandoff(_ handoff: TaskHandoff) {
-        guard !openingHandoff else { return }
+        guard !openingHandoff, !hasChanges else { return }
         openingHandoff = true
         Task {
             do {
@@ -205,8 +213,9 @@ private struct TaskPrimaryActions: View {
     let completed: Bool
     let active: Bool
     let canComplete: Bool
+    let hasUnsavedChanges: Bool
     let openingHandoff: Bool
-    let assistant: AIAssistant
+    let assistant: AIAssistant?
     let onComplete: () -> Void
     let onHandoff: () -> Void
 
@@ -246,14 +255,20 @@ private struct TaskPrimaryActions: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity)
             }
-        .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
-            .disabled(!active || openingHandoff)
+            .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
+            .disabled(!active || hasUnsavedChanges || openingHandoff)
             .accessibilityIdentifier("taskHandoff")
-            if active && !assistant.supportsBrowserDraft {
-                Text("Copy task details and open \(assistant.displayName)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if active {
+                Group {
+                    if hasUnsavedChanges {
+                        Text("Save your changes before handing off this task.")
+                    } else if let assistant, !assistant.supportsBrowserDraft {
+                        Text("Copy task details and open \(assistant.displayName)")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -667,7 +682,83 @@ private struct TaskHandoffConfirmation: View {
 }
 #endif
 
+struct AssistantChoices: View {
+    let select: (AIAssistant) -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Which AI assistant would you like to use?")
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(AIAssistant.allCases, id: \.self) { assistant in
+                Button { select(assistant) } label: {
+                    Text(verbatim: assistant.displayName).frame(maxWidth: .infinity)
+                }
+                .accessibilityIdentifier("chooseAssistant-\(assistant.rawValue)")
+            }
+            Divider()
+            Button(role: .cancel, action: cancel) {
+                Text("Cancel").frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("cancelAssistantChoice")
+            .keyboardShortcut(.cancelAction)
+        }
+        .buttonStyle(.bordered)
+        .padding()
+        #if os(macOS)
+        .frame(width: 270)
+        #endif
+    }
+}
+
+#if os(iOS)
+private struct AssistantChoiceSheet: ViewModifier {
+    @Binding var isPresented: Bool
+    let select: (AIAssistant) -> Void
+    @State private var choice: AIAssistant?
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented, onDismiss: {
+            // Wait until the chooser closes before presenting paste instructions.
+            guard let selected = choice else { return }
+            choice = nil
+            select(selected)
+        }) {
+            ScrollView {
+                AssistantChoices { assistant in
+                    choice = assistant
+                    isPresented = false
+                } cancel: {
+                    isPresented = false
+                }
+                .controlSize(.large)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .presentationDetents([.height(590), .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+}
+#endif
+
 extension View {
+    func assistantChooser(isPresented: Binding<Bool>, select: @escaping (AIAssistant) -> Void) -> some View {
+        #if os(macOS)
+        popover(isPresented: isPresented) {
+            AssistantChoices { assistant in
+                isPresented.wrappedValue = false
+                select(assistant)
+            } cancel: {
+                isPresented.wrappedValue = false
+            }
+        }
+        #else
+        modifier(AssistantChoiceSheet(isPresented: isPresented, select: select))
+        #endif
+    }
+
     func taskHandoffInstructions(handoff: Binding<TaskHandoff?>, onOpen: @escaping (TaskHandoff) -> Void) -> some View {
         modifier(TaskHandoffInstructions(handoff: handoff, onOpen: onOpen))
     }

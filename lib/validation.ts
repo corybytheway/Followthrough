@@ -298,6 +298,13 @@ export function projectInput(
     color,
   };
 }
+export function isAssistantOnlyPatch(patch: Record<string, unknown>) {
+  return (
+    (patch.aiAssistant !== undefined || patch.askForAssistant !== undefined) &&
+    Object.keys(patch).every((key) => key === 'aiAssistant' || key === 'askForAssistant')
+  );
+}
+
 export function settingsInput(input: unknown, existing: Settings): Settings {
   const v = object(input),
     s = { ...existing };
@@ -306,6 +313,14 @@ export function settingsInput(input: unknown, existing: Settings): Settings {
       throw new InputError('Choose a supported AI assistant.');
     s.aiAssistant = v.aiAssistant as Settings['aiAssistant'];
   }
+  if (v.askForAssistant !== undefined) {
+    if (typeof v.askForAssistant !== 'boolean')
+      throw new InputError('Ask every time must be on or off.');
+    s.askForAssistant = v.askForAssistant;
+  }
+  // Assistant-only edits must preserve legacy schedules, even if their
+  // durations aren't available in today's planning controls.
+  if (isAssistantOnlyPatch(v)) return s;
   if (v.timeZone !== undefined) {
     s.timeZone = text(v.timeZone, 'Time zone', 80, true);
     try {

@@ -11,7 +11,7 @@ import {
 import { resolveTaskReference } from '@/lib/task-reference';
 import { readWorkspace } from '@/lib/store';
 import { codexDraftUrl } from '@/lib/codex-handoff';
-import { createTaskHandoff } from '@/lib/task-handoff';
+import { createTaskHandoff, resolveHandoffAssistant } from '@/lib/task-handoff';
 import { assistantDestination } from '@/lib/ai-assistant';
 
 export const dynamic = 'force-dynamic';
@@ -55,7 +55,9 @@ export async function POST(request: Request) {
         ),
         { status: 409 },
       );
-    const handoff = await createTaskHandoff(owner, workspace, task);
+    const assistant = resolveHandoffAssistant(task, workspace.settings, input.assistant);
+    if (assistant instanceof Response) return assistant;
+    const handoff = await createTaskHandoff(owner, workspace, task, assistant);
     const destination = assistantDestination(handoff.prompt, handoff.assistant);
     if (!token) {
       const generated = await calendarActionToken(

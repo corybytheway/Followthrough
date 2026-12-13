@@ -112,6 +112,10 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
     var captureGroupId: String?
     var captureIndex: Int?
     var active: Bool { deletedAt == nil && status != "archived" && status != "done" }
+    func isSameVersion(as current: FTTask?) -> Bool {
+        id == current?.id && updatedAt == current?.updatedAt
+    }
+
     func displayTitle(project: FTProject?, scopedProjectID: String? = nil) -> String {
         guard let project else { return title }
         guard scopedProjectID == project.id, projectId == project.id else {
@@ -206,6 +210,7 @@ struct FTSettings: Codable, Hashable, Sendable {
     var timeZone: String; var workStart: String; var workEnd: String; var workDays: [Int]
     var maxBlockMinutes: Int; var breakEveryMinutes: Int; var breakMinutes: Int
     var aiAssistant: String? = nil
+    var askForAssistant: Bool? = nil
 }
 struct Workspace: Codable, Equatable, Sendable {
     var projects: [FTProject]; var tasks: [FTTask]; var busy: [FTBusy]; var blocks: [FTBlock]

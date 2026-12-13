@@ -26,6 +26,134 @@ final class FollowthroughMacUITests: XCTestCase {
         XCTAssertEqual(final, initial + 1, "Up Next should keep one workspace refresh running while hidden.")
     }
 
+    // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
+    // platform's loopback port. Both destinations stop at paste instructions.
+    @MainActor private func assistantApplication() async throws -> (XCUIApplication, String) {
+        continueAfterFailure = false
+        let server = "http://127.0.0.1:4548"
+        guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/state")!),
+              let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let initial = state["initialSettings"] as? [String: Any],
+              initial["aiAssistant"] as? String == "perplexity" else {
+            throw XCTSkip("Start serve-ai-assistant-fixture.py --default-assistant perplexity --port 4548")
+        }
+        var reset = URLRequest(url: URL(string: server + "/__fixture/reset-chooser")!)
+        reset.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: reset)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        var request = URLRequest(url: URL(string: server + "/api/native/session")!)
+        request.httpMethod = "POST"
+        let (session, _) = try await URLSession.shared.data(for: request)
+        let app = XCUIApplication()
+        // Exercise the icon-only menu regardless of the Mac's saved Up Next setting.
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-server", server,
+                               "-followthrough.menuBar.visible", "YES", "-followthrough.menuBar.showUpNext", "NO"]
+        app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = session.base64EncodedString()
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
+        return (app, server)
+    }
+
+    @MainActor func testAskEveryTimeAssistant() async throws {
+        let (app, _) = try await assistantApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 20))
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = app.descendants(matching: .any)["askForAssistant"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6), app.debugDescription)
+        toggle.click()
+        openMenuBar(in: app)
+        let action = app.buttons["menuBarHandoff"]
+        XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+        action.click()
+        let gemini = app.buttons["chooseAssistant-gemini"]
+        XCTAssertTrue(gemini.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["cancelAssistantChoice"].click()
+        XCTAssertTrue(gemini.waitForNonExistence(timeout: 4))
+        action.click()
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        gemini.click()
+        XCTAssertTrue(app.buttons["Open Gemini"].waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["Cancel"].firstMatch.click()
+
+        if action.exists { app.typeKey(.escape, modifierFlags: []) }
+        app.activate()
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        toggle.click()
+        openMenuBar(in: app)
+        XCTAssertTrue(action.waitForExistence(timeout: 6))
+        action.click()
+        XCTAssertTrue(app.buttons["Open Perplexity"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(gemini.exists)
+        app.buttons["Cancel"].firstMatch.click()
+    }
+
+    @MainActor func testEditorHandoffRequiresSavedChanges() async throws {
+        let (app, _) = try await assistantApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = app.descendants(matching: .any)["askForAssistant"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        toggle.click()
+        openMenuBar(in: app)
+        app.buttons["menuBarOpenTask"].click()
+        let title = app.textFields["taskTitle"]
+        let action = app.buttons["taskHandoff"]
+        let saveHint = app.staticTexts["Save your changes before handing off this task."]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.click()
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("Review the revised draft")
+        XCTAssertTrue(saveHint.waitForExistence(timeout: 4))
+        XCTAssertFalse(action.isEnabled)
+        XCTAssertTrue(app.buttons["saveTask"].isEnabled)
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("Preview assistant routing only")
+        XCTAssertTrue(saveHint.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(action.isEnabled)
+        action.click()
+        XCTAssertTrue(app.buttons["chooseAssistant-gemini"].waitForExistence(timeout: 5))
+        app.buttons["cancelAssistantChoice"].click()
+    }
+
+    @MainActor func testLateAssistantChooserAfterNextTaskChanges() async throws {
+        let (app, server) = try await assistantApplication()
+        func controlChooser(_ command: String) async throws {
+            var control = URLRequest(url: URL(string: server + "/__fixture/" + command + "-chooser")!)
+            control.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: control)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        // Start off, then let sync replace the task while its chooser response is held.
+        try await controlChooser("hold")
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        openMenuBar(in: app)
+        let action = app.buttons["menuBarHandoff"]
+        let gemini = app.buttons["chooseAssistant-gemini"]
+        XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+        let original = app.buttons["menuBarOpenTask"].label
+        action.click()
+        XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: false, timeout: 4))
+        app.typeKey("r", modifierFlags: .command)
+        let replacement = app.buttons.matching(NSPredicate(
+            format: "identifier == 'menuBarOpenTask' AND label != %@", original
+        )).firstMatch
+        let replaced = replacement.waitForExistence(timeout: 6)
+        try await controlChooser("release")
+        XCTAssertTrue(replaced, app.debugDescription)
+        XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(gemini.exists, "A late chooser must not target the replacement task")
+        action.click()
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        app.buttons["cancelAssistantChoice"].click()
+    }
+
     @MainActor func testMenuBarCapturePreservesOpenTaskDraft() async throws {
         continueAfterFailure = false
         let (app, server) = try await menuBarCaptureApplication()
