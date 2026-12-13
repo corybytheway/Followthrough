@@ -412,6 +412,14 @@ import Security
         throw APIError.response(503, "Your workspace is busy. Your change is saved on this device.")
     }
 
+    func syncPeriodically() async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(60)) }
+            catch { return }
+            await refreshWorkspaceIfDue()
+        }
+    }
+
     func refreshWorkspaceIfDue() async {
         if let syncTask {
             await syncTask.value
