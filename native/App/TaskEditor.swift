@@ -39,10 +39,10 @@ struct TaskEditor: View {
                         hasUnsavedChanges: hasChanges,
                         openingHandoff: openingHandoff,
                         assistant: store.askForAssistant ? nil : store.defaultAssistant,
+                        choosingAssistant: $choosingAssistant,
                         onComplete: { if store.complete(task) { dismiss() } },
-                        onHandoff: { handoff() }
+                        onHandoff: handoff
                     )
-                    .assistantChooser(isPresented: $choosingAssistant) { handoff(assistant: $0) }
                     .onChange(of: task.id) { choosingAssistant = false }
                     .onChange(of: task.updatedAt) { choosingAssistant = false }
                     .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
@@ -216,8 +216,12 @@ private struct TaskPrimaryActions: View {
     let hasUnsavedChanges: Bool
     let openingHandoff: Bool
     let assistant: AIAssistant?
+    @Binding var choosingAssistant: Bool
     let onComplete: () -> Void
-    let onHandoff: () -> Void
+    let onHandoff: (AIAssistant?) -> Void
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -232,6 +236,16 @@ private struct TaskPrimaryActions: View {
             }
         }
         .controlSize(.large)
+        #if os(macOS)
+        .popover(isPresented: $choosingAssistant) {
+            AssistantChoices { assistant in
+                choosingAssistant = false
+                onHandoff(assistant)
+            } cancel: {
+                choosingAssistant = false
+            }
+        }
+        #endif
     }
 
     private var completeButton: some View {
@@ -247,7 +261,7 @@ private struct TaskPrimaryActions: View {
 
     private var handoffButton: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: onHandoff) {
+            Button { onHandoff(nil) } label: {
                 HStack(spacing: 8) {
                     if openingHandoff { ProgressView().controlSize(.small) }
                     Label(openingHandoff ? "Opening…" : "Do this for me", systemImage: "sparkles")
@@ -258,6 +272,22 @@ private struct TaskPrimaryActions: View {
             .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
             .disabled(!active || hasUnsavedChanges || openingHandoff)
             .accessibilityIdentifier("taskHandoff")
+            #if os(iOS)
+            .confirmationDialog("Choose an assistant", isPresented: $choosingAssistant, titleVisibility: .visible) {
+                ForEach(AIAssistant.allCases, id: \.self) { assistant in
+                    // The system dialog uses a fixed row height even for wrapped labels.
+                    let compactName = dynamicTypeSize.isAccessibilitySize && assistant == .geminiAIStudio
+                    Button { onHandoff(assistant) } label: {
+                        Text(verbatim: compactName ? "AI Studio" : assistant.displayName)
+                    }
+                    .accessibilityLabel(Text(verbatim: assistant.displayName))
+                    .accessibilityIdentifier("chooseAssistant-\(assistant.rawValue)")
+                }
+                Button("Cancel", role: .cancel) {}
+                    .accessibilityIdentifier("cancelAssistantChoice")
+            }
+            .tint(.primary)
+            #endif
             if active {
                 Group {
                     if hasUnsavedChanges {
@@ -682,6 +712,7 @@ private struct TaskHandoffConfirmation: View {
 }
 #endif
 
+#if os(macOS)
 struct AssistantChoices: View {
     let select: (AIAssistant) -> Void
     let cancel: () -> Void
@@ -706,59 +737,14 @@ struct AssistantChoices: View {
             .keyboardShortcut(.cancelAction)
         }
         .buttonStyle(.bordered)
+        .tint(.primary)
         .padding()
-        #if os(macOS)
         .frame(width: 270)
-        #endif
-    }
-}
-
-#if os(iOS)
-private struct AssistantChoiceSheet: ViewModifier {
-    @Binding var isPresented: Bool
-    let select: (AIAssistant) -> Void
-    @State private var choice: AIAssistant?
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented, onDismiss: {
-            // Wait until the chooser closes before presenting paste instructions.
-            guard let selected = choice else { return }
-            choice = nil
-            select(selected)
-        }) {
-            ScrollView {
-                AssistantChoices { assistant in
-                    choice = assistant
-                    isPresented = false
-                } cancel: {
-                    isPresented = false
-                }
-                .controlSize(.large)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .presentationDetents([.height(590), .large])
-            .presentationDragIndicator(.visible)
-        }
     }
 }
 #endif
 
 extension View {
-    func assistantChooser(isPresented: Binding<Bool>, select: @escaping (AIAssistant) -> Void) -> some View {
-        #if os(macOS)
-        popover(isPresented: isPresented) {
-            AssistantChoices { assistant in
-                isPresented.wrappedValue = false
-                select(assistant)
-            } cancel: {
-                isPresented.wrappedValue = false
-            }
-        }
-        #else
-        modifier(AssistantChoiceSheet(isPresented: isPresented, select: select))
-        #endif
-    }
-
     func taskHandoffInstructions(handoff: Binding<TaskHandoff?>, onOpen: @escaping (TaskHandoff) -> Void) -> some View {
         modifier(TaskHandoffInstructions(handoff: handoff, onOpen: onOpen))
     }

@@ -6,7 +6,7 @@ import UIKit
 final class FollowthroughUITests: XCTestCase {
 
     // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
-    // platform's loopback port. Both destinations stop at paste instructions.
+    // platform's loopback port. All destinations stop at paste instructions.
     @MainActor func testAskEveryTimeAssistant() async throws {
         continueAfterFailure = false
         let server = "http://127.0.0.1:4547"
@@ -62,18 +62,51 @@ final class FollowthroughUITests: XCTestCase {
         action.tap()
         let gemini = app.buttons["chooseAssistant-gemini"].firstMatch
         XCTAssertTrue(gemini.waitForExistence(timeout: 4), app.debugDescription)
-        let cancel = app.buttons["cancelAssistantChoice"]
-        XCTAssertTrue(cancel.isHittable)
-        cancel.tap()
-        XCTAssertTrue(gemini.waitForNonExistence(timeout: 4))
-        action.tap()
-        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
-        gemini.tap()
+        let chooser = app.sheets["Choose an assistant"].firstMatch
+        XCTAssertTrue(chooser.waitForExistence(timeout: 4))
+        for id in ["chatgpt", "claude", "gemini", "gemini_ai_studio", "grok", "perplexity", "copilot"] {
+            XCTAssertTrue(chooser.buttons["chooseAssistant-\(id)"].firstMatch.exists)
+        }
+        record("Assistant dialog after editing")
+        let cancel = chooser.buttons["Cancel"].firstMatch
+        if cancel.exists && cancel.isHittable {
+            cancel.tap()
+        } else {
+            // Duo can expose offscreen dismissal regions. Tap halfway across the
+            // wider gap beside the dialog, clear of the keyboard and screen edge.
+            let window = app.windows.firstMatch
+            let bounds = window.frame
+            let dialog = chooser.frame
+            let x = dialog.midX < bounds.midX
+                ? (dialog.maxX + bounds.maxX) / 2
+                : (bounds.minX + dialog.minX) / 2
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: x - bounds.minX, dy: dialog.midY - bounds.minY)).tap()
+        }
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(action.isEnabled)
+
         let open = app.buttons["handoffOpen"]
-        XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertEqual(open.label, "Open Gemini")
-        app.buttons["handoffCancel"].tap()
-        XCTAssertTrue(open.waitForNonExistence(timeout: 4))
+        func checkChoice(_ button: XCUIElement, name: String) {
+            action.tap()
+            XCTAssertTrue(chooser.waitForExistence(timeout: 4))
+            XCTAssertTrue(button.waitForExistence(timeout: 4))
+            // Offscreen choices are in the accessibility tree even when clipped.
+            for _ in 0..<3 {
+                if button.isHittable && chooser.frame.contains(button.frame) { break }
+                let start = chooser.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                let end = chooser.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                start.press(forDuration: 0.07, thenDragTo: end)
+            }
+            XCTAssertTrue(button.isHittable && chooser.frame.contains(button.frame), "\(name) must be reachable in the dialog.")
+            button.tap()
+            XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(open.label, "Open \(name)")
+            app.buttons["handoffCancel"].tap()
+            XCTAssertTrue(open.waitForNonExistence(timeout: 4))
+        }
+        checkChoice(chooser.buttons["chooseAssistant-copilot"].firstMatch, name: "Copilot")
+        checkChoice(gemini, name: "Gemini")
         app.buttons["Cancel"].firstMatch.tap()
         setAsk(false)
         checkDraftBeforeHandoff()
@@ -89,6 +122,7 @@ final class FollowthroughUITests: XCTestCase {
         setAsk(true)
         action.tap()
         XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        record("Assistant confirmation dialog")
         var remote = URLRequest(url: URL(string: server + "/api/native/workspace")!)
         remote.httpMethod = "POST"
         remote.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -155,9 +189,13 @@ final class FollowthroughUITests: XCTestCase {
 
     private func scrollTo(_ element: XCUIElement, maxSwipes: Int = 10) {
         func fullyVisible() -> Bool {
+            guard element.exists, element.isHittable else { return false }
+            let frame = element.frame
+            let bounds = app.frame
+            guard frame.minY >= bounds.minY + 120, frame.maxY <= bounds.maxY - 48 else { return false }
+            // The floating New Task button can sit beside a fully visible row on Duo.
             let capture = app.buttons["newTask"]
-            let bottom = capture.exists && capture.isHittable ? capture.frame.minY - 8 : app.frame.maxY - 48
-            return element.exists && element.isHittable && element.frame.minY >= app.frame.minY + 120 && element.frame.maxY <= bottom
+            return !capture.exists || !capture.isHittable || !frame.intersects(capture.frame.insetBy(dx: -8, dy: -8))
         }
         for index in 0..<maxSwipes {
             if fullyVisible() { return }

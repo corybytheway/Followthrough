@@ -221,6 +221,9 @@ private struct AIAssistantSettings: View {
                 guard value != store.askForAssistant else { return }
                 save("askForAssistant", .bool(value))
             }))
+            .toggleStyle(.switch)
+            .controlSize(.regular)
+            .tint(Color.followMint)
             .accessibilityIdentifier("askForAssistant")
             if let saveError { Text(saveError).foregroundStyle(.orange) }
         } header: {
