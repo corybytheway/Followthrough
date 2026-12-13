@@ -88,11 +88,7 @@ private struct WorkspaceWindowContent: View {
                 await store.refreshWorkspaceIfDue()
                 guard !Task.isCancelled else { return }
                 store.synchronizeDeviceTimeZone()
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(60)) }
-                    catch { return }
-                    await store.refreshWorkspaceIfDue()
-                }
+                await store.syncPeriodically()
             }
     }
 }
@@ -2005,7 +2001,9 @@ struct MenuBarContent: View {
     @State private var assistantChoiceTask: FTTask?
     @State private var handoffError: String?
     @State private var handoffNotice: String?
-    private var nextTask: FTTask? { store.presentationWorkspace?.todayTasks.first }
+    private var nextTask: FTTask? {
+        menuBar.showsUpNext ? menuBar.upNext?.task : store.presentationWorkspace?.todayTasks.first
+    }
     private var submitting: Bool { submittedCaptureID != nil }
 
     var body: some View {

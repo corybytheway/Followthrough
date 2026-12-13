@@ -3,6 +3,29 @@ import XCTest
 
 final class FollowthroughMacUITests: XCTestCase {
 
+    @MainActor func testMenuBarUpNextRefreshesWhileHidden() async throws {
+        continueAfterFailure = false
+        let (app, server) = try await menuBarCaptureApplication()
+        app.launchArguments += ["-followthrough.menuBar.showUpNext", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["completeTask_menu-bar-original"].waitForExistence(timeout: 15))
+        app.typeKey("h", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+
+        // Check the local server without activating the workspace. The next
+        // scheduled read should arrive after the normal 60-second interval.
+        func workspaceReads() async throws -> Int {
+            let state = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+            return try XCTUnwrap(state["workspaceReads"] as? Int)
+        }
+        let initial = try await workspaceReads()
+        try await Task.sleep(for: .seconds(70))
+        XCTAssertEqual(app.state, .runningBackground)
+        let final = try await workspaceReads()
+        XCTAssertEqual(final, initial + 1, "Up Next should keep one workspace refresh running while hidden.")
+    }
+
     // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
     // platform's loopback port. Both destinations stop at paste instructions.
     @MainActor private func assistantApplication() async throws -> (XCUIApplication, String) {
