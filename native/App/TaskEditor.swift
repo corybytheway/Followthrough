@@ -36,6 +36,7 @@ struct TaskEditor: View {
                         completed: task.status == "done",
                         active: task.active,
                         canComplete: store.canComplete(task),
+                        hasUnsavedChanges: hasChanges,
                         openingHandoff: openingHandoff,
                         assistant: store.askForAssistant ? nil : store.defaultAssistant,
                         onComplete: { if store.complete(task) { dismiss() } },
@@ -144,7 +145,7 @@ struct TaskEditor: View {
     }
 
     private func handoff(assistant: AIAssistant? = nil) {
-        guard !openingHandoff else { return }
+        guard !openingHandoff, !hasChanges else { return }
         handoffError = nil
         if assistant == nil && store.askForAssistant {
             choosingAssistant = true
@@ -153,12 +154,14 @@ struct TaskEditor: View {
         openingHandoff = true
         Task {
             do {
-                guard let handoff = try await store.handoff(task, assistant: assistant) else {
-                    openingHandoff = false
+                let result = try await store.handoff(task, assistant: assistant)
+                openingHandoff = false
+                // The editor stays editable while the saved task is fetched.
+                guard !hasChanges else { return }
+                guard let handoff = result else {
                     choosingAssistant = true
                     return
                 }
-                openingHandoff = false
                 if handoff.requiresPaste {
                     try handoff.prepareForOpening()
                     preparedHandoff = handoff
@@ -172,7 +175,7 @@ struct TaskEditor: View {
 
 
     private func openPreparedHandoff(_ handoff: TaskHandoff) {
-        guard !openingHandoff else { return }
+        guard !openingHandoff, !hasChanges else { return }
         openingHandoff = true
         Task {
             do {
@@ -210,6 +213,7 @@ private struct TaskPrimaryActions: View {
     let completed: Bool
     let active: Bool
     let canComplete: Bool
+    let hasUnsavedChanges: Bool
     let openingHandoff: Bool
     let assistant: AIAssistant?
     let onComplete: () -> Void
@@ -251,14 +255,20 @@ private struct TaskPrimaryActions: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity)
             }
-        .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
-            .disabled(!active || openingHandoff)
+            .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
+            .disabled(!active || hasUnsavedChanges || openingHandoff)
             .accessibilityIdentifier("taskHandoff")
-            if active, let assistant, !assistant.supportsBrowserDraft {
-                Text("Copy task details and open \(assistant.displayName)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if active {
+                Group {
+                    if hasUnsavedChanges {
+                        Text("Save your changes before handing off this task.")
+                    } else if let assistant, !assistant.supportsBrowserDraft {
+                        Text("Copy task details and open \(assistant.displayName)")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

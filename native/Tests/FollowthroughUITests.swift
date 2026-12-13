@@ -42,9 +42,23 @@ final class FollowthroughUITests: XCTestCase {
             XCTAssertTrue(task.waitForExistence(timeout: 8), app.debugDescription)
             task.tap()
         }
-        setAsk(true)
         let action = app.buttons["taskHandoff"]
-        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        func checkDraftBeforeHandoff() {
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            let title = app.textFields["taskTitle"].firstMatch
+            let saveHint = app.staticTexts["Save your changes before handing off this task."]
+            title.tap()
+            title.typeText("1")
+            XCTAssertTrue(saveHint.waitForExistence(timeout: 4))
+            XCTAssertFalse(action.isEnabled)
+            XCTAssertTrue(app.buttons["saveTask"].isEnabled)
+            title.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertTrue(saveHint.waitForNonExistence(timeout: 4))
+            XCTAssertEqual(title.value as? String, "Preview assistant routing only")
+            XCTAssertTrue(action.isEnabled)
+        }
+        setAsk(true)
+        checkDraftBeforeHandoff()
         action.tap()
         let gemini = app.buttons["chooseAssistant-gemini"].firstMatch
         XCTAssertTrue(gemini.waitForExistence(timeout: 4), app.debugDescription)
@@ -62,6 +76,7 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertTrue(open.waitForNonExistence(timeout: 4))
         app.buttons["Cancel"].firstMatch.tap()
         setAsk(false)
+        checkDraftBeforeHandoff()
         action.tap()
         XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(open.label, "Open Perplexity")

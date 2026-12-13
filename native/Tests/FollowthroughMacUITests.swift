@@ -89,6 +89,36 @@ final class FollowthroughMacUITests: XCTestCase {
         app.buttons["Cancel"].firstMatch.click()
     }
 
+    @MainActor func testEditorHandoffRequiresSavedChanges() async throws {
+        let (app, _) = try await assistantApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = app.descendants(matching: .any)["askForAssistant"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        toggle.click()
+        openMenuBar(in: app)
+        app.buttons["menuBarOpenTask"].click()
+        let title = app.textFields["taskTitle"]
+        let action = app.buttons["taskHandoff"]
+        let saveHint = app.staticTexts["Save your changes before handing off this task."]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.click()
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("Review the revised draft")
+        XCTAssertTrue(saveHint.waitForExistence(timeout: 4))
+        XCTAssertFalse(action.isEnabled)
+        XCTAssertTrue(app.buttons["saveTask"].isEnabled)
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("Preview assistant routing only")
+        XCTAssertTrue(saveHint.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(action.isEnabled)
+        action.click()
+        XCTAssertTrue(app.buttons["chooseAssistant-gemini"].waitForExistence(timeout: 5))
+        app.buttons["cancelAssistantChoice"].click()
+    }
+
     @MainActor func testLateAssistantChooserAfterNextTaskChanges() async throws {
         let (app, server) = try await assistantApplication()
         func controlChooser(_ command: String) async throws {
