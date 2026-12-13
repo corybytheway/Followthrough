@@ -52,6 +52,14 @@ struct VerifyTaskOrder {
     }
 
     static func main() throws {
+        // A late menu-bar choice is valid only for the original next task and revision.
+        let requested = task("first")
+        precondition(requested.isSameVersion(as: task("first")))
+        precondition(!requested.isSameVersion(as: task("second")))
+        precondition(!requested.isSameVersion(as: task("first", updated: "2026-10-01T09:01:00Z")))
+        precondition(!requested.isSameVersion(as: nil))
+        print("PASS: Menu bar handoff stays with the original task version")
+
         let outstanding = task("outstanding-low", priority: .low)
         let earlier = task(
             "completed-earlier-top", priority: .top, status: "done",

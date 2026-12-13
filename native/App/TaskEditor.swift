@@ -159,8 +159,10 @@ struct TaskEditor: View {
                     return
                 }
                 openingHandoff = false
-                if handoff.requiresPaste { preparedHandoff = handoff }
-                else { openPreparedHandoff(handoff) }
+                if handoff.requiresPaste {
+                    try handoff.prepareForOpening()
+                    preparedHandoff = handoff
+                } else { openPreparedHandoff(handoff) }
             } catch {
                 openingHandoff = false
                 handoffError = error.localizedDescription
@@ -670,7 +672,7 @@ private struct TaskHandoffConfirmation: View {
 }
 #endif
 
-private struct AssistantChoices: View {
+struct AssistantChoices: View {
     let select: (AIAssistant) -> Void
     let cancel: () -> Void
 
@@ -695,6 +697,9 @@ private struct AssistantChoices: View {
         }
         .buttonStyle(.bordered)
         .padding()
+        #if os(macOS)
+        .frame(width: 270)
+        #endif
     }
 }
 
@@ -738,7 +743,6 @@ extension View {
             } cancel: {
                 isPresented.wrappedValue = false
             }
-            .frame(width: 270)
         }
         #else
         modifier(AssistantChoiceSheet(isPresented: isPresented, select: select))

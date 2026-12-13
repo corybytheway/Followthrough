@@ -67,6 +67,27 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertEqual(open.label, "Open Perplexity")
         XCTAssertFalse(gemini.exists)
         app.buttons["handoffCancel"].tap()
+
+        // Another device switches the preference off while this chooser is open.
+        XCTAssertTrue(open.waitForNonExistence(timeout: 4))
+        app.buttons["Cancel"].firstMatch.tap()
+        setAsk(true)
+        action.tap()
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        var remote = URLRequest(url: URL(string: server + "/api/native/workspace")!)
+        remote.httpMethod = "POST"
+        remote.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        remote.httpBody = Data(#"{"action":"update_settings","settings":{"askForAssistant":false}}"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: remote)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        gemini.tap()
+        XCTAssertTrue(app.staticTexts["Assistant settings changed. Try again."].waitForExistence(timeout: 5))
+        XCTAssertFalse(open.exists)
+        action.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(open.label, "Open Perplexity")
+        XCTAssertFalse(gemini.exists)
+        app.buttons["handoffCancel"].tap()
     }
 
     private let app = XCUIApplication(bundleIdentifier: "dev.ethosapps.followthrough.local")

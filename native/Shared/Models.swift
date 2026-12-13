@@ -112,6 +112,10 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
     var captureGroupId: String?
     var captureIndex: Int?
     var active: Bool { deletedAt == nil && status != "archived" && status != "done" }
+    func isSameVersion(as current: FTTask?) -> Bool {
+        id == current?.id && updatedAt == current?.updatedAt
+    }
+
     func displayTitle(project: FTProject?, scopedProjectID: String? = nil) -> String {
         guard let project else { return title }
         guard scopedProjectID == project.id, projectId == project.id else {

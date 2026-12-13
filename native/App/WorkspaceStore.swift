@@ -1232,16 +1232,21 @@ import Security
             "supportedAssistants": .array(AIAssistant.allCases.map { .string($0.rawValue) })
         ]
         if let assistant { body["assistant"] = .string(assistant.rawValue) }
-        let response: HandoffResponse = try await authorized("api/native/handoff", method: "POST", body: body)
+        let response: HandoffResponse
+        do {
+            response = try await authorized("api/native/handoff", method: "POST", body: body)
+        } catch let failure as APIError where assistant != nil && failure.status == 409 {
+            // Refresh the task and preference, but never resend to a different assistant.
+            await sync(afterExternalChange: true)
+            throw failure
+        }
         if assistant == nil, response.assistantChoices != nil { return nil }
         guard let prompt = response.prompt, !prompt.isEmpty,
               let selected = AIAssistant(rawValue: response.assistant ?? AIAssistant.chatgpt.rawValue),
               assistant == nil || assistant == selected else {
             throw APIError.response(409, "Update Followthrough to use the selected AI assistant.")
         }
-        let handoff = try TaskHandoff(prompt: prompt, assistant: selected)
-        try handoff.prepareForOpening()
-        return handoff
+        return try TaskHandoff(prompt: prompt, assistant: selected)
     }
     func open(_ url: URL) {
         if url.host == "auth" { Task { await completeSignIn(url) }; return }

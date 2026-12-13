@@ -14,6 +14,7 @@ import * as handoff from '../lib/codex-handoff';
 import * as reference from '../lib/task-reference';
 import * as origin from '../lib/app-origin';
 import * as assistants from '../lib/ai-assistant';
+import { readHandoffResponse } from '../lib/assistant-launch';
 import * as calendarActions from '../lib/calendar-actions';
 import * as taskDuration from '../lib/task-duration';
 import type * as Owner from '../lib/calendar-action-owner';
@@ -537,6 +538,70 @@ void test('existing calendar handoffs receive the same completion-only brief and
     assert.equal((await f.calendarAction('complete')).status, 200);
     assert.equal((await f.complete(brief.completionUrl)).status, 200);
     assert.equal(f.syncs(), 1);
+  } finally {
+    f.database.close();
+  }
+});
+
+void test('a stale web choice refreshes settings and requires a new click before using the default', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { askForAssistant: true, aiAssistant: 'claude' });
+    let current = await (await f.settings('web')).json() as model.Snapshot;
+    let refreshes = 0;
+    const refresh = async () => {
+      refreshes++;
+      current = await (await f.settings('web')).json() as model.Snapshot;
+    };
+    assert.equal(await readHandoffResponse(await f.prepare('web'), undefined, refresh), null);
+    await f.settings('iphone', { askForAssistant: false, aiAssistant: 'perplexity' });
+    assert.equal(current.settings.askForAssistant, true);
+    const conflict = await f.prepare('web', true, undefined, 'gemini');
+    await assert.rejects(readHandoffResponse(conflict, 'gemini', refresh), /Assistant settings changed/);
+    assert.equal(refreshes, 1);
+    assert.equal(current.settings.askForAssistant, false);
+    assert.equal(current.settings.aiAssistant, 'perplexity');
+
+    const retry = await readHandoffResponse(await f.prepare('web'), undefined, refresh);
+    assert.equal(retry?.assistant, 'perplexity');
+    assert.equal(refreshes, 1);
+  } finally {
+    f.database.close();
+  }
+});
+
+void test('assistant preferences preserve the active session while work hours still replan it', async (t) => {
+  const f = fixture();
+  try {
+    const start = '2026-12-14T09:00:00.000Z';
+    const w = f.workspace;
+    w.settings = {
+      ...w.settings, timeZone: 'UTC', workDays: [1, 2, 3, 4, 5],
+      workStart: '09:00', workEnd: '17:00', maxBlockMinutes: 60, breakMinutes: 17,
+    };
+    f.task.estimateMinutes = f.task.remainingMinutes = 60;
+    w.blocks = scheduler.plan(w, Date.parse(start)).blocks;
+    const active = w.blocks[0];
+    assert.equal(active.start, start);
+    assert.equal(active.end, '2026-12-14T10:00:00.000Z');
+    f.save(w);
+    t.mock.method(Date, 'now', () => Date.parse('2026-12-14T09:31:00Z'));
+
+    for (const [client, patch] of [
+      ['web', { askForAssistant: true }],
+      ['mac', { aiAssistant: 'gemini' }],
+      ['iphone', { askForAssistant: false, aiAssistant: 'claude' }],
+    ] as const) {
+      assert.equal((await f.settings(client, patch)).status, 200);
+      const { workspace } = await f.store.readWorkspace(f.owner);
+      assert.deepEqual(workspace.blocks[0], active);
+      assert.equal(workspace.settings.breakMinutes, 17);
+    }
+    const mixed = { askForAssistant: true, workStart: '11:00', breakMinutes: 15 };
+    assert.equal((await f.settings('web', mixed)).status, 200);
+    const { workspace } = await f.store.readWorkspace(f.owner);
+    assert.equal(workspace.settings.askForAssistant, true);
+    assert.equal(workspace.blocks[0].start, '2026-12-14T11:00:00.000Z');
   } finally {
     f.database.close();
   }

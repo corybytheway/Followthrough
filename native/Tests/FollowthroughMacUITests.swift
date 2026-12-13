@@ -5,7 +5,7 @@ final class FollowthroughMacUITests: XCTestCase {
 
     // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
     // platform's loopback port. Both destinations stop at paste instructions.
-    @MainActor func testAskEveryTimeAssistant() async throws {
+    @MainActor private func assistantApplication() async throws -> (XCUIApplication, String) {
         continueAfterFailure = false
         let server = "http://127.0.0.1:4548"
         guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/state")!),
@@ -21,6 +21,11 @@ final class FollowthroughMacUITests: XCTestCase {
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-server", server, "-followthrough.menuBar.visible", "YES"]
         app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = session.base64EncodedString()
         app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
+        return (app, server)
+    }
+
+    @MainActor func testAskEveryTimeAssistant() async throws {
+        let (app, _) = try await assistantApplication()
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 20))
@@ -53,6 +58,41 @@ final class FollowthroughMacUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Open Perplexity"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(gemini.exists)
         app.buttons["Cancel"].firstMatch.click()
+    }
+
+    @MainActor func testLateAssistantChooserAfterNextTaskChanges() async throws {
+        let (app, server) = try await assistantApplication()
+        func controlChooser(_ command: String) async throws {
+            var control = URLRequest(url: URL(string: server + "/__fixture/" + command + "-chooser")!)
+            control.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: control)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        // Start off, then let sync replace the task while its chooser response is held.
+        try await controlChooser("hold")
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        openMenuBar(in: app)
+        let action = app.buttons["menuBarHandoff"]
+        let gemini = app.buttons["chooseAssistant-gemini"]
+        XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+        let original = app.buttons["menuBarOpenTask"].label
+        action.click()
+        XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: false, timeout: 4))
+        app.typeKey("r", modifierFlags: .command)
+        let replacement = app.buttons.matching(NSPredicate(
+            format: "identifier == 'menuBarOpenTask' AND label != %@", original
+        )).firstMatch
+        let replaced = replacement.waitForExistence(timeout: 6)
+        try await controlChooser("release")
+        XCTAssertTrue(replaced, app.debugDescription)
+        XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(gemini.exists, "A late chooser must not target the replacement task")
+        action.click()
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        app.buttons["cancelAssistantChoice"].click()
     }
 
     @MainActor func testMenuBarCapturePreservesOpenTaskDraft() async throws {

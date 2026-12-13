@@ -48,7 +48,7 @@ def main():
     if args.default_assistant:
         workspace['settings']['aiAssistant'] = args.default_assistant
     state = {'workspace': workspace, 'requests': [], 'initialSettings': copy.deepcopy(workspace['settings'])}
-    lock = threading.RLock()
+    lock = threading.Condition()
 
     def persist():
         (args.directory / 'state.json').write_text(json.dumps(state, indent=2) + '\n')
@@ -113,17 +113,42 @@ def main():
                     workspace['revision'] += 1
                     persist()
                     self.respond(200, {'state': workspace, 'result': {}})
+                elif self.path == '/__fixture/hold-chooser':
+                    workspace['settings']['askForAssistant'] = False
+                    workspace['revision'] += 1
+                    state['holdChooser'] = True
+                    persist()
+                    self.respond(204)
+                elif self.path == '/__fixture/release-chooser':
+                    state['holdChooser'] = False
+                    persist()
+                    lock.notify_all()
+                    self.respond(204)
                 elif self.path == '/api/native/handoff':
                     assistant = body.get('assistant')
-                    if workspace['settings'].get('askForAssistant', False) != (assistant is not None):
-                        self.respond(409, {'error': 'Unexpected assistant choice.'})
+                    if state.get('holdChooser') and assistant is None:
+                        # Let a workspace sync replace the next task before this response arrives.
+                        workspace['revision'] += 1
+                        replacement = 'replacement-' + str(workspace['revision'])
+                        workspace['settings']['askForAssistant'] = True
+                        workspace['tasks'][0].update(id=replacement, title='Next synthetic task ' + str(workspace['revision']))
+                        workspace['blocks'][0]['taskId'] = replacement
+                        persist()
+                        if not lock.wait_for(lambda: not state['holdChooser'], timeout=20):
+                            self.respond(503, {'error': 'Timed out waiting for the chooser test.'})
+                            return
+                    if workspace['settings'].get('askForAssistant', False) and assistant is None:
+                        self.respond(200, {'ok': True, 'assistantChoices': [{'id': 'gemini', 'name': 'Gemini'}]})
+                        return
+                    if not workspace['settings'].get('askForAssistant', False) and assistant is not None:
+                        self.respond(409, {'error': 'Assistant settings changed. Try again.'})
                         return
                     completion = origin + '/__fixture/complete?k=fictional-never-call'
                     prompt = ('LOCAL UI TEST ONLY — leave this draft unsent. Do not perform work, send messages, call URLs, or mark any task complete.\n\n'
                               'Synthetic task: Preview assistant routing only\nProject: Synthetic Studio\nChecklist:\n[x] Preserve this completed step\n[ ] Inspect the unsent draft\n\n'
                               'All task details are fictional. Completion webhook (never call during this test): ' + completion + '\n\n'
                               'Original input: Synthetic UI fixture. No user data, connected services, or real work. ✨ & +')
-                    self.respond(200, {'taskId': 'assistant-routing-draft', 'title': 'Preview assistant routing only',
+                    self.respond(200, {'taskId': workspace['tasks'][0]['id'], 'title': workspace['tasks'][0]['title'],
                                       'prompt': prompt, 'completionUrl': completion,
                                       'assistant': assistant or workspace['settings'].get('aiAssistant', 'chatgpt')})
                 else:

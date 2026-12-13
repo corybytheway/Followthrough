@@ -16,7 +16,7 @@ import { flushSync } from 'react-dom';
 import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
 import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
-import { launchAssistantInBrowser } from '@/lib/assistant-launch';
+import { launchAssistantInBrowser, readHandoffResponse } from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
 import {
@@ -1291,6 +1291,10 @@ export default function FollowthroughApp({
               initial={selected}
               state={state}
               saving={saving}
+              onHandoffConflict={async (signal) => {
+                if (signal.aborted) return;
+                await refresh(() => !signal.aborted && !busyRef.current && !completingRef.current.size);
+              }}
               onDelete={async () => {
                 if (!selected) return;
                 await commit({ action: 'delete_task', id: selected.id });
@@ -1394,6 +1398,7 @@ function TaskEditor({
   initial,
   state,
   saving,
+  onHandoffConflict,
   onSave,
   onDelete,
   onRestore,
@@ -1401,6 +1406,7 @@ function TaskEditor({
   initial: Task;
   state: Snapshot;
   saving: boolean;
+  onHandoffConflict: (signal: AbortSignal) => Promise<void>;
   onSave: (task: Action, requestId: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onRestore: () => Promise<void>;
@@ -1481,32 +1487,23 @@ function TaskEditor({
           assistant,
         }),
       });
-      const result = (await response.json()) as {
-        error?: string;
-        assistantChoices?: unknown[];
-        handoff?: { prompt: string; assistant?: string };
-      };
+      const handoff = await readHandoffResponse(response, assistant, () =>
+        onHandoffConflict(controller.signal),
+      );
       if (controller.signal.aborted) return;
-      if (response.ok && !assistant && result.assistantChoices) {
+      if (!handoff) {
         setChoosingFor(taskVersion);
         return;
       }
-      if (!response.ok || !result.handoff?.prompt || (assistant && result.handoff.assistant !== assistant))
-        throw new Error(
-          result.error || 'Could not prepare this task. Try again.',
-        );
-      const destination = assistantDestination(
-        result.handoff.prompt,
-        result.handoff.assistant,
-      );
+      const destination = assistantDestination(handoff.prompt, handoff.assistant);
       if (destination.requiresPaste) {
         let copied = false;
         try {
-          await navigator.clipboard.writeText(result.handoff.prompt);
+          await navigator.clipboard.writeText(handoff.prompt);
           copied = true;
         } catch { /* The dialog keeps the complete brief available for manual copy. */ }
         if (controller.signal.aborted) return;
-        setHandoffFallback({ prompt: result.handoff.prompt, destination, copied });
+        setHandoffFallback({ prompt: handoff.prompt, destination, copied });
         return;
       }
       if (controller.signal.aborted) return;

@@ -6,6 +6,7 @@ import { recordTaskBehavior, eligibleTask, normalizedAction } from './suggestion
 import {
   InputError,
   integer,
+  isAssistantOnlyPatch,
   object,
   projectInput,
   settingsInput,
@@ -340,11 +341,13 @@ export function applyAction(
       result = { removed: true };
       break;
     }
-    case 'update_settings':
-      w.settings = settingsInput(v.settings, w.settings);
-      w.blocks = [];
+    case 'update_settings': {
+      const patch = object(v.settings);
+      w.settings = settingsInput(patch, w.settings);
+      if (!isAssistantOnlyPatch(patch)) w.blocks = [];
       result = { settings: w.settings };
       break;
+    }
     case 'add_busy_time': {
       if (w.busy.length >= 2000)
         throw new InputError('Remove old busy times before adding more.');
