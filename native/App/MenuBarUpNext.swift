@@ -24,25 +24,7 @@ struct MenuBarUpNext: Equatable {
     }
 
     init?(workspace: Workspace, now: Date) {
-        let ready = workspace.tasks.filter { $0.active && $0.status == "ready" }
-        let tasks = Dictionary(ready.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        func date(_ value: String) -> Date? {
-            (try? fractional.parse(value)) ?? (try? Date.ISO8601FormatStyle().parse(value))
-        }
-
-        // The earliest unexpired block is either in progress or next, even
-        // across midnight. A task can have several separate work sessions.
-        var next: (task: FTTask, start: Date, end: Date)?
-        for block in workspace.blocks {
-            guard let task = tasks[block.taskId],
-                  let end = date(block.end), end > now,
-                  let start = date(block.start), start < end,
-                  start < (next?.start ?? .distantFuture),
-                  !workspace.hasUnfinishedPrerequisites(for: task) else { continue }
-            next = (task, start, end)
-        }
-        guard let next else { return nil }
+        guard let next = workspace.upcomingBlocks(at: now).upNext(at: now) else { return nil }
         task = next.task
         let active = next.start <= now
         let boundary = active ? next.end : next.start

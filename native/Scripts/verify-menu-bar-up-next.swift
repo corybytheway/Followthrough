@@ -1,5 +1,5 @@
 // Created by Cory McCabe
-// xcrun swiftc native/Shared/Models.swift native/App/MenuBarUpNext.swift native/Scripts/verify-menu-bar-up-next.swift -o /tmp/verify-up-next
+// xcrun swiftc native/Shared/Models.swift native/Shared/UpNext.swift native/App/MenuBarUpNext.swift native/Scripts/verify-menu-bar-up-next.swift -o /tmp/verify-up-next
 import Foundation
 
 @main
@@ -49,6 +49,10 @@ struct VerifyMenuBarUpNext {
 
         workspace.blocks = [future]
         expect("Send invoice (in 1hr 7m)")
+        precondition(workspace.todayTasks(at: now).isEmpty)
+        precondition(display(at: now)?.task == workspace.nextScheduledTask(at: now))
+        precondition(WidgetPlan(workspace: workspace, now: now, updatedAt: now).preview(at: now).taskId == later.id)
+        print("PASS: menu and widget show tomorrow's first task when Today is empty")
         precondition(display(at: now)?.title(characterLimit: 5) == "Send inv… (in 1hr 7m)")
         print("PASS: adjustable length, unchanged full title and intact countdown in both modes")
         precondition(display(at: now.addingTimeInterval(33))?.refreshAt == now.addingTimeInterval(60))

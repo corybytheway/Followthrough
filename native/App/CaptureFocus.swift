@@ -55,12 +55,12 @@ import Carbon
 }
 
 /// App-owned status item and shortcut survive closing the workspace window.
-@MainActor @Observable final class MacMenuBarCapture: NSObject {
+@MainActor @Observable final class MacMenuBarCapture: NSObject, NSPopoverDelegate {
     static let visibleDefaultsKey = "followthrough.menuBar.visible"
     static let upNextDefaultsKey = "followthrough.menuBar.showUpNext"
     static let characterLimitDefaultsKey = "followthrough.menuBar.characterLimit"
     @ObservationIgnored var characterLimit = MenuBarUpNext.defaultCharacterLimit {
-        didSet { updateButtonTitle() }
+        didSet { updateButton() }
     }
     private(set) var showsUpNext = false
     private(set) var upNext: MenuBarUpNext?
@@ -69,7 +69,7 @@ import Carbon
     @ObservationIgnored private var workspaceActive = false
     @ObservationIgnored private var backgroundSync: Task<Void, Never>?
     private(set) var focusRequestID = 0
-    var isShown: Bool { popover.isShown }
+    private(set) var isShown = false
     @ObservationIgnored private var statusItem: NSStatusItem?
     @ObservationIgnored private let popover = NSPopover()
     @ObservationIgnored private var makeContent: (() -> NSViewController)?
@@ -88,6 +88,7 @@ import Carbon
         NotificationCenter.default.addObserver(self, selector: #selector(refreshClock),
             name: .NSSystemClockDidChange, object: nil)
         observeSchedule()
+        popover.delegate = self
         popover.behavior = .transient
         popover.animates = false
         makeContent = { [weak self] in
@@ -108,6 +109,7 @@ import Carbon
     func updateVisibility(_ visible: Bool, showUpNext: Bool) {
         if !visible { popover.performClose(nil) }
         showsUpNext = visible && showUpNext
+        updateButton()
         statusItem?.isVisible = visible
         updateBackgroundSync()
     }
@@ -119,8 +121,20 @@ import Carbon
         updateBackgroundSync()
     }
 
+    func popoverWillShow(_ notification: Notification) {
+        isShown = true
+        updateBackgroundSync()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        isShown = false
+        updateBackgroundSync()
+    }
+
+    // The countdown and an open popover share one refresh loop when the
+    // workspace window cannot run its own.
     private func updateBackgroundSync() {
-        guard showsUpNext, !workspaceActive else {
+        guard !workspaceActive, showsUpNext || isShown else {
             backgroundSync?.cancel()
             backgroundSync = nil
             return
@@ -131,7 +145,7 @@ import Carbon
 
     private func observeSchedule() {
         let workspace = withObservationTracking {
-            showsUpNext ? store?.presentationWorkspace : nil
+            (showsUpNext || isShown) ? store?.upNextWorkspace : nil
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeSchedule() }
         }
@@ -139,12 +153,8 @@ import Carbon
     }
 
     @objc private func refreshClock() {
-        guard showsUpNext else { return }
-        renderUpNext(store?.presentationWorkspace)
-    }
-
-    private func updateButtonTitle() {
-        statusItem?.button?.title = upNext?.title(characterLimit: characterLimit) ?? ""
+        guard showsUpNext || isShown else { return }
+        renderUpNext(store?.upNextWorkspace)
     }
 
     private func renderUpNext(_ workspace: Workspace?) {
@@ -157,9 +167,16 @@ import Carbon
             RunLoop.main.add(timer, forMode: .common)
             countdownTimer = timer
         }
-        guard upNext != entry, let button = statusItem?.button else { return }
+        guard upNext != entry else { return }
         upNext = entry
-        updateButtonTitle()
+        updateButton()
+    }
+
+    // The popover still follows the schedule when the user prefers an icon only.
+    private func updateButton() {
+        guard let button = statusItem?.button else { return }
+        let entry = showsUpNext ? upNext : nil
+        button.title = entry?.title(characterLimit: characterLimit) ?? ""
         button.imagePosition = entry == nil ? .imageOnly : .imageLeading
         button.toolTip = entry?.fullTitle
         button.setAccessibilityLabel(entry.map { "Followthrough, \($0.fullTitle)" } ?? "Followthrough")
@@ -170,6 +187,7 @@ import Carbon
         if !popover.isShown {
             // Reattach a fresh hosting view after dismissal. The workspace owns
             // the draft, so reopening restores its text with fresh field focus.
+            if !showsUpNext { renderUpNext(store?.upNextWorkspace) }
             popover.contentViewController = makeContent?()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }

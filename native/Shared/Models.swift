@@ -379,13 +379,6 @@ enum SharedStorage {
         return local
     }()
     static var extensionsAvailable: Bool { directory == FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:group) }
-    static func savePreview(_ preview: SharedPreview) {
-        if let data = try? JSONEncoder().encode(preview) { try? data.write(to: directory.appendingPathComponent("widget.json"), options: .atomic) }
-    }
-    static func preview() -> SharedPreview? {
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent("widget.json")) else { return nil }
-        return try? JSONDecoder().decode(SharedPreview.self, from: data)
-    }
     static func bind(_ identity: String) throws {
         try Data(identity.utf8).write(to:directory.appendingPathComponent("identity"),options:.atomic)
     }

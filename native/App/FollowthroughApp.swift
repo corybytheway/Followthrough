@@ -2000,9 +2000,7 @@ struct MenuBarContent: View {
     @State private var preparedHandoff: TaskHandoff?
     @State private var handoffError: String?
     @State private var handoffNotice: String?
-    private var nextTask: FTTask? {
-        menuBar.showsUpNext ? menuBar.upNext?.task : store.presentationWorkspace?.todayTasks.first
-    }
+    private var nextTask: FTTask? { menuBar.upNext?.task }
     private var submitting: Bool { submittedCaptureID != nil }
 
     var body: some View {
@@ -2045,6 +2043,7 @@ struct MenuBarContent: View {
         .onChange(of: store.captureReceipt?.phase) { _, _ in followCaptureProgress() }
         .onChange(of: store.captureText) { captureError = nil }
         .onAppear(perform: followCaptureProgress)
+        .task { await store.refreshWorkspaceIfDue() }
     }
 
     private func followCaptureProgress() {
