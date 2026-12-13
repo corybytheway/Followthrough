@@ -47,7 +47,8 @@ def main():
     }
     if args.default_assistant:
         workspace['settings']['aiAssistant'] = args.default_assistant
-    state = {'workspace': workspace, 'requests': [], 'initialSettings': copy.deepcopy(workspace['settings'])}
+    initial_workspace = copy.deepcopy(workspace)
+    state = {'workspace': workspace, 'requests': [], 'initialSettings': initial_workspace['settings']}
     lock = threading.Condition()
 
     def persist():
@@ -113,6 +114,13 @@ def main():
                     workspace['revision'] += 1
                     persist()
                     self.respond(200, {'state': workspace, 'result': {}})
+                elif self.path == '/__fixture/reset-chooser':
+                    # The delayed response test replaces the task and enables the chooser.
+                    workspace.update(copy.deepcopy(initial_workspace))
+                    state['holdChooser'] = False
+                    persist()
+                    lock.notify_all()
+                    self.respond(204)
                 elif self.path == '/__fixture/hold-chooser':
                     workspace['settings']['askForAssistant'] = False
                     workspace['revision'] += 1

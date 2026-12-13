@@ -37,11 +37,17 @@ final class FollowthroughMacUITests: XCTestCase {
               initial["aiAssistant"] as? String == "perplexity" else {
             throw XCTSkip("Start serve-ai-assistant-fixture.py --default-assistant perplexity --port 4548")
         }
+        var reset = URLRequest(url: URL(string: server + "/__fixture/reset-chooser")!)
+        reset.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: reset)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
         var request = URLRequest(url: URL(string: server + "/api/native/session")!)
         request.httpMethod = "POST"
         let (session, _) = try await URLSession.shared.data(for: request)
         let app = XCUIApplication()
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-server", server, "-followthrough.menuBar.visible", "YES"]
+        // Exercise the icon-only menu regardless of the Mac's saved Up Next setting.
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-server", server,
+                               "-followthrough.menuBar.visible", "YES", "-followthrough.menuBar.showUpNext", "NO"]
         app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = session.base64EncodedString()
         app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
         return (app, server)
@@ -55,7 +61,7 @@ final class FollowthroughMacUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         let toggle = app.descendants(matching: .any)["askForAssistant"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 6), app.debugDescription)
-        if toggle.value as? String != "1" { toggle.click() }
+        toggle.click()
         openMenuBar(in: app)
         let action = app.buttons["menuBarHandoff"]
         XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
