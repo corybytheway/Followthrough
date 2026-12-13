@@ -683,7 +683,8 @@ final class FollowthroughUITests: XCTestCase {
         app.launchEnvironment.removeValue(forKey: "FOLLOWTHROUGH_SESSION")
         app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "duo-welcome-regression"
         app.launch()
-        let introduction = app.staticTexts["Your projects, your calendar, and one clear next step."]
+        XCTAssertTrue(app.staticTexts["Access Followthrough"].waitForExistence(timeout: 10))
+        let introduction = app.staticTexts["Create an account or sign in to your workspace."]
         XCTAssertTrue(introduction.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(introduction.frame.height, 100, "Large body text must wrap instead of being compressed to one truncated line.")
         let explanation = app.staticTexts["Sign in securely in your browser and approve this device."]
