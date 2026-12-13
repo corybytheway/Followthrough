@@ -57,11 +57,11 @@ For menu bar capture regressions, start `python3 native/Scripts/serve-menu-bar-c
 
 ### How Up Next stays aligned with the calendar
 
-The server's scheduled task blocks determine Up Next. No display is authoritative. In the workspace time zone, choose the earliest unexpired block starting today for an active task. At the exact end, advance to the next block even across a break. Exclude busy events, missing tasks, archived, deleted and completed tasks. If today has no remaining work, wait for local midnight before showing tomorrow's work. The Today list still uses priority and deadlines.
+Up Next shows the current scheduled task or the earliest future session, even if it starts tomorrow or after a weekend. At the exact end of a session, it moves to the next one. Midnight never cuts an active session short. Busy events, missing tasks, waiting tasks, tasks with unfinished prerequisites, and archived, deleted or completed tasks are excluded. The Today list keeps its separate day filter and priority order.
 
 | Surface | Data source and update timing |
 | --- | --- |
-| Mac menu bar | Uses the local workspace, including saved offline completions. Opening the popover requests a refresh through the existing sync coordinator. While open, it checks every minute and advances locally at schedule boundaries. |
+| Mac menu bar | The optional countdown and popover use the same schedule, including saved offline completions. Opening the popover requests a refresh. While the workspace is hidden or closed, the countdown and popover share one minute-by-minute refresh loop. Both advance locally at session boundaries. |
 | iPhone Lock Screen Up Next and Home Screen widget | Both use the app's atomic App Group snapshot. The app writes up to 24 upcoming blocks and asks WidgetKit to reload after sync and saved status changes. Each timeline includes local midnight, starts and ends, with a reload requested after 15 minutes. |
 | Apple Watch Up next | The paired phone sends the same schedule through WatchConnectivity. The Watch saves an account-bound copy for its complication and rejects older same-account revisions or older publications of the same revision. The same timeline rules apply, subject to the Watch payload size limit. |
 

@@ -118,7 +118,7 @@ struct WatchPlanSnapshot: Codable, Equatable, Sendable {
     }
 
     func next(at date: Date = .now) -> WatchPlanBlock? {
-        blocks.upNext(at: date, timeZone: timeZone)
+        blocks.upNext(at: date)
     }
 
     func task(_ id: String) -> WatchPlanTask? { tasks?.first { $0.id == id } ?? blocks.first { $0.task.id == id }?.task }

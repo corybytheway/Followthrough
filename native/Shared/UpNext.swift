@@ -13,13 +13,10 @@ struct UpNextBlock<Task: Identifiable & Codable & Equatable & Sendable>: Codable
 }
 
 extension Array {
-    func upNext<T>(at date: Date, timeZone: String?) -> Element? where Element == UpNextBlock<T> {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
-        guard let today = calendar.dateInterval(of: .day, for: date) else { return nil }
-        return lazy.filter {
-            $0.start >= today.start && $0.start < today.end && $0.end > date && $0.start < $0.end
-        }.min(by: Element.precedes)
+    // A day boundary must not hide the next scheduled session or cut an
+    // active session short. Start is inclusive and end is exclusive.
+    func upNext<T>(at date: Date) -> Element? where Element == UpNextBlock<T> {
+        lazy.filter { $0.end > date && $0.start < $0.end }.min(by: Element.precedes)
     }
 
     func timelineDates<T>(from now: Date, timeZone: String?) -> [Date] where Element == UpNextBlock<T> {
@@ -33,16 +30,23 @@ extension Array {
 #if !os(watchOS)
 extension Workspace {
     func upcomingBlocks(at now: Date) -> [UpNextBlock<FTTask>] {
-        let active = Dictionary(uniqueKeysWithValues: tasks.filter(\.active).map { ($0.id, $0) })
+        let ready = tasks.filter { $0.active && $0.status == "ready" }
+        let byID = Dictionary(ready.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let whole = Date.ISO8601FormatStyle()
+        func date(_ value: String) -> Date? {
+            (try? fractional.parse(value)) ?? (try? whole.parse(value))
+        }
         return blocks.compactMap { block -> UpNextBlock<FTTask>? in
-            guard let task = active[block.taskId], let end = Date.iso(block.end), end > now,
-                  let start = Date.iso(block.start), start < end else { return nil }
+            guard let task = byID[block.taskId], let end = date(block.end), end > now,
+                  let start = date(block.start), start < end,
+                  !hasUnfinishedPrerequisites(for: task) else { return nil }
             return .init(task: task, start: start, end: end)
         }.sorted(by: UpNextBlock.precedes)
     }
 
     func nextScheduledTask(at date: Date = .now) -> FTTask? {
-        upcomingBlocks(at: date).upNext(at: date, timeZone: settings.timeZone)?.task
+        upcomingBlocks(at: date).upNext(at: date)?.task
     }
 }
 
@@ -71,7 +75,7 @@ struct WidgetPlan: Codable, Sendable {
     }
 
     func preview(at date: Date) -> SharedPreview {
-        let next = blocks.upNext(at: date, timeZone: timeZone)?.task
+        let next = blocks.upNext(at: date)?.task
         return .init(title: next?.title ?? "That’s it for today!", taskId: next?.id,
                      project: next?.project, remaining: next?.remaining, updatedAt: updatedAt, hasSyncedWorkspace: true)
     }

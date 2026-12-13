@@ -88,11 +88,7 @@ private struct WorkspaceWindowContent: View {
                 await store.refreshWorkspaceIfDue()
                 guard !Task.isCancelled else { return }
                 store.synchronizeDeviceTimeZone()
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(60)) }
-                    catch { return }
-                    await store.refreshWorkspaceIfDue()
-                }
+                await store.syncPeriodically()
             }
     }
 }
@@ -2004,36 +2000,30 @@ struct MenuBarContent: View {
     @State private var preparedHandoff: TaskHandoff?
     @State private var handoffError: String?
     @State private var handoffNotice: String?
+    private var nextTask: FTTask? { menuBar.upNext?.task }
     private var submitting: Bool { submittedCaptureID != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let workspace = store.upNextWorkspace
-            let now = Date.now
-            let blocks = workspace?.upcomingBlocks(at: now) ?? []
-            let timeZone = workspace?.settings.timeZone
-            TimelineView(.explicit(blocks.timelineDates(from: now, timeZone: timeZone))) { context in
-                let nextTask = blocks.upNext(at: context.date, timeZone: timeZone)?.task
-                let project = store.workspace?.project(nextTask?.projectId)
-                MenuBarHeader(projectName: project?.name, onOpenApp: showMainWindow)
-                if let task = nextTask {
-                    MenuBarTaskSummary(
-                        title: task.displayTitle(project: project, scopedProjectID: task.projectId),
-                        minutes: task.remainingMinutes,
-                        onOpen: { openTask(task) }
-                    )
-                    MenuBarTaskActions(
-                        completed: store.completionStatus(for: task) == "done",
-                        canComplete: store.canComplete(task) && !openingHandoff,
-                        openingHandoff: openingHandoff,
-                        onComplete: { store.complete(task) },
-                        onHandoff: { handoff(task) }
-                    )
-                    .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
-                } else {
-                    Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
-                        .font(.headline)
-                }
+            let project = store.presentationWorkspace?.projects.first { $0.id == nextTask?.projectId }
+            MenuBarHeader(projectName: project?.name, onOpenApp: showMainWindow)
+            if let task = nextTask {
+                MenuBarTaskSummary(
+                    title: task.displayTitle(project: project, scopedProjectID: task.projectId),
+                    minutes: task.remainingMinutes,
+                    onOpen: { openTask(task) }
+                )
+                MenuBarTaskActions(
+                    completed: store.completionStatus(for: task) == "done",
+                    canComplete: store.canComplete(task) && !openingHandoff,
+                    openingHandoff: openingHandoff,
+                    onComplete: { store.complete(task) },
+                    onHandoff: { handoff(task) }
+                )
+                .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
+            } else {
+                Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
+                    .font(.headline)
             }
             if let handoffError { Text(handoffError).font(.callout).foregroundStyle(.red) }
             if let handoffNotice { Text(handoffNotice).font(.callout).foregroundStyle(.secondary) }
@@ -2053,13 +2043,7 @@ struct MenuBarContent: View {
         .onChange(of: store.captureReceipt?.phase) { _, _ in followCaptureProgress() }
         .onChange(of: store.captureText) { captureError = nil }
         .onAppear(perform: followCaptureProgress)
-        .task {
-            // The main window may be inactive when the menu opens.
-            while !Task.isCancelled {
-                await store.refreshWorkspaceIfDue()
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            }
-        }
+        .task { await store.refreshWorkspaceIfDue() }
     }
 
     private func followCaptureProgress() {

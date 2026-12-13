@@ -238,8 +238,12 @@ private struct AIAssistantSettings: View {
 private struct MenuBarAppearanceSettings: View {
     @AppStorage(MenuBarIconAppearance.monochromeDefaultsKey) private var monochrome = false
     @AppStorage(MacMenuBarCapture.visibleDefaultsKey) private var showInMenuBar = true
+    @AppStorage(MacMenuBarCapture.upNextDefaultsKey) private var showUpNext = false
+    @AppStorage(MacMenuBarCapture.characterLimitDefaultsKey) private var storedCharacterLimit = MenuBarUpNext.defaultCharacterLimit
 
     var body: some View {
+        let limits = MenuBarUpNext.characterLimitRange
+        let characterLimit = MenuBarUpNext.clampedCharacterLimit(storedCharacterLimit)
         Section("Menu bar") {
             Toggle("Show in the menu bar", isOn: $showInMenuBar)
                 .toggleStyle(.switch)
@@ -247,6 +251,34 @@ private struct MenuBarAppearanceSettings: View {
                 .tint(Color.followMint)
                 .help("macOS must also allow Followthrough in System Settings → Menu Bar.")
                 .accessibilityIdentifier("showInMenuBar")
+            Toggle("Show up next task", isOn: $showUpNext)
+                .toggleStyle(.switch)
+                .controlSize(.regular)
+                .tint(Color.followMint)
+                .disabled(!showInMenuBar)
+                .help("Show the current task and time left, or the next scheduled task and when it starts.")
+                .accessibilityIdentifier("showUpNextTask")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Task name length")
+                    Spacer()
+                    Text("\(characterLimit) characters")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: Binding(
+                    get: { Double(characterLimit) },
+                    set: { storedCharacterLimit = Int($0.rounded()) }
+                ), in: Double(limits.lowerBound)...Double(limits.upperBound), step: 1) {
+                    Text("Task name length")
+                }
+                .labelsHidden()
+                .tint(Color.followMint)
+                .accessibilityValue("\(characterLimit) characters")
+                .accessibilityIdentifier("menuBarCharacterLimit")
+            }
+            .disabled(!showInMenuBar || !showUpNext)
+            .help("The limit includes the project label and spaces. The countdown always stays visible.")
             Toggle("Monochrome icon", isOn: $monochrome)
                 .toggleStyle(.switch)
                 .controlSize(.regular)

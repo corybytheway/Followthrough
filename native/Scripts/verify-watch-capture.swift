@@ -46,8 +46,8 @@ import Foundation
             ("2026-10-30T15:00:00Z", low.id), ("2026-10-30T16:30:00Z", low.id),
             ("2026-10-30T17:00:00Z", laterDeadline.id), ("2026-10-30T18:00:00Z", newer.id),
             ("2026-10-30T19:00:00Z", tied.id), ("2026-10-30T20:00:00Z", first.id),
-            ("2026-10-30T21:00:00Z", nil), ("2026-10-31T01:00:00Z", nil),
-            ("2026-10-31T19:00:00Z", nil), ("2026-11-02T07:59:59Z", nil),
+            ("2026-10-30T21:00:00Z", low.id), ("2026-10-31T01:00:00Z", low.id),
+            ("2026-10-31T19:00:00Z", low.id), ("2026-11-02T07:59:59Z", low.id),
             ("2026-11-02T08:00:00Z", low.id), ("2026-11-02T18:00:00Z", nil)
         ]
         for (stamp, expected) in cases {
@@ -59,12 +59,28 @@ import Foundation
         }
         let now = date("2026-10-30T16:30:00Z")
         try check("Today retains its separate priority order", workspace.todayTasks(at: now).first?.id == first.id)
-        func checkPlan(_ label: String, _ state: Workspace, _ expected: String?) throws {
+        func checkPlan(_ label: String, _ state: Workspace, _ expected: String?, at now: Date = now) throws {
             let watch = state.watchSnapshot(workspaceID: account, now: now)
             let widget = WidgetPlan(workspace: state, now: now, updatedAt: now)
             try check(label, state.nextScheduledTask(at: now)?.id == expected &&
                       watch.next(at: now)?.task.id == expected && widget.preview(at: now).taskId == expected)
         }
+        var unavailable = workspace
+        unavailable.tasks[0].status = "waiting"
+        unavailable.tasks[1].blockers = [first.id]
+        try checkPlan("Skip waiting and blocked tasks even when their old sessions remain", unavailable, newer.id)
+
+        var overnight = workspace
+        overnight.blocks = [
+            FTBlock(id: "late", taskId: low.id, start: "2026-10-31T06:50:00Z", end: "2026-10-31T07:10:00Z"),
+            FTBlock(id: "next", taskId: first.id, start: "2026-10-31T16:00:00Z", end: "2026-10-31T17:00:00Z")
+        ]
+        try checkPlan("A block that started yesterday stays active after local midnight", overnight, low.id,
+                      at: date("2026-10-31T07:05:00Z"))
+        overnight.blocks.removeFirst()
+        try checkPlan("Tomorrow's first task appears before local midnight", overnight, first.id,
+                      at: date("2026-10-31T06:55:00Z"))
+
         var legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
         legacy.removeValue(forKey: "revision")
         legacy["taskOrder"] = [first.id, low.id]
@@ -103,8 +119,9 @@ import Foundation
         try checkPlan("After reconnect, completed and deleted tasks with lingering blocks are excluded", completed, newer.id)
         completed.blocks = []
         try checkPlan("An empty synced calendar clears all task links", completed, nil)
-        try check("The Watch does not show Monday's task after Friday or on the weekend",
-                  decoded.next(at: date("2026-10-31T01:00:00Z")) == nil && decoded.next(at: date("2026-10-31T19:00:00Z")) == nil)
+        try check("Monday's task is already next after Friday's last block, while Today stays empty",
+                  decoded.next(at: date("2026-10-31T01:00:00Z"))?.start == date("2026-11-02T17:00:00Z") &&
+                  workspace.todayTasks(at: date("2026-10-31T01:00:00Z")).isEmpty)
         try check("Cached timelines advance at local midnight after the daylight-saving change",
                   decoded.timelineDates(from: date("2026-11-01T20:00:00Z")).contains(date("2026-11-02T08:00:00Z")))
 
