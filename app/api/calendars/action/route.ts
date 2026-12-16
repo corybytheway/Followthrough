@@ -17,7 +17,7 @@ import { readWorkspace, mutate } from '@/lib/store';
 import { minutesLabel } from '@/lib/task-duration';
 import { jsonBody } from '@/lib/http';
 import { InputError, object, text } from '@/lib/validation';
-import { createTaskHandoff } from '@/lib/task-handoff';
+import { createTaskHandoff, resolveHandoffAssistant } from '@/lib/task-handoff';
 import { completeTaskHandoff } from '@/lib/task-completion';
 
 export const dynamic = 'force-dynamic';
@@ -95,14 +95,17 @@ export async function POST(request: Request) {
         { status: 409 },
       );
 
-    if (action === 'send_codex')
+    if (action === 'send_codex') {
+      const assistant = resolveHandoffAssistant(task, current.workspace.settings, input.assistant);
+      if (assistant instanceof Response) return assistant;
       return Response.json(
         {
           ok: true,
-          handoff: await createTaskHandoff(owner, current.workspace, task),
+          handoff: await createTaskHandoff(owner, current.workspace, task, assistant),
         },
         { headers: responseHeaders },
       );
+    }
 
     let mutation: Record<string, unknown>, message: string;
     if (action === 'add_more_time') {

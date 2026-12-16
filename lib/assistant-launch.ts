@@ -1,5 +1,36 @@
 // Created by Cory McCabe
 import { assistantPlatform } from './assistant-instructions';
+import type { AIAssistant } from './ai-assistant';
+import type { Task } from './model';
+
+type TaskVersion = Pick<Task, 'id' | 'updatedAt'>;
+
+// A workspace refresh may replace the task without changing the open editor's fields.
+export function reviewedHandoffTarget(opened: TaskVersion, current: TaskVersion) {
+  if (opened.id !== current.id || opened.updatedAt !== current.updatedAt) return null;
+  return { id: opened.id, expectedUpdatedAt: opened.updatedAt };
+}
+
+// A null result asks the caller to show the chooser for this task version.
+export async function readHandoffResponse(
+  response: Response,
+  assistant: AIAssistant | undefined,
+  refresh: () => Promise<void>,
+) {
+  const result = (await response.json()) as {
+    error?: string;
+    assistantChoices?: unknown[];
+    handoff?: { prompt: string; assistant?: string };
+  };
+  if (response.ok && !assistant && result.assistantChoices) return null;
+  // Another device may have disabled the chooser or changed the task.
+  // Refresh before the next click, never retry with a different destination.
+  if (response.status === 409) await refresh();
+  if (!response.ok || !result.handoff?.prompt || (assistant && result.handoff.assistant !== assistant))
+    throw new Error(result.error || 'Could not prepare this task. Try again.');
+  return result.handoff;
+}
+
 type Destination = { appUrl: string | null; browserUrl: string; mobileAppUrl?: string };
 type LaunchEnvironment = {
   open: (url: string) => void;

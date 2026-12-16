@@ -21,7 +21,8 @@ import UniformTypeIdentifiers
             print("PASS \(type.identifier) OCR")
         }
         let sharedFile = folder.appendingPathComponent("clear.png")
-        let fileProvider = NSItemProvider(item: sharedFile as NSURL, typeIdentifier: UTType.fileURL.identifier)
+        let fileProvider = NSItemProvider(object: sharedFile as NSURL)
+        precondition(fileProvider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier))
         precondition(PhotoTextExtractor.isImageAttachment(fileProvider))
         let fileResult = try await PhotoTextExtractor.extract(from: fileProvider)
         precondition(fileResult.text.localizedCaseInsensitiveContains("invoice") && fileResult.imageData != nil)
@@ -63,6 +64,13 @@ import UniformTypeIdentifiers
         let corruptURL = folder.appendingPathComponent("corrupt.png")
         try Data("not an image".utf8).write(to: corruptURL)
         try rejects("corrupt image") { _ = try PhotoTextExtractor.extract(from: corruptURL) }
+        let corruptFile = NSItemProvider(object: corruptURL as NSURL)
+        do {
+            _ = try await PhotoTextExtractor.extract(from: corruptFile)
+            fatalError("Expected rejection of a non-image file shared through Finder")
+        } catch is PhotoCaptureError {
+            print("PASS rejects a non-image file received through Finder")
+        }
         let tiff = folder.appendingPathComponent("unsupported.tiff")
         try write(clear, type: .tiff, to: tiff)
         try rejects("unsupported format") { _ = try PhotoTextExtractor.extract(from: tiff) }
@@ -75,6 +83,21 @@ import UniformTypeIdentifiers
 
         let storage = folder.appendingPathComponent("storage-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        // A Finder image kept for review must survive a relaunch without approving tasks.
+        let review = PhotoCaptureIntake(identity: "loopback:finder", source: fileResult.text,
+            imageCount: 1, warnings: [], imageNames: ["1.jpg"])
+        guard let jpeg = fileResult.imageData else { fatalError("Missing prepared Finder image") }
+        try PhotoCaptureInbox.save(review, images: [jpeg], directory: storage)
+        let restored = try PhotoCaptureInbox.load(identity: review.identity, directory: storage)
+        precondition(restored.count == 1 && restored[0].approvedInShareSheet == nil)
+        precondition(restored[0].source == fileResult.text && restored[0].drafts == nil)
+        let urls = try PhotoCaptureInbox.imageURLs(restored[0], directory: storage)
+        let restoredImage = try Data(contentsOf: urls[0])
+        precondition(restoredImage == jpeg)
+        try PhotoCaptureInbox.remove(review.id, directory: storage)
+        precondition(!FileManager.default.fileExists(atPath: urls[0].path))
+        print("PASS Finder review retains the image and text without approval and discards both")
+
         var intake = PhotoCaptureIntake(identity: "loopback:photo-test", source: text, imageCount: 3, warnings: ["Check uncertain dates."])
         try PhotoCaptureInbox.save(intake, directory: storage)
         let otherWorkspace = try PhotoCaptureInbox.load(identity: "another-workspace", directory: storage)

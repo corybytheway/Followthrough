@@ -14,6 +14,7 @@ import * as handoff from '../lib/codex-handoff';
 import * as reference from '../lib/task-reference';
 import * as origin from '../lib/app-origin';
 import * as assistants from '../lib/ai-assistant';
+import { readHandoffResponse, reviewedHandoffTarget } from '../lib/assistant-launch';
 import * as calendarActions from '../lib/calendar-actions';
 import * as taskDuration from '../lib/task-duration';
 import type * as Owner from '../lib/calendar-action-owner';
@@ -129,6 +130,7 @@ function fixture() {
     './calendar-action-token': token,
     './calendar-store': calendar,
     './codex-handoff': handoff,
+    './ai-assistant': assistants,
     './validation': validation,
   });
   const completionRoute = load<typeof CompletionRoute>(
@@ -270,7 +272,13 @@ function fixture() {
       });
       return patch ? api.POST(request) : api.GET(request);
     },
-    prepare: (kind: 'web' | 'native', authorized = true, supportedAssistants: string[] | null = assistants.AI_ASSISTANTS.map(value => value.id)) =>
+    prepare: (
+      kind: 'web' | 'native',
+      authorized = true,
+      supportedAssistants: string[] | null = assistants.AI_ASSISTANTS.map(value => value.id),
+      assistant?: unknown,
+      target = { id: task.id, expectedUpdatedAt: task.updatedAt },
+    ) =>
       (kind === 'web' ? web : native).POST(
         new Request(
           `https://followthrough.link/api/${kind === 'web' ? 'codex' : 'native'}/handoff`,
@@ -285,21 +293,34 @@ function fixture() {
                 : {}),
             },
             body: JSON.stringify({
-              id: task.id,
-              expectedUpdatedAt: task.updatedAt,
-              ...(kind === 'native' && supportedAssistants ? { supportedAssistants } : {}),
+              ...target,
+              assistant,
+              ...(kind === 'native' && supportedAssistants ? { supportedAssistants, supportsAssistantChooser: true } : {}),
             }),
           },
         ),
       ),
     complete: (url: string) =>
       completionRoute.POST(new Request(url, { method: 'POST' })),
-    calendarAction: async (action: 'send_codex' | 'complete') =>
+    calendarHandoff: async (assistant?: unknown) => web.POST(
+      new Request('https://followthrough.link/api/codex/handoff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          k: await token.calendarActionToken(
+            await owners.actionHandle(owner), task.id, 'send_codex', task.updatedAt, secret,
+          ),
+          assistant,
+        }),
+      }),
+    ),
+    calendarAction: async (action: 'send_codex' | 'complete', assistant?: unknown) =>
       calendarRoute.POST(
         new Request('https://followthrough.link/api/calendars/action', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            assistant,
             k: await token.calendarActionToken(
               await owners.actionHandle(owner),
               task.id,
@@ -527,6 +548,106 @@ void test('existing calendar handoffs receive the same completion-only brief and
   }
 });
 
+void test('a web refresh cannot hand off changed notes until the updated task is reviewed', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { askForAssistant: true });
+    const opened = { ...f.task };
+    let latest = opened;
+    const refresh = async () => {
+      const snapshot = await (await f.settings('web')).json() as model.Snapshot;
+      latest = snapshot.tasks[0];
+    };
+    const original = reviewedHandoffTarget(opened, { ...opened });
+    assert.ok(original);
+    assert.equal(reviewedHandoffTarget(opened, { ...opened, id: 'other' }), null);
+
+    const { workspace } = await f.store.readWorkspace(f.owner);
+    const changed = workspace.tasks[0];
+    changed.notes = 'Updated on another device';
+    changed.updatedAt = new Date(Date.parse(opened.updatedAt) + 1000).toISOString();
+    f.save(workspace);
+    const conflict = await f.prepare('web', true, undefined, 'gemini', original);
+    assert.equal(conflict.status, 409);
+    await assert.rejects(readHandoffResponse(conflict, 'gemini', refresh), /task has changed/);
+    assert.equal(latest.notes, changed.notes);
+    assert.equal(reviewedHandoffTarget(opened, latest), null);
+
+    const reviewed = reviewedHandoffTarget({ ...latest }, latest);
+    assert.deepEqual(reviewed, { id: opened.id, expectedUpdatedAt: changed.updatedAt });
+    assert.ok(reviewed);
+    const retry = await f.prepare('web', true, undefined, 'gemini', reviewed);
+    const handoff = await readHandoffResponse(retry, 'gemini', refresh);
+    assert.match(handoff?.prompt ?? '', /Updated on another device/);
+  } finally {
+    f.database.close();
+  }
+});
+
+void test('a stale web choice refreshes settings and requires a new click before using the default', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { askForAssistant: true, aiAssistant: 'claude' });
+    let current = await (await f.settings('web')).json() as model.Snapshot;
+    let refreshes = 0;
+    const refresh = async () => {
+      refreshes++;
+      current = await (await f.settings('web')).json() as model.Snapshot;
+    };
+    assert.equal(await readHandoffResponse(await f.prepare('web'), undefined, refresh), null);
+    await f.settings('iphone', { askForAssistant: false, aiAssistant: 'perplexity' });
+    assert.equal(current.settings.askForAssistant, true);
+    const conflict = await f.prepare('web', true, undefined, 'gemini');
+    await assert.rejects(readHandoffResponse(conflict, 'gemini', refresh), /Assistant settings changed/);
+    assert.equal(refreshes, 1);
+    assert.equal(current.settings.askForAssistant, false);
+    assert.equal(current.settings.aiAssistant, 'perplexity');
+
+    const retry = await readHandoffResponse(await f.prepare('web'), undefined, refresh);
+    assert.equal(retry?.assistant, 'perplexity');
+    assert.equal(refreshes, 1);
+  } finally {
+    f.database.close();
+  }
+});
+
+void test('assistant preferences preserve the active session while work hours still replan it', async (t) => {
+  const f = fixture();
+  try {
+    const start = '2026-12-14T09:00:00.000Z';
+    const w = f.workspace;
+    w.settings = {
+      ...w.settings, timeZone: 'UTC', workDays: [1, 2, 3, 4, 5],
+      workStart: '09:00', workEnd: '17:00', maxBlockMinutes: 60, breakMinutes: 17,
+    };
+    f.task.estimateMinutes = f.task.remainingMinutes = 60;
+    w.blocks = scheduler.plan(w, Date.parse(start)).blocks;
+    const active = w.blocks[0];
+    assert.equal(active.start, start);
+    assert.equal(active.end, '2026-12-14T10:00:00.000Z');
+    f.save(w);
+    t.mock.method(Date, 'now', () => Date.parse('2026-12-14T09:31:00Z'));
+
+    for (const [client, patch] of [
+      ['web', { askForAssistant: true }],
+      ['mac', { aiAssistant: 'gemini' }],
+      ['iphone', { askForAssistant: false, aiAssistant: 'claude' }],
+    ] as const) {
+      assert.equal((await f.settings(client, patch)).status, 200);
+      const { workspace } = await f.store.readWorkspace(f.owner);
+      assert.deepEqual(workspace.blocks[0], active);
+      assert.equal(workspace.settings.breakMinutes, 17);
+    }
+    const mixed = { askForAssistant: true, workStart: '11:00', breakMinutes: 15 };
+    assert.equal((await f.settings('web', mixed)).status, 200);
+    const { workspace } = await f.store.readWorkspace(f.owner);
+    assert.equal(workspace.settings.askForAssistant, true);
+    assert.equal(workspace.blocks[0].start, '2026-12-14T11:00:00.000Z');
+  } finally {
+    f.database.close();
+  }
+});
+
 void test('AI assistant changes sync across web, Mac and iPhone and preserve unrelated settings', async () => {
   const f = fixture();
   try {
@@ -613,4 +734,107 @@ void test('AI Studio refuses unsupported native clients instead of silently open
     assert.equal(new URL(destination.browserUrl).searchParams.get('prompt'), handoff.prompt);
     assert.equal(destination.appUrl, null);
   } finally { f.database.close(); }
+});
+
+function handoffRoutes(f: ReturnType<typeof fixture>) {
+  return [
+    (id?: string) => f.prepare('web', true, undefined, id),
+    (id?: string) => f.prepare('native', true, undefined, id),
+    (id?: string) => f.calendarHandoff(id),
+    (id?: string) => f.calendarAction('send_codex', id),
+  ];
+}
+
+for (const status of ['done', 'archived', 'deleted'] as const) {
+  void test(status + ' tasks never offer an assistant chooser or a brief', async () => {
+    const f = fixture();
+    try {
+      f.workspace.settings.askForAssistant = true;
+      if (status === 'deleted') f.task.deletedAt = f.task.updatedAt;
+      else f.task.status = status;
+      f.save(f.workspace);
+      for (const prepare of handoffRoutes(f)) {
+        for (const choice of [undefined, 'gemini']) {
+          const response = await prepare(choice);
+          if (status === 'deleted') assert.ok([400, 409].includes(response.status));
+          else assert.equal(response.status, 400);
+          const result = await response.json() as Record<string, unknown>;
+          assert.ok(result.error);
+          for (const key of ['assistantChoices', 'handoff', 'prompt', 'completionUrl', 'destination'])
+            assert.equal(key in result, false);
+        }
+      }
+    } finally {
+      f.database.close();
+    }
+  });
+}
+
+void test('Ask every time syncs, requests a choice before sharing, and preserves the default', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { aiAssistant: 'claude' });
+    const direct = await (await f.prepare('web')).json() as { handoff: { assistant: string } };
+    assert.equal(direct.handoff.assistant, 'claude');
+    assert.equal((await f.settings('mac', { askForAssistant: true })).status, 200);
+    for (const client of ['web', 'mac', 'iphone'] as const) {
+      const { settings } = await (await f.settings(client)).json() as model.Snapshot;
+      assert.equal(settings.askForAssistant, true);
+      assert.equal(settings.aiAssistant, 'claude');
+    }
+    const routes = handoffRoutes(f);
+    for (const prepare of routes) {
+      const chooser = await prepare();
+      assert.equal(chooser.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await chooser.json(), { ok: true, assistantChoices: assistants.AI_ASSISTANTS });
+      for (const { id } of assistants.AI_ASSISTANTS) {
+        const response = await prepare(id);
+        assert.equal(response.status, 200);
+        const payload = await response.json() as {
+          handoff?: { assistant: string; prompt: string };
+          assistant?: string;
+          prompt?: string;
+          destination?: { assistant: string };
+        };
+        const brief = payload.handoff ?? payload;
+        assert.equal(brief.assistant, id);
+        assert.match(brief.prompt ?? '', /\[x\] Research/);
+        if (payload.destination) assert.equal(payload.destination.assistant, id);
+      }
+      assert.equal((await prepare('unlisted')).status, 400);
+      assert.deepEqual(await (await prepare()).json(), { ok: true, assistantChoices: assistants.AI_ASSISTANTS });
+    }
+    const legacy = await f.prepare('native', true, null);
+    assert.equal(legacy.status, 409);
+    assert.match((await legacy.json() as { error: string }).error, /Update Followthrough.*Ask every time/);
+    assert.equal((await f.prepare('native', true, null, 'gemini_ai_studio')).status, 409);
+    assert.equal((await f.prepare('native', false, undefined, 'claude')).status, 401);
+    assert.equal((await f.settings('iphone', { askForAssistant: false })).status, 200);
+    for (const prepare of routes) {
+      const result = await (await prepare()).json() as { handoff?: { assistant: string }; assistant?: string };
+      assert.equal(result.handoff?.assistant ?? result.assistant, 'claude');
+      assert.equal((await prepare('gemini')).status, 409);
+    }
+    assert.deepEqual((await f.store.readWorkspace(f.owner)).workspace.settings, {
+      ...f.workspace.settings, aiAssistant: 'claude', askForAssistant: false,
+    });
+  } finally {
+    f.database.close();
+  }
+});
+
+void test('malformed ask preferences and assistant selections cannot change the saved choice', async () => {
+  const f = fixture();
+  try {
+    await f.settings('web', { askForAssistant: true });
+    for (const value of ['false', null, 1, [], {}]) {
+      assert.equal((await f.settings('web', { askForAssistant: value })).status, 400);
+      assert.equal((await f.prepare('web', true, undefined, value)).status, 400);
+    }
+    await f.settings('iphone', { aiAssistant: 'copilot' });
+    assert.equal((await f.store.readWorkspace(f.owner)).workspace.settings.askForAssistant, true);
+    assert.deepEqual(await (await f.prepare('native')).json(), { ok: true, assistantChoices: assistants.AI_ASSISTANTS });
+  } finally {
+    f.database.close();
+  }
 });

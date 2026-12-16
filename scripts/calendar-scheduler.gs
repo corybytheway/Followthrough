@@ -56,9 +56,8 @@ function syncFollowthrough() {
 
 // Runs independently so Gmail latency cannot delay the calendar timer.
 function refreshFollowthroughSuggestions() {
-  const properties = PropertiesService.getScriptProperties();
-  const gateway = properties.getProperty('SITES_GATEWAY_TOKEN');
-  const key = properties.getProperty('SCHEDULER_KEY');
+  const { SITES_GATEWAY_TOKEN: gateway, SCHEDULER_KEY: key } =
+    readSuggestionScriptProperties_();
   if (!gateway || !key)
     throw new Error('Configure Followthrough Script Properties first.');
   const started = Date.now();
@@ -149,6 +148,31 @@ function suggestionsFetchFailure_(error) {
     /server error occurred|server (?:is )?(?:temporarily )?(?:not available|unavailable)|address unavailable|timeout|timed? out|DNS error|connection (?:reset|refused)|socket/i.test(message)
   ) return 'transport';
   return 'service';
+}
+
+function readSuggestionScriptProperties_() {
+  const maxAttempts = 3;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const properties = PropertiesService.getScriptProperties();
+      return {
+        SITES_GATEWAY_TOKEN: properties.getProperty('SITES_GATEWAY_TOKEN'),
+        SCHEDULER_KEY: properties.getProperty('SCHEDULER_KEY'),
+      };
+    } catch (error) {
+      const message = String((error && error.message) || error);
+      if (
+        attempt === maxAttempts ||
+        !/\breading from storage[.\s]+error code INTERNAL\b/i.test(message)
+      ) {
+        throw error;
+      }
+      console.warn(
+        'Suggestions refresh: temporary Script Properties read failure; retrying.',
+      );
+      Utilities.sleep(attempt * 500);
+    }
+  }
 }
 
 function installFollowthroughScheduler() {

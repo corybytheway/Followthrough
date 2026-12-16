@@ -122,7 +122,7 @@ def target(name,platform,kind,files,extensions=[],watch=None,asset_catalog=None)
     targets.append(t)
     return t
 model=['Shared/Models.swift','Shared/BrandColors.swift']
-widget=model+['Widgets/FollowthroughWidget.swift']
+widget=model+['Shared/UpNext.swift','Widgets/FollowthroughWidget.swift']
 target('FollowthroughWidgetsMac','mac','widgets',widget)
 capture_notification='Shared/ControlCaptureNotification.swift'
 target('FollowthroughWidgetsIOS','ios','widgets',widget+['Widgets/LockScreenWidgets.swift','Shared/ControlCaptureIntent.swift',capture_notification])
@@ -137,7 +137,7 @@ app=[f for f in allfiles if f.startswith('App/') or f.startswith('Shared/')]
 watchname='FollowthroughWatch'
 watchproduct=add(watchname+'product','PBXFileReference',explicitFileType='wrapper.application',path='Followthrough Watch.app',sourceTree='BUILT_PRODUCTS_DIR')
 productrefs.append(watchproduct)
-watchfiles=[f for f in allfiles if f.startswith('Watch/')]+['Shared/CaptureIntent.swift','Shared/WatchCapture.swift','Shared/WatchPlan.swift','Shared/WatchCaptureComplicationView.swift']
+watchfiles=[f for f in allfiles if f.startswith('Watch/')]+['Shared/CaptureIntent.swift','Shared/WatchCapture.swift','Shared/WatchPlan.swift','Shared/UpNext.swift','Shared/WatchCaptureComplicationView.swift']
 watchbuilds=[add(watchname+f,'PBXBuildFile',fileRef=refs[f]) for f in watchfiles]
 watchsettings={**common,'PRODUCT_NAME':'Followthrough Watch','PRODUCT_MODULE_NAME':watchname,'PRODUCT_BUNDLE_IDENTIFIER':'dev.ethosapps.followthrough.local.watchkitapp','SDKROOT':'watchos','SUPPORTED_PLATFORMS':'watchos watchsimulator','WATCHOS_DEPLOYMENT_TARGET':'11.0','TARGETED_DEVICE_FAMILY':'4','INFOPLIST_FILE':'Config/Watch.plist','FOLLOWTHROUGH_COMPANION_BUNDLE_IDENTIFIER':'dev.ethosapps.followthrough.local','CODE_SIGN_STYLE':'Automatic','CODE_SIGN_IDENTITY':'Apple Development','DEVELOPMENT_TEAM':'6G252Y8692','SKIP_INSTALL':'YES','ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/Frameworks'],'PRODUCT_BUNDLE_IDENTIFIER[sdk=watchos*]':'com.ethos.followthrough.watchkitapp','FOLLOWTHROUGH_COMPANION_BUNDLE_IDENTIFIER[sdk=watchos*]':'com.ethos.followthrough'}
 watchrelease={'PRODUCT_BUNDLE_IDENTIFIER':'com.ethos.followthrough.watchkitapp','FOLLOWTHROUGH_COMPANION_BUNDLE_IDENTIFIER':'com.ethos.followthrough'}
@@ -146,7 +146,7 @@ watchrelease['FOLLOWTHROUGH_APP_GROUP']='group.com.ethos.followthrough'
 watchwidget='FollowthroughWatchWidgets'
 watchwidgetproduct=add(watchwidget+'product','PBXFileReference',explicitFileType='wrapper.app-extension',path=watchwidget+'.appex',sourceTree='BUILT_PRODUCTS_DIR')
 productrefs.append(watchwidgetproduct)
-watchwidgetfiles=['WatchWidgets/FollowthroughWatchWidgets.swift','Shared/WatchPlan.swift','Shared/WatchCapture.swift','Shared/WatchCaptureComplicationView.swift']
+watchwidgetfiles=['WatchWidgets/FollowthroughWatchWidgets.swift','Shared/WatchPlan.swift','Shared/UpNext.swift','Shared/WatchCapture.swift','Shared/WatchCaptureComplicationView.swift']
 watchwidgetsettings={**watchsettings,'PRODUCT_NAME':watchwidget,'PRODUCT_MODULE_NAME':watchwidget,'PRODUCT_BUNDLE_IDENTIFIER':'dev.ethosapps.followthrough.local.watchkitapp.widgets','PRODUCT_BUNDLE_IDENTIFIER[sdk=watchos*]':'com.ethos.followthrough.watchkitapp.widgets','INFOPLIST_FILE':'Config/WatchWidget.plist','APPLICATION_EXTENSION_API_ONLY':'YES'}
 watchwidgetsettings.pop('ASSETCATALOG_COMPILER_APPICON_NAME',None)
 watchwidgetphases=[add(watchwidget+'sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=[add(watchwidget+f,'PBXBuildFile',fileRef=refs[f]) for f in watchwidgetfiles],runOnlyForDeploymentPostprocessing=0),add(watchwidget+'frameworks','PBXFrameworksBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0),add(watchwidget+'resources','PBXResourcesBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0)]

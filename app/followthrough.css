@@ -842,6 +842,11 @@ p {
   font-size: 14px;
   color: var(--subtle);
 }
+.original-request-date {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
 summary {
   cursor: pointer;
   line-height: 1.6;

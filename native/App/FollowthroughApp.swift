@@ -81,30 +81,31 @@ import ServiceManagement
 
 private struct WorkspaceWindowContent: View {
     @Bindable var store: WorkspaceStore
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         RootView(store: store)
             .tint(.followAccent)
             .onOpenURL { store.open($0) }
-            .task {
+            .task(id: phase) {
+                guard phase == .active else { return }
                 #if DEBUG && os(iOS)
                 if ProcessInfo.processInfo.arguments.contains("--verify-photo-intelligence") {
                     await PhotoIntelligenceDiagnostic.run()
                     return
                 }
                 #endif
-                await store.start()
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(20))
-                    if !Task.isCancelled { await store.sync() }
-                }
+                store.start()
+                await store.refreshWorkspaceIfDue()
+                guard !Task.isCancelled else { return }
+                store.synchronizeDeviceTimeZone()
+                await store.syncPeriodically()
             }
     }
 }
 
 struct RootView: View {
     @Bindable var store: WorkspaceStore
-    @Environment(\.scenePhase) private var phase
     var body: some View {
         Group {
             if !store.connected && store.workspace == nil { ConnectionView(store: store) }
@@ -155,9 +156,6 @@ struct RootView: View {
                 .padding().background(.thinMaterial)
             }
         }
-        .onChange(of: phase) { _, value in
-            if value == .active { Task { await store.sync(); store.synchronizeDeviceTimeZone() } }
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NSSystemTimeZoneDidChange)) { _ in
             store.synchronizeDeviceTimeZone()
         }
@@ -187,8 +185,8 @@ struct ConnectionView: View {
             VStack(alignment: .leading, spacing: 24) {
                 Image(systemName:"bolt.fill").font(.system(size:32, weight:.bold)).foregroundStyle(Color.followMint)
                     .frame(width:64,height:64).background(Color.followNavy,in:RoundedRectangle(cornerRadius:18))
-                Text("Your tasks.\nPlanned for you.").font(.system(size:40,weight:.bold,design:.rounded))
-                Text("Your projects, your calendar, and one clear next step.").foregroundStyle(.secondary)
+                Text("Access Followthrough").font(.system(size:40,weight:.bold,design:.rounded))
+                Text("Create an account or sign in to your workspace.").foregroundStyle(.secondary)
                 #if os(macOS)
                 MacCaptureShortcutLesson()
                 #endif
@@ -359,7 +357,7 @@ struct WorkspaceSaveStatus: View {
     let store: WorkspaceStore
     @State private var showingDetails = false
 
-    private var saving: Bool { store.connected && store.syncing && !store.pending.isEmpty && !store.blockedMutation }
+    private var saving: Bool { store.connected && store.syncing && store.hasChangesToSend }
     private var workspaceNeedsAttention: Bool {
         store.error != nil || store.blockedMutation || !store.connected || (!store.pending.isEmpty && !saving)
     }
@@ -407,6 +405,7 @@ struct WorkspaceSaveStatus: View {
 private struct WorkspaceSaveDetails: View {
     @Bindable var store: WorkspaceStore
     @State private var confirmingDiscard = false
+    @State private var discardID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -414,6 +413,11 @@ private struct WorkspaceSaveDetails: View {
                 Label(store.blockedMutation ? "Review saved changes" : "Could not sync", systemImage: "exclamationmark.icloud")
                     .font(.headline)
                 Text(error).font(.callout).foregroundStyle(Color.secondary)
+            } else if store.savedChangeNeedingReview != nil {
+                Label("Review saved changes", systemImage: "exclamationmark.icloud")
+                    .font(.headline)
+                Text("An edit is saved on this device while the task’s newer changes are reviewed.")
+                    .font(.callout).foregroundStyle(Color.secondary)
             } else if let error = store.suggestionSyncError {
                 Label("Task suggestions need attention", systemImage: "lightbulb")
                     .font(.headline)
@@ -447,8 +451,12 @@ private struct WorkspaceSaveDetails: View {
                 Button("Review saved task") { store.reviewSavedTask() }
                     .accessibilityIdentifier("reviewSavedTask")
             }
-            if store.blockedMutation && !store.pending.isEmpty && !store.hasRejectedPhotoDrafts {
-                Button("Discard saved edit", role: .destructive) { confirmingDiscard = true }
+            if let change = store.savedChangeNeedingReview, !store.hasRejectedPhotoDrafts {
+                Button("Discard saved edit", role: .destructive) {
+                    discardID = change.id
+                    confirmingDiscard = true
+                }
+                .disabled(store.syncing)
             }
         }
         .buttonStyle(.plain)
@@ -460,7 +468,9 @@ private struct WorkspaceSaveDetails: View {
             TaskSyncConflictView(store: store, conflict: conflict)
         }
         .confirmationDialog("Discard this saved edit?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard saved edit", role: .destructive) { store.discardFirstPending() }
+            Button("Discard saved edit", role: .destructive) {
+                if let discardID { store.discardSavedChange(id: discardID) }
+            }
         } message: {
             Text("This removes the pending edit from this device and keeps the version already on the server.")
         }
@@ -1999,9 +2009,10 @@ struct MenuBarContent: View {
     @State private var captureError: String?
     @State private var openingHandoff = false
     @State private var preparedHandoff: TaskHandoff?
+    @State private var assistantChoiceTask: FTTask?
     @State private var handoffError: String?
     @State private var handoffNotice: String?
-    private var nextTask: FTTask? { store.presentationWorkspace?.todayTasks.first }
+    private var nextTask: FTTask? { menuBar.upNext?.task }
     private var submitting: Bool { submittedCaptureID != nil }
 
     var body: some View {
@@ -2021,10 +2032,19 @@ struct MenuBarContent: View {
                     onComplete: { store.complete(task) },
                     onHandoff: { handoff(task) }
                 )
+                .popover(item: $assistantChoiceTask) { requested in
+                    AssistantChoices { assistant in
+                        assistantChoiceTask = nil
+                        handoff(requested, assistant: assistant)
+                    } cancel: {
+                        assistantChoiceTask = nil
+                    }
+                }
                 .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
             } else {
                 Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
                     .font(.headline)
+                    .accessibilityIdentifier("menuBarEmptyState")
             }
             if let handoffError { Text(handoffError).font(.callout).foregroundStyle(.red) }
             if let handoffNotice { Text(handoffNotice).font(.callout).foregroundStyle(.secondary) }
@@ -2041,9 +2061,17 @@ struct MenuBarContent: View {
         }
         .padding(12)
         .frame(width: 340)
+        .onChange(of: nextTask) { previous, current in
+            guard previous?.isSameVersion(as: current) != true else { return }
+            assistantChoiceTask = nil
+            preparedHandoff = nil
+            handoffError = nil
+            handoffNotice = nil
+        }
         .onChange(of: store.captureReceipt?.phase) { _, _ in followCaptureProgress() }
         .onChange(of: store.captureText) { captureError = nil }
         .onAppear(perform: followCaptureProgress)
+        .task { await store.refreshWorkspaceIfDue() }
     }
 
     private func followCaptureProgress() {
@@ -2095,23 +2123,36 @@ struct MenuBarContent: View {
         showMainWindow()
     }
 
-    private func handoff(_ task: FTTask) {
-        guard !openingHandoff else { return }
-        openingHandoff = true
+    private func handoff(_ task: FTTask, assistant: AIAssistant? = nil) {
+        // The next task can change while the server or the chooser is open.
+        guard !openingHandoff, task.isSameVersion(as: nextTask) else { return }
         handoffError = nil
         handoffNotice = nil
+        if assistant == nil && store.askForAssistant {
+            assistantChoiceTask = task
+            return
+        }
+        openingHandoff = true
         Task {
             do {
-                let handoff = try await store.handoff(task)
+                let handoff = try await store.handoff(task, assistant: assistant)
                 openingHandoff = false
-                if handoff.requiresPaste { preparedHandoff = handoff }
-                else { openPreparedHandoff(handoff) }
+                guard task.isSameVersion(as: nextTask) else { return }
+                guard let handoff else {
+                    assistantChoiceTask = task
+                    return
+                }
+                if handoff.requiresPaste {
+                    try handoff.prepareForOpening()
+                    preparedHandoff = handoff
+                } else { openPreparedHandoff(handoff) }
             } catch {
                 openingHandoff = false
-                handoffError = error.localizedDescription
+                if task.isSameVersion(as: nextTask) { handoffError = error.localizedDescription }
             }
         }
     }
+
     private func openPreparedHandoff(_ handoff: TaskHandoff) {
         guard !openingHandoff else { return }
         openingHandoff = true

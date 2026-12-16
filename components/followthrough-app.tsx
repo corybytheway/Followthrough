@@ -13,10 +13,14 @@ import {
   type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { TaskHandoffDialog } from '@/components/task-handoff-dialog';
+import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
-import { assistantDestination } from '@/lib/ai-assistant';
-import { launchAssistantInBrowser } from '@/lib/assistant-launch';
+import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
+import {
+  launchAssistantInBrowser,
+  readHandoffResponse,
+  reviewedHandoffTarget,
+} from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
 import {
@@ -121,6 +125,7 @@ const empty: Snapshot = {
     google: false,
     icloud: false,
     zoho: false,
+    calendarSyncEnabled: false,
     background: false,
     email: { connected: false, address: '', allowedSenders: [] },
     emailSetupAvailable: false,
@@ -197,6 +202,7 @@ export default function FollowthroughApp({
   const [tab, setTab] = useState<WorkspaceTab>(initialTab),
     [source, setSource] = useState(''),
     [editing, setEditing] = useState<string | null>(null);
+  const [editorRevision, setEditorRevision] = useState(0);
   const [projectDialog, setProjectDialog] = useState(false),
     [editingProject, setEditingProject] = useState<Project | null>(null),
     [busyDialog, setBusyDialog] = useState(false),
@@ -285,13 +291,14 @@ export default function FollowthroughApp({
             state: Snapshot;
             result: Record<string, unknown>;
             error?: string;
+            code?: string;
           };
           if (response.ok) {
             accept(data.state);
             changed = true;
             return data.result;
           }
-          if (response.status === 409 && attempt < 2) {
+          if (response.status === 409 && data.code !== 'task_edit_conflict' && attempt < 2) {
             await refresh();
             continue;
           }
@@ -455,6 +462,8 @@ export default function FollowthroughApp({
       completingRef.current.size === 0;
     const updates = createPlanRefresh({
       canRun,
+      calendarSyncEnabled: () => stateRef.current.integrations.calendarSyncEnabled,
+      backgroundSyncHealthy: () => stateRef.current.integrations.background,
       refresh: () => refresh(canRun),
       syncCalendars: async () => {
         const response = await fetch('/api/calendars', {
@@ -481,12 +490,13 @@ export default function FollowthroughApp({
         ),
     });
     const changed = () => updates.changed();
+    const focused = () => updates.focused();
     const visible = () => {
-      if (!document.hidden) updates.changed();
+      if (!document.hidden) focused();
     };
-    window.addEventListener('followthrough-calendar-sync', changed);
+    window.addEventListener('followthrough-calendar-sync', focused);
     window.addEventListener('followthrough-workspace-change', changed);
-    window.addEventListener('focus', changed);
+    window.addEventListener('focus', focused);
     document.addEventListener('visibilitychange', visible);
     updates.tick();
     const timer = setInterval(() => updates.tick(), PLAN_REFRESH_INTERVAL);
@@ -494,9 +504,9 @@ export default function FollowthroughApp({
       live = false;
       updates.stop();
       clearInterval(timer);
-      window.removeEventListener('followthrough-calendar-sync', changed);
+      window.removeEventListener('followthrough-calendar-sync', focused);
       window.removeEventListener('followthrough-workspace-change', changed);
-      window.removeEventListener('focus', changed);
+      window.removeEventListener('focus', focused);
       document.removeEventListener('visibilitychange', visible);
     };
   }, [loaded, refresh]);
@@ -1282,10 +1292,15 @@ export default function FollowthroughApp({
           </SheetHeader>
           {selected && (
             <TaskEditor
-              key={selected.id}
+              key={selected.id + ':' + editorRevision}
+              onReviewLatest={() => setEditorRevision((revision) => revision + 1)}
               initial={selected}
               state={state}
               saving={saving}
+              onHandoffConflict={async (signal) => {
+                if (signal.aborted) return;
+                await refresh(() => !signal.aborted && !busyRef.current && !completingRef.current.size);
+              }}
               onDelete={async () => {
                 if (!selected) return;
                 await commit({ action: 'delete_task', id: selected.id });
@@ -1301,6 +1316,10 @@ export default function FollowthroughApp({
                 setNotice('Task restored.');
               }}
               onSave={async (task, requestId) => {
+                if (!Object.keys(task).length) {
+                  closeTaskEditor();
+                  return;
+                }
                 await commit({
                   action: 'update_task',
                   id: selected.id,
@@ -1385,6 +1404,8 @@ function TaskEditor({
   initial,
   state,
   saving,
+  onHandoffConflict,
+  onReviewLatest,
   onSave,
   onDelete,
   onRestore,
@@ -1392,13 +1413,16 @@ function TaskEditor({
   initial: Task;
   state: Snapshot;
   saving: boolean;
+  onHandoffConflict: (signal: AbortSignal) => Promise<void>;
+  onReviewLatest: () => void;
   onSave: (task: Action, requestId: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onRestore: () => Promise<void>;
 }) {
-  const [saveId] = useState(() => crypto.randomUUID());
-  const initialEstimate = initial.estimateMinutes || 30;
-  const initialRemaining = initial.remainingMinutes || initialEstimate;
+  const saveRequest = useRef<{ patch: string; id: string } | null>(null);
+  const [openedTask] = useState(initial);
+  const initialEstimate = openedTask.estimateMinutes || 30;
+  const initialRemaining = openedTask.remainingMinutes || initialEstimate;
   const [title, setTitle] = useState(initial.title || ''),
     [projectId, setProjectId] = useState(initial.projectId || ''),
     [notes, setNotes] = useState(initial.notes || ''),
@@ -1418,7 +1442,6 @@ function TaskEditor({
   const [remainingOptions] = useState(() =>
     taskDurationOptions(initialRemaining),
   );
-  const [expectedUpdatedAt] = useState(initial.updatedAt);
   const prerequisiteGroups = taskPrerequisiteGroups(
     state.tasks,
     state.projects,
@@ -1429,6 +1452,7 @@ function TaskEditor({
     { blockers },
     state.tasks,
   );
+  const [choosingFor, setChoosingFor] = useState<string | null>(null);
   const [openingHandoff, setOpeningHandoff] = useState(false);
   const handoffAssistant = assistantDestination('', state.settings.aiAssistant);
   const [handoffFallback, setHandoffFallback] = useState<{
@@ -1438,6 +1462,7 @@ function TaskEditor({
   } | null>(null);
   const stopHandoffLaunch = useRef<(() => void) | null>(null);
   const handoffRequest = useRef<AbortController | null>(null);
+  const handoffTarget = reviewedHandoffTarget(openedTask, initial);
   const taskVersion = `${initial.id}:${initial.updatedAt}`;
   useEffect(
     () => () => {
@@ -1446,13 +1471,18 @@ function TaskEditor({
     },
     [taskVersion],
   );
-  async function openTaskHandoff() {
+  async function openTaskHandoff(assistant?: AIAssistant) {
+    if (!handoffTarget) return;
     if (openingHandoff || saving || hasUnsavedChanges()) {
       setLocalError('Save your changes before handing off this task.');
       return;
     }
-    setOpeningHandoff(true);
     setLocalError('');
+    if (!assistant && state.settings.askForAssistant) {
+      setChoosingFor(taskVersion);
+      return;
+    }
+    setOpeningHandoff(true);
     const controller = new AbortController();
     handoffRequest.current?.abort();
     handoffRequest.current = controller;
@@ -1461,32 +1491,25 @@ function TaskEditor({
         signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: initial.id,
-          expectedUpdatedAt: initial.updatedAt,
-        }),
+        body: JSON.stringify({ ...handoffTarget, assistant }),
       });
-      const result = (await response.json()) as {
-        error?: string;
-        handoff?: { prompt: string; assistant?: string };
-      };
-      if (!response.ok || !result.handoff?.prompt)
-        throw new Error(
-          result.error || 'Could not prepare this task. Try again.',
-        );
-      if (controller.signal.aborted) return;
-      const destination = assistantDestination(
-        result.handoff.prompt,
-        result.handoff.assistant,
+      const handoff = await readHandoffResponse(response, assistant, () =>
+        onHandoffConflict(controller.signal),
       );
+      if (controller.signal.aborted) return;
+      if (!handoff) {
+        setChoosingFor(taskVersion);
+        return;
+      }
+      const destination = assistantDestination(handoff.prompt, handoff.assistant);
       if (destination.requiresPaste) {
         let copied = false;
         try {
-          await navigator.clipboard.writeText(result.handoff.prompt);
+          await navigator.clipboard.writeText(handoff.prompt);
           copied = true;
         } catch { /* The dialog keeps the complete brief available for manual copy. */ }
         if (controller.signal.aborted) return;
-        setHandoffFallback({ prompt: result.handoff.prompt, destination, copied });
+        setHandoffFallback({ prompt: handoff.prompt, destination, copied });
         return;
       }
       if (controller.signal.aborted) return;
@@ -1506,36 +1529,61 @@ function TaskEditor({
       }
     }
   }
-  function hasUnsavedChanges() {
-    const current = [
+  const expectedFields: Action = {
+    title: openedTask.title,
+    projectId: openedTask.projectId,
+    notes: openedTask.notes,
+    steps: openedTask.steps,
+    estimateMinutes: openedTask.estimateMinutes,
+    remainingMinutes: openedTask.remainingMinutes,
+    estimateProvisional: openedTask.estimateProvisional ?? null,
+    priority: openedTask.priority,
+    status: openedTask.status,
+    dueDate: openedTask.dueDate,
+    notBefore: openedTask.notBefore,
+    splitPreference: savedSplitPreference(openedTask),
+    splittable: openedTask.splittable,
+    blockers: openedTask.blockers,
+  };
+
+  function taskPatch(nextStatus = status) {
+    const proposed = {
       title,
-      projectId,
+      projectId: projectId || null,
       notes,
       steps,
-      estimate,
-      remaining,
+      estimateMinutes: estimate,
+      remainingMinutes: remaining,
       priority,
-      status,
-      due,
-      start,
+      status: nextStatus,
+      dueDate: due || null,
+      notBefore: start || null,
       splitPreference,
       blockers,
-    ];
-    const saved = [
-      initial.title || '',
-      initial.projectId || '',
-      initial.notes || '',
-      initial.steps || [],
-      initial.estimateMinutes || 30,
-      initial.remainingMinutes || initial.estimateMinutes || 30,
-      initial.priority || 'medium',
-      initial.status || 'ready',
-      initial.dueDate || '',
-      initial.notBefore || '',
-      savedSplitPreference(initial),
-      initial.blockers || [],
-    ];
-    return JSON.stringify(current) !== JSON.stringify(saved);
+    };
+    const openedValues: Action = {
+      ...expectedFields,
+      title: openedTask.title || '',
+      projectId: openedTask.projectId || null,
+      notes: openedTask.notes || '',
+      steps: openedTask.steps || [],
+      estimateMinutes: initialEstimate,
+      remainingMinutes: initialRemaining,
+      priority: openedTask.priority || 'medium',
+      status: openedTask.status || 'ready',
+      dueDate: openedTask.dueDate || null,
+      notBefore: openedTask.notBefore || null,
+      blockers: openedTask.blockers || [],
+    };
+    return Object.fromEntries(
+      Object.entries(proposed).filter(
+        ([key, value]) => JSON.stringify(value) !== JSON.stringify(openedValues[key]),
+      ),
+    );
+  }
+
+  function hasUnsavedChanges() {
+    return Object.keys(taskPatch()).length > 0;
   }
 
   async function submit(
@@ -1545,25 +1593,15 @@ function TaskEditor({
     e.preventDefault();
     setLocalError('');
     try {
+      const patch = taskPatch(nextStatus);
+      const content = JSON.stringify(patch);
+      if (saveRequest.current?.patch !== content)
+        saveRequest.current = { patch: content, id: crypto.randomUUID() };
       await onSave(
-        {
-          title,
-          projectId: projectId || null,
-          notes,
-          source: initial.source || '',
-          captureMode: initial.captureMode,
-          steps,
-          estimateMinutes: estimate,
-          remainingMinutes: remaining,
-          priority,
-          status: nextStatus,
-          dueDate: due || null,
-          notBefore: start || null,
-          splitPreference,
-          blockers,
-          expectedUpdatedAt,
-        },
-        saveId,
+        Object.keys(patch).length
+          ? { ...patch, expectedUpdatedAt: openedTask.updatedAt, expectedFields }
+          : patch,
+        saveRequest.current.id,
       );
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : 'Could not save.');
@@ -1596,6 +1634,7 @@ function TaskEditor({
         )}
       </div>
     );
+  const createdAt = Date.parse(initial.createdAt);
   return (
     <form className="editor-form" onSubmit={(e) => void submit(e)}>
       {initial.id && (
@@ -1617,7 +1656,21 @@ function TaskEditor({
           <Check /> {status === 'done' ? 'Reopen task' : 'Mark complete'}
         </Button>
       )}
-      {initial.id && status !== 'done' && status !== 'archived' && (
+      {initial.id && status !== 'done' && status !== 'archived' && !handoffTarget && (
+        <>
+          <p className="form-error" role="alert">
+            This task changed while it was open. Review the latest details before handing it off.
+          </p>
+          {hasUnsavedChanges() ? (
+            <p className="secondary-text">Save your edits or close the task to discard them.</p>
+          ) : (
+            <Button type="button" variant="outline" disabled={saving} onClick={onReviewLatest}>
+              Review updated task
+            </Button>
+          )}
+        </>
+      )}
+      {initial.id && status !== 'done' && status !== 'archived' && handoffTarget && (
         <>
           <Button
             type="button"
@@ -1628,7 +1681,16 @@ function TaskEditor({
             {openingHandoff ? <Loader2 className="spin" /> : <ArrowUpRight />}{' '}
             {openingHandoff ? 'Opening assistant…' : 'Do this for me'}
           </Button>
-          {!handoffAssistant.browserPrefillsPrompt && (
+          {choosingFor === taskVersion && (
+            <AssistantChooser
+              onCancel={() => setChoosingFor(null)}
+              onSelect={(assistant) => {
+                setChoosingFor(null);
+                void openTaskHandoff(assistant);
+              }}
+            />
+          )}
+          {!state.settings.askForAssistant && !handoffAssistant.browserPrefillsPrompt && (
             <p className="secondary-text">
               Copy task details and open {handoffAssistant.name}
             </p>
@@ -1869,12 +1931,22 @@ function TaskEditor({
           ))}
         </div>
       </div>
-      {initial.source && (
-        <section className="editor-section original-request">
-          <h2>Original input</h2>
-          <p>{initial.source}</p>
-        </section>
-      )}
+      <section className="editor-section original-request">
+        <h2>Original input</h2>
+        {!Number.isNaN(createdAt) && (
+          <small className="original-request-date">
+            Created{' '}
+            <time dateTime={initial.createdAt}>
+              {new Date(createdAt).toLocaleDateString(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+              })}
+            </time>
+          </small>
+        )}
+        <p>{initial.source || 'No original input'}</p>
+      </section>
       {localError && (
         <p className="form-error" role="alert">
           {localError}
@@ -2267,12 +2339,8 @@ function SettingsPanel({
       <div className="connections">
         <AIAssistantSettings
           value={state.settings.aiAssistant}
-          save={(assistant) =>
-            commit({
-              action: 'update_settings',
-              settings: { aiAssistant: assistant },
-            })
-          }
+          askForAssistant={state.settings.askForAssistant}
+          save={(settings) => commit({ action: 'update_settings', settings })}
         />
         <CalendarSettings />
         <SuggestionSettings />

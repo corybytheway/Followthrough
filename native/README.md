@@ -55,7 +55,46 @@ For page-state regression tests, start `python3 native/Scripts/serve-page-state-
 
 For menu bar capture regressions, start `python3 native/Scripts/serve-menu-bar-capture-fixture.py`, then run the three `testMenuBarCapture…` tests in `FollowthroughMacUITests` with parallel testing disabled. The disposable loopback workspace on port 4527 checks repeated capture alongside an unsaved task editor, retry with the same request ID, correction after rejection, and the normal app receipt when no editor is open. Each launch uses separate local storage. While a task editor is open, capture results and retry/edit controls stay in the menu bar so its draft remains available.
 
-For Watch checks, compile `Shared/Models.swift`, `Shared/PhoneOutbox.swift`, `Shared/WatchPlan.swift`, `Shared/WatchCapture.swift`, `App/WatchTaskActionPolicy.swift`, and `Scripts/verify-watch-capture.swift` together with `swiftc -parse-as-library`, then run the executable. These checks use disposable files to cover account-bound delivery, restart recovery, queue migration, phone acknowledgment ownership, scheduled timeline transitions, graduated added time, and postponement workdays/time zones/deadlines. The Watch's Up next complication follows the menu bar: only unexpired blocks starting today in the workspace time zone qualify, and the app's priority/deadline task order chooses among them. Otherwise it shows “That’s it for today!” Future days remain cached, with local-midnight timeline entries to make their work eligible on the correct day. Regression checks compare the Watch directly with `Workspace.todayTasks(at:)`, including weekends, UTC midnight, and a daylight-saving transition. Opening the Watch app actively requests the paired phone’s account link and plan; **Connect to iPhone** retries it. Build **FollowthroughWatch** for the app and its embedded **FollowthroughWatchWidgets** extension. Real paired devices and watch-face placement are still required to verify delivery and complication interactions.
+### How Up Next stays aligned with the calendar
+
+The server calendar is authoritative. Up Next selects the current session or the earliest future task, including tomorrow and after a weekend. The running app requests a fresh schedule at session boundaries. Until it arrives, the Mac, iPhone and Watch use the same cached schedule and placement rules. Today keeps its separate day filter and priority order.
+
+On Mac, Up Next always shows a running block. A future task appears when its work session opens or 90 minutes before the task starts, whichever comes first. Before that point, the menu bar shows only the icon and the popover says “That’s it for today!” A local timer reveals the task even while offline.
+
+For a workday starting at 9 AM, a 9 AM task appears at 7:30 AM. A 3 PM task stays visible through lunch. The Mac uses the workspace time zone and assigns overnight hours to the weekday the shift began. The scheduler currently accepts same-day work hours only.
+
+The planner rounds up to the next quarter-hour until the highest-ranked ready task has an elapsed session. It then rounds down and can roll unfinished work forward. A running session for that task stays in place. For other work, the selector checks how much time is left before a meeting or the end of the workday. It can move a shorter task into the gap. Waiting, blocked, completed, archived and deleted tasks are excluded.
+
+The cache groups consecutive starts that select the same task across the 42-day planning horizon. A fresh sync replaces the forecast. If an old or partial forecast runs out, the widgets prompt the user to open Followthrough. A synced empty calendar still shows the normal empty state.
+
+| Surface | Data source and update timing |
+| --- | --- |
+| Mac menu bar | The countdown and popover use the same schedule, including saved offline status changes. Opening the popover requests a refresh. The hidden or closed workspace uses one background refresh loop. |
+| iPhone Lock Screen and Home Screen | The app writes the plan atomically to its App Group after sync and saved status changes. WidgetKit receives up to 128 timeline entries per batch and a reload request after 15 minutes. |
+| Apple Watch complication | The paired phone sends up to 64 sessions within 44 KB so previous Watch versions can accept the transfer. Large forecasts retain the earliest placements. The Watch checks publication order across sign-outs and account changes, then checks revisions for the same account. |
+
+Before the fix, the menu and Watch could pick a higher-priority afternoon task during a morning block. The phone widgets stored just that one task, so reloading the widget after the block ended could still show it. A delayed Watch reply could also replace a newer plan. With the shared selector, cached timelines advance without a network round trip. Remote edits still need a workspace sync and delivery, and the system controls when widgets redraw. Opening Followthrough rebuilds the cache after upgrading from a single-task preview.
+
+Run the Mac display checks from `native/` with fictional data. The menu bar fixture above also supports `testMenuBarUpNextHidesDistantTaskOutsideWorkHours`, which checks the icon and popover with the next task 6 hours and 43 minutes away.
+
+```sh
+swiftc Shared/Models.swift Shared/UpNext.swift App/MenuBarUpNext.swift \
+  Scripts/verify-menu-bar-up-next.swift -o /tmp/verify-up-next
+/tmp/verify-up-next
+```
+
+Run the cross-surface regression suite from `native/` with fictional data. It compares the shared selector, serialized widget timeline and Watch snapshot with explicit calendar expectations, including a daylight-saving weekend, rescheduling, offline completion and reconciliation.
+
+```sh
+swiftc -parse-as-library Shared/Models.swift Shared/UpNext.swift Shared/PhoneOutbox.swift \
+  Shared/WatchPlan.swift Shared/WatchCapture.swift App/WatchTaskActionPolicy.swift \
+  Scripts/verify-watch-capture.swift -o /tmp/verify-watch-capture
+/tmp/verify-watch-capture
+```
+
+The suite also covers account-bound delivery, restart recovery, queue migration, phone acknowledgment ownership, added time and postponement rules. Opening the Watch app actively requests the paired phone’s account link and plan; **Connect to iPhone** retries it. Build **FollowthroughWatch** for the app and its embedded **FollowthroughWatchWidgets** extension. Real paired devices and watch-face placement are still required to verify delivery and complication interactions.
+
+On December 12, 2026, the original code replayed a 9:30 a.m. block as the higher-priority 1 p.m. task. After the final block ended, the phone widgets still held that task. The updated replay matched the calendar at all 12 checkpoints. A local SwiftUI render verified the open Mac menu advanced without reopening. Isolated iPhone 17e (iOS 27.2) and Series 11 (watchOS 26.4) simulator harnesses verified provider entries and task URLs using fictional data. These checks excluded paired-device delivery, physical widget placement and system redraw latency.
 
 Debug iPhone builds write `Library/Caches/watch-connection-status.json` and a bounded `Library/Caches/native-sync-status.log` for device setup diagnostics. They contain connection flags, timestamps, API paths/status codes and pending counts, never task text, account IDs, bodies, or credentials. Debug Watch builds show their build number in connection details.
 
@@ -89,7 +128,7 @@ Debug iPhone builds write `Library/Caches/watch-connection-status.json` and a bo
 
 The device stores credentials in Keychain. API requests refuse redirects and use HTTPS except for loopback development. Session data is excluded from widgets and share extensions.
 
-Task snapshots and the mutation outbox are scoped to server + workspace identity. Captures and edits are written atomically before the UI acknowledges them. The client drains changes in order, refreshes when foregrounded, and polls every 20 seconds while open. Capture IDs remain stable across retries and app restarts. Task edits send only changed fields and keep their original field values with the durable operation. A stale timestamp triggers a fresh read: already-applied edits drain without another write, and edits to different fields merge with a bounded retry against the new version. Same-field conflicts, deleted tasks, and old outboxes without an original baseline remain protected. The warning offers Review saved task, with current/saved values and per-field choices; applying the review replaces only that pending operation and resumes the remaining queue. Cancel preserves it all. Keeping the current task removes only that one edit after confirmation. Task deletion still requires the opened version. Repeated identical pending edits are deduplicated. Each request renews access if necessary; an unexpected authorization rejection gets one refresh/retry with its original request ID.
+Task snapshots and the mutation outbox are scoped to server + workspace identity. Captures and edits are written atomically before the UI acknowledges them. The client syncs saves immediately, refreshes when foregrounded, and polls once a minute while active. Capture IDs remain stable across retries and app restarts. Task edits send only changed fields and keep their original field values with the durable operation. A stale timestamp triggers a fresh read: already-applied edits drain without another write, and edits to different fields merge with a bounded retry against the new version. Competing edits, deleted tasks, and old outboxes without a baseline stay saved for review while unrelated tasks and captures continue syncing. A later refresh rechecks a saved edit and drains it automatically when the new version makes it safe. Review saved task shows the current and saved values and lets you choose which fields to apply. Cancel preserves the edit. Keeping the current task removes only that one edit after confirmation. Task deletion still requires the opened version. Repeated identical pending edits are deduplicated. Each request renews access if necessary; an unexpected authorization rejection gets one refresh/retry with its original request ID.
 
 The server is the only scheduling/publication authority. Device suspension does not become a scheduling dependency. Existing private scheduled invocations remain responsible for provider polling and publication. This branch raises the per-invocation batch from 2 to 20 workspaces with at most 4 concurrent workers; it is bounded capacity, not a guarantee for unlimited accounts.
 

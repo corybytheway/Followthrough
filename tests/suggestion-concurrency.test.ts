@@ -53,7 +53,6 @@ void test('a concurrent task appearing during a failed CAS save is rejected on m
   const exports: { mutate?: (owner: string, input: unknown) => Promise<unknown> } = {};
   // eslint-disable-next-line no-implied-eval
   new Function('require', 'exports', output)((name: string) => dependencies[name] ?? {}, exports);
-  await assert.rejects(exports.mutate!('owner', input), (error: unknown) => error instanceof InputError && error.status === 409);
   await assert.rejects(exports.mutate!('owner', input), conflict);
   assert.equal(writes, 1);
   assert.equal(workspace.tasks.length, 1);

@@ -118,6 +118,7 @@ export async function calendarFlags(owner: string) {
     google: !!(connection?.googleAccounts?.length || connection?.googleCalendars.length),
     icloud: !!connection?.icloudCalendars.length,
     zoho: !!connection?.zohoCalendars?.length,
+    calendarSyncEnabled: !!connection?.syncEnabled,
     background:
       !!connection?.syncEnabled &&
       backgroundConfigured(calendarConfig(), owner) &&

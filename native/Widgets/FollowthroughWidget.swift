@@ -5,8 +5,16 @@ import SwiftUI
 struct TaskEntry: TimelineEntry { let date: Date; let preview: SharedPreview? }
 struct TaskProvider: TimelineProvider {
     func placeholder(in context: Context) -> TaskEntry { .init(date:.now,preview:.init(title:"Your next task",taskId:nil,project:"Followthrough",remaining:"30m",updatedAt:.now)) }
-    func getSnapshot(in context: Context,completion:@escaping (TaskEntry) -> Void) { completion(.init(date:.now,preview:SharedStorage.preview())) }
-    func getTimeline(in context: Context,completion:@escaping (Timeline<TaskEntry>) -> Void) { completion(Timeline(entries:[.init(date:.now,preview:SharedStorage.preview())],policy:.after(.now.addingTimeInterval(900)))) }
+    func getSnapshot(in context: Context, completion: @escaping (TaskEntry) -> Void) {
+        let now = Date.now
+        completion(.init(date: now, preview: SharedStorage.widgetPlan()?.preview(at: now)))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<TaskEntry>) -> Void) {
+        let now = Date.now, plan = SharedStorage.widgetPlan()
+        let dates = plan?.timelineDates(from: now) ?? [now]
+        let entries = dates.map { TaskEntry(date: $0, preview: plan?.preview(at: $0)) }
+        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(900))))
+    }
 }
 struct TaskWidgetView: View {
     let entry: TaskEntry

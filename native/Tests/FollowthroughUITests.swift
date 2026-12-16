@@ -4,6 +4,141 @@ import UIKit
 
 @MainActor
 final class FollowthroughUITests: XCTestCase {
+
+    // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
+    // platform's loopback port. All destinations stop at paste instructions.
+    @MainActor func testAskEveryTimeAssistant() async throws {
+        continueAfterFailure = false
+        let server = "http://127.0.0.1:4547"
+        guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/state")!),
+              let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let initial = state["initialSettings"] as? [String: Any],
+              initial["aiAssistant"] as? String == "perplexity" else {
+            throw XCTSkip("Start serve-ai-assistant-fixture.py --default-assistant perplexity --port 4547")
+        }
+        var request = URLRequest(url: URL(string: server + "/api/native/session")!)
+        request.httpMethod = "POST"
+        let (session, _) = try await URLSession.shared.data(for: request)
+        app.launchArguments = ["-server", server]
+        app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = session.base64EncodedString()
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 20))
+        func setAsk(_ enabled: Bool) {
+            tapTab("Settings")
+            let toggle = app.switches["askForAssistant"].firstMatch
+            scrollTo(toggle)
+            let value = enabled ? "1" : "0"
+            if toggle.value as? String != value {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            }
+            XCTAssertEqual(toggle.value as? String, value)
+            tapTab("Today")
+            let task = app.buttons.matching(NSPredicate(
+                format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'",
+                "Preview assistant routing only"
+            )).firstMatch
+            XCTAssertTrue(task.waitForExistence(timeout: 8), app.debugDescription)
+            task.tap()
+        }
+        let action = app.buttons["taskHandoff"]
+        func checkDraftBeforeHandoff() {
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            let title = app.textFields["taskTitle"].firstMatch
+            let saveHint = app.staticTexts["Save your changes before handing off this task."]
+            title.tap()
+            title.typeText("1")
+            XCTAssertTrue(saveHint.waitForExistence(timeout: 4))
+            XCTAssertFalse(action.isEnabled)
+            XCTAssertTrue(app.buttons["saveTask"].isEnabled)
+            title.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertTrue(saveHint.waitForNonExistence(timeout: 4))
+            XCTAssertEqual(title.value as? String, "Preview assistant routing only")
+            XCTAssertTrue(action.isEnabled)
+        }
+        setAsk(true)
+        checkDraftBeforeHandoff()
+        action.tap()
+        let gemini = app.buttons["chooseAssistant-gemini"].firstMatch
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4), app.debugDescription)
+        let chooser = app.sheets["Choose an assistant"].firstMatch
+        XCTAssertTrue(chooser.waitForExistence(timeout: 4))
+        for id in ["chatgpt", "claude", "gemini", "gemini_ai_studio", "grok", "perplexity", "copilot"] {
+            XCTAssertTrue(chooser.buttons["chooseAssistant-\(id)"].firstMatch.exists)
+        }
+        record("Assistant dialog after editing")
+        let cancel = chooser.buttons["Cancel"].firstMatch
+        if cancel.exists && cancel.isHittable {
+            cancel.tap()
+        } else {
+            // Duo can expose offscreen dismissal regions. Tap halfway across the
+            // wider gap beside the dialog, clear of the keyboard and screen edge.
+            let window = app.windows.firstMatch
+            let bounds = window.frame
+            let dialog = chooser.frame
+            let x = dialog.midX < bounds.midX
+                ? (dialog.maxX + bounds.maxX) / 2
+                : (bounds.minX + dialog.minX) / 2
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: x - bounds.minX, dy: dialog.midY - bounds.minY)).tap()
+        }
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(action.isEnabled)
+
+        let open = app.buttons["handoffOpen"]
+        func checkChoice(_ button: XCUIElement, name: String) {
+            action.tap()
+            XCTAssertTrue(chooser.waitForExistence(timeout: 4))
+            XCTAssertTrue(button.waitForExistence(timeout: 4))
+            // Offscreen choices are in the accessibility tree even when clipped.
+            for _ in 0..<3 {
+                if button.isHittable && chooser.frame.contains(button.frame) { break }
+                let start = chooser.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                let end = chooser.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                start.press(forDuration: 0.07, thenDragTo: end)
+            }
+            XCTAssertTrue(button.isHittable && chooser.frame.contains(button.frame), "\(name) must be reachable in the dialog.")
+            button.tap()
+            XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(open.label, "Open \(name)")
+            app.buttons["handoffCancel"].tap()
+            XCTAssertTrue(open.waitForNonExistence(timeout: 4))
+        }
+        checkChoice(chooser.buttons["chooseAssistant-copilot"].firstMatch, name: "Copilot")
+        checkChoice(gemini, name: "Gemini")
+        app.buttons["Cancel"].firstMatch.tap()
+        setAsk(false)
+        checkDraftBeforeHandoff()
+        action.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(open.label, "Open Perplexity")
+        XCTAssertFalse(gemini.exists)
+        app.buttons["handoffCancel"].tap()
+
+        // Another device switches the preference off while this chooser is open.
+        XCTAssertTrue(open.waitForNonExistence(timeout: 4))
+        app.buttons["Cancel"].firstMatch.tap()
+        setAsk(true)
+        action.tap()
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        record("Assistant confirmation dialog")
+        var remote = URLRequest(url: URL(string: server + "/api/native/workspace")!)
+        remote.httpMethod = "POST"
+        remote.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        remote.httpBody = Data(#"{"action":"update_settings","settings":{"askForAssistant":false}}"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: remote)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        gemini.tap()
+        XCTAssertTrue(app.staticTexts["Assistant settings changed. Try again."].waitForExistence(timeout: 5))
+        XCTAssertFalse(open.exists)
+        action.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(open.label, "Open Perplexity")
+        XCTAssertFalse(gemini.exists)
+        app.buttons["handoffCancel"].tap()
+    }
+
     private let app = XCUIApplication(bundleIdentifier: "dev.ethosapps.followthrough.local")
 
     override func setUpWithError() throws {
@@ -54,9 +189,13 @@ final class FollowthroughUITests: XCTestCase {
 
     private func scrollTo(_ element: XCUIElement, maxSwipes: Int = 10) {
         func fullyVisible() -> Bool {
+            guard element.exists, element.isHittable else { return false }
+            let frame = element.frame
+            let bounds = app.frame
+            guard frame.minY >= bounds.minY + 120, frame.maxY <= bounds.maxY - 48 else { return false }
+            // The floating New Task button can sit beside a fully visible row on Duo.
             let capture = app.buttons["newTask"]
-            let bottom = capture.exists && capture.isHittable ? capture.frame.minY - 8 : app.frame.maxY - 48
-            return element.exists && element.isHittable && element.frame.minY >= app.frame.minY + 120 && element.frame.maxY <= bottom
+            return !capture.exists || !capture.isHittable || !frame.intersects(capture.frame.insetBy(dx: -8, dy: -8))
         }
         for index in 0..<maxSwipes {
             if fullyVisible() { return }
@@ -544,7 +683,8 @@ final class FollowthroughUITests: XCTestCase {
         app.launchEnvironment.removeValue(forKey: "FOLLOWTHROUGH_SESSION")
         app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "duo-welcome-regression"
         app.launch()
-        let introduction = app.staticTexts["Your projects, your calendar, and one clear next step."]
+        XCTAssertTrue(app.staticTexts["Access Followthrough"].waitForExistence(timeout: 10))
+        let introduction = app.staticTexts["Create an account or sign in to your workspace."]
         XCTAssertTrue(introduction.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(introduction.frame.height, 100, "Large body text must wrap instead of being compressed to one truncated line.")
         let explanation = app.staticTexts["Sign in securely in your browser and approve this device."]
@@ -994,9 +1134,10 @@ final class FollowthroughUITests: XCTestCase {
         review()
         XCTAssertTrue(app.switches["resolveField_notes"].exists)
         XCTAssertTrue(app.switches["resolveField_priority"].exists)
-        record("Sync recovery 01 legacy field review three edits queued")
+        record("Sync recovery 01 unrelated edits save while legacy edit waits")
         let beforeCancel = try savedOperations()
-        XCTAssertEqual(beforeCancel.count, 3)
+        XCTAssertEqual(beforeCancel.map { $0["id"] as? String }, [firstQueue[0]["id"] as? String])
+        XCTAssertEqual(beforeCancel.first?["needsTaskReview"] as? Bool, true)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(NSArray(array: try savedOperations()).isEqual(to: beforeCancel), "Cancel preserves every queued edit.")
         record("Sync recovery 02 cancelled review preserves queue")
@@ -1023,16 +1164,24 @@ final class FollowthroughUITests: XCTestCase {
         record("Sync recovery 04 queue drained independent edit preserved")
         tasks = try (0..<3).map { try task(savedTasks, $0) }
         _ = try await workspace(["action": "update_task", "id": ids[0], "task": ["notes": "Concurrent same-field value"]])
-        let secondQueue = [operation(0, patch: ["notes": "Second saved intent"], modern: true), operation(1, patch: ["remainingMinutes": 25], modern: true), operation(2, patch: ["priority": "low"], modern: true)]
+        let secondQueue = [operation(0, patch: ["notes": "Second saved intent"], modern: true),
+                           operation(0, patch: ["priority": "top"], modern: true),
+                           operation(1, patch: ["remainingMinutes": 25], modern: true),
+                           operation(2, patch: ["priority": "low"], modern: true)]
         try await inject(secondQueue)
         review()
-        XCTAssertEqual(try savedOperations().count, 3)
+        XCTAssertEqual(try savedOperations().map { $0["id"] as? String }, secondQueue.prefix(2).map { $0["id"] as? String })
+        app.terminate()
+        try launchAuthenticated()
+        review()
+        XCTAssertEqual(try savedOperations().count, 2)
         let blocked = try await workspace()
         let blockedTasks = try XCTUnwrap(blocked["tasks"] as? [[String: Any]])
         XCTAssertEqual(try task(blockedTasks, 0)["notes"] as? String, "Concurrent same-field value")
-        XCTAssertEqual(try task(blockedTasks, 1)["remainingMinutes"] as? Int, 30)
-        XCTAssertEqual(try task(blockedTasks, 2)["priority"] as? String, "high")
-        record("Sync recovery 05 true same-field conflict stays blocked")
+        XCTAssertEqual(try task(blockedTasks, 0)["priority"] as? String, "medium")
+        XCTAssertEqual(try task(blockedTasks, 1)["remainingMinutes"] as? Int, 25)
+        XCTAssertEqual(try task(blockedTasks, 2)["priority"] as? String, "low")
+        record("Sync recovery 05 same-task edits survive restart while others save")
         app.buttons["applySavedTaskChanges"].tap()
         if app.otherElements["PopoverDismissRegion"].exists { app.otherElements["PopoverDismissRegion"].tap() }
         waitQuiet()
@@ -1040,6 +1189,7 @@ final class FollowthroughUITests: XCTestCase {
         let final = try await workspace()
         let finalTasks = try XCTUnwrap(final["tasks"] as? [[String: Any]])
         XCTAssertEqual(try task(finalTasks, 0)["notes"] as? String, "Second saved intent")
+        XCTAssertEqual(try task(finalTasks, 0)["priority"] as? String, "top")
         XCTAssertEqual(try task(finalTasks, 1)["remainingMinutes"] as? Int, 25)
         XCTAssertEqual(try task(finalTasks, 2)["priority"] as? String, "low")
         record("Sync recovery 06 explicit resolution drains remaining edits")
@@ -1049,7 +1199,7 @@ final class FollowthroughUITests: XCTestCase {
         let originals = try XCTUnwrap(initial["tasks"] as? [[String: Any]])
         XCTAssertTrue(NSArray(array: try XCTUnwrap(restored["tasks"] as? [[String: Any]]).filter { !ids.contains($0["id"] as? String ?? "") }).isEqual(to: originals))
         XCTAssertTrue(NSDictionary(dictionary: try XCTUnwrap(restored["settings"] as? [String: Any])).isEqual(to: try XCTUnwrap(initial["settings"] as? [String: Any])))
-        try JSONSerialization.data(withJSONObject: ["ids": ids, "firstQueueCount": 3, "secondQueueCount": 3, "cancelPreservedExactQueue": true, "selectiveApplyPreservedServerPriority": true, "independentRebasePreservedConcurrentTitle": true, "alreadyAppliedDrained": true, "sameFieldConflictRequiredReview": true, "allOriginalObjectsPreserved": true], options: [.prettyPrinted, .sortedKeys]).write(to: evidence.appendingPathComponent("sync-recovery-readback.json"))
+        try JSONSerialization.data(withJSONObject: ["ids": ids, "firstQueueCount": firstQueue.count, "secondQueueCount": secondQueue.count, "cancelPreservedExactQueue": true, "selectiveApplyPreservedServerPriority": true, "independentRebasePreservedConcurrentTitle": true, "alreadyAppliedDrained": true, "sameFieldConflictRequiredReview": true, "allOriginalObjectsPreserved": true], options: [.prettyPrinted, .sortedKeys]).write(to: evidence.appendingPathComponent("sync-recovery-readback.json"))
     }
 
     func testSearchExcerptAndQuietSaveStatusKeepLayoutStable() async throws {

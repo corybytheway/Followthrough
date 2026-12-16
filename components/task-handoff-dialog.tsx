@@ -4,6 +4,31 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
+import { AI_ASSISTANTS, type AIAssistant } from '@/lib/ai-assistant';
+
+export function AssistantChooser({ onSelect, onCancel }: {
+  onSelect: (assistant: AIAssistant) => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
+      <DialogContent showCloseButton={false} className="max-h-[90dvh] overflow-y-auto sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Which AI assistant would you like to use?</DialogTitle>
+          <DialogDescription>This choice applies only to this task.</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-2">
+          {AI_ASSISTANTS.map(({ id, name }) => (
+            <Button key={id} type="button" variant="outline" onClick={() => onSelect(id)}>
+              {name}
+            </Button>
+          ))}
+          <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function TaskHandoffDialog({ prompt, open, onOpenChange, destination, onContinue, initiallyCopied }: {
   prompt: string;

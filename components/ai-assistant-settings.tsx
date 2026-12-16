@@ -6,25 +6,32 @@ import {
   aiAssistant,
   type AIAssistant,
 } from '@/lib/ai-assistant';
+import { Switch } from '@/components/ui/switch';
 import { NativeSelect } from '@/components/ui/native-select';
 import { assistantPlatform, assistantSettingsInstructions, type AssistantPlatform } from '@/lib/assistant-instructions';
 
+type AssistantPatch = { aiAssistant: AIAssistant } | { askForAssistant: boolean };
+
 export function AIAssistantSettings({
   value,
+  askForAssistant = false,
   save,
 }: {
   value: unknown;
-  save: (assistant: AIAssistant) => Promise<unknown>;
+  askForAssistant?: boolean;
+  save: (patch: AssistantPatch) => Promise<unknown>;
 }) {
-  const [pending, setPending] = useState<AIAssistant | null>(null);
+  const [pending, setPending] = useState<AssistantPatch | null>(null);
+  const current = pending && 'aiAssistant' in pending ? pending.aiAssistant : aiAssistant(value);
+  const ask = pending && 'askForAssistant' in pending ? pending.askForAssistant : askForAssistant;
   const [error, setError] = useState('');
   const [platform, setPlatform] = useState<AssistantPlatform>('web');
   useEffect(() => { setPlatform(assistantPlatform(navigator.userAgent, navigator.maxTouchPoints)); }, []);
-  async function update(assistant: AIAssistant) {
-    setPending(assistant);
+  async function update(patch: AssistantPatch) {
+    setPending(patch);
     setError('');
     try {
-      await save(assistant);
+      await save(patch);
     } catch (error) {
       setError(
         error instanceof Error
@@ -42,9 +49,9 @@ export function AIAssistantSettings({
         <span>AI assistant</span>
         <NativeSelect
           aria-label="AI assistant"
-          value={pending ?? aiAssistant(value)}
+          value={current}
           disabled={pending !== null}
-          onChange={(event) => void update(event.target.value as AIAssistant)}
+          onChange={(event) => void update({ aiAssistant: event.target.value as AIAssistant })}
         >
           {AI_ASSISTANTS.map((assistant) => (
             <option key={assistant.id} value={assistant.id}>
@@ -53,11 +60,21 @@ export function AIAssistantSettings({
           ))}
         </NativeSelect>
       </label>
+      <label className="flex items-center justify-between gap-3">
+        <span>Ask every time</span>
+        <Switch
+          checked={ask}
+          disabled={pending !== null}
+          onCheckedChange={(checked) => void update({ askForAssistant: checked })}
+        />
+      </label>
       <p className="secondary-text">
-        Where tasks go when you choose “Do this for me.” Your choice syncs
-        across web, Mac, and iPhone.
+        {ask
+          ? 'Choose an assistant each time you use “Do this for me.” Your default stays the same.'
+          : 'Where tasks go when you choose “Do this for me.”'}{' '}
+        Your settings sync across web, Mac, and iPhone.
       </p>
-      <p className="secondary-text">{assistantSettingsInstructions(pending ?? value, platform)}</p>
+      {!ask && <p className="secondary-text">{assistantSettingsInstructions(current, platform)}</p>}
       {error && (
         <p className="form-error" role="alert">
           {error}

@@ -113,6 +113,7 @@ export type Block = {
 };
 export type Settings = {
   aiAssistant?: import('./ai-assistant').AIAssistant;
+  askForAssistant?: boolean;
   timeZone: string;
   workStart: string;
   workEnd: string;
@@ -147,6 +148,7 @@ export type Snapshot = Workspace & {
     google: boolean;
     icloud: boolean;
     zoho: boolean;
+    calendarSyncEnabled: boolean;
     background: boolean;
     email: {
       connected: boolean;

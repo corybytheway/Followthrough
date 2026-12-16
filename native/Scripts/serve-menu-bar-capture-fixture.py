@@ -33,7 +33,7 @@ def main():
         "id": "menu-bar-block", "taskId": task["id"], "start": now.isoformat(),
         "end": (now + timedelta(hours=1)).isoformat(),
     }]
-    state = {"workspace": copy.deepcopy(initial), "attempts": [], "mode": "online"}
+    state = {"workspace": copy.deepcopy(initial), "attempts": [], "workspaceReads": 0, "mode": "online"}
 
     class Handler(BaseHTTPRequestHandler):
         def respond(self, status, payload):
@@ -46,6 +46,7 @@ def main():
 
         def do_GET(self):
             if self.path == "/api/native/workspace":
+                state["workspaceReads"] += 1
                 self.respond(200, state["workspace"])
             elif self.path == "/__fixture/state":
                 self.respond(200, state)
@@ -56,7 +57,15 @@ def main():
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
             workspace = state["workspace"]
             if self.path == "/__fixture/reset":
-                state.update(workspace=copy.deepcopy(initial), attempts=[], mode=body.get("mode", "online"))
+                state.update(workspace=copy.deepcopy(initial), attempts=[], workspaceReads=0, mode=body.get("mode", "online"))
+                if state["mode"] == "late-night":
+                    # Replay the reported gap without changing the Mac's clock.
+                    start = datetime.now(timezone.utc) + timedelta(hours=6, minutes=43)
+                    workspace = state["workspace"]
+                    workspace["currentDate"] = datetime.now().date().isoformat()
+                    workspace["settings"].update(timeZone=body["timeZone"],
+                                                 workStart=start.astimezone().strftime("%H:00"), workEnd="23:59")
+                    workspace["blocks"][0].update(start=start.isoformat(), end=(start + timedelta(minutes=30)).isoformat())
                 self.respond(200, {})
             elif self.path == "/__fixture/mode":
                 state["mode"] = body["mode"]
