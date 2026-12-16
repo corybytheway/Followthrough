@@ -3,6 +3,25 @@ import XCTest
 
 final class FollowthroughMacUITests: XCTestCase {
 
+    @MainActor func testMenuBarUpNextHidesDistantTaskOutsideWorkHours() async throws {
+        continueAfterFailure = false
+        let (app, _) = try await menuBarCaptureApplication(mode: "late-night")
+        app.launchArguments += ["-followthrough.menuBar.showUpNext", "YES"]
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
+        let item = app.statusItems["followthroughMenuBar"]
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        XCTAssertEqual(item.label, "Followthrough")
+        openMenuBar(in: app)
+        let quiet = app.staticTexts["menuBarEmptyState"]
+        XCTAssertTrue(quiet.waitForExistence(timeout: 5))
+        XCTAssertEqual(quiet.value as? String ?? quiet.label, "That’s it for today!", quiet.debugDescription)
+        XCTAssertFalse(app.buttons["menuBarOpenTask"].exists)
+        XCTAssertFalse(app.buttons["menuBarComplete"].exists)
+    }
+
     @MainActor func testMenuBarUpNextRefreshesWhileHidden() async throws {
         continueAfterFailure = false
         let (app, server) = try await menuBarCaptureApplication()
@@ -299,7 +318,8 @@ final class FollowthroughMacUITests: XCTestCase {
               session["ownerId"] as? String == "menu-bar-capture-test" else {
             throw XCTSkip("Start native/Scripts/serve-menu-bar-capture-fixture.py first.")
         }
-        _ = try await menuBarFixtureRequest(server, path: "/__fixture/reset", body: ["mode": mode])
+        _ = try await menuBarFixtureRequest(server, path: "/__fixture/reset",
+                                           body: ["mode": mode, "timeZone": TimeZone.current.identifier])
         let app = XCUIApplication()
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-server", server,
                                "-followthrough.menuBar.visible", "YES"]

@@ -263,7 +263,7 @@ private struct MenuBarAppearanceSettings: View {
                 .controlSize(.regular)
                 .tint(Color.followMint)
                 .disabled(!showInMenuBar)
-                .help("Show the current task and time left, or the next scheduled task and when it starts.")
+                .help("Show the current task or the next task in your work hours. Outside work hours, the countdown starts 90 minutes before the next task.")
                 .accessibilityIdentifier("showUpNextTask")
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
