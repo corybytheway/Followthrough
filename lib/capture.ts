@@ -5,6 +5,7 @@ import { localDay } from './scheduler';
 import { BASIC_CAPTURE_NOTICE } from './capture-status';
 import { captureDependencyIndexes } from './capture-dependencies';
 import { assertAIChecklist } from './ai-checklist';
+import { EMAIL_CAPTURE_RULES, emailTaskCandidates } from './email-task-reconciliation';
 export const GRANULARITY_RULES = `You are Followthrough, a personal planner. Return a draft, never perform work.
 Suggest between one and five concrete, concise checklist steps based on the original input. Order them so the user can start and work toward completion. Each step should begin with an action verb and help break the same outcome into manageable chunks. Use fewer steps for simple tasks; never pad the list to five. Do not claim any step is already completed. When essential context is missing, include a focused clarification step instead of inventing details.
 Write a task title, not a transcription. Choose projectId before finalizing the title. The application displays every assigned task as "Short project name: Task title", so the selected project's full name, short name, aliases, obvious expansions, and spelling variants are already established context and MUST NOT appear in the title. For example, an Orbit task should be "Submit timesheet PR", not "Submit Orbit timesheet PR"; a BTF task should be "Build outreach automation", not "Build Behind The Film outreach automation"; and a TGS task should be "Confirm 8-hour workday approval", not "Confirm 8-hour workday approval with Triple Glazed Studios". Keep a client, person, or product name only when it identifies something other than the selected project.
@@ -94,7 +95,11 @@ type DraftShape = {
   notes: string;
   rationale: string;
 };
-type CaptureDraftShape = DraftShape & { blockedByTaskIndexes: number[] };
+type CaptureDraftShape = DraftShape & {
+  blockedByTaskIndexes: number[];
+  existingTaskId?: string | null;
+  dueDateQuote?: string | null;
+};
 
 const NUMBER_WORDS: Record<string, string> = {
   zero: '0',
@@ -239,7 +244,7 @@ export function normalizeGeneratedTitle(
     .replace(/\s+([,.:;!?])/g, '$1')
     .trim();
 }
-export function basicDraft(source: string, w: Workspace) {
+export function basicDraft(source: string, w: Workspace, factsSource = source) {
   const normalized = ` ${normalizeProjectKeyword(source)} `;
   const matching = w.projects.filter((p) =>
     [p.name, projectShortName(p), ...p.aliases].some((alias) => {
@@ -251,7 +256,7 @@ export function basicDraft(source: string, w: Workspace) {
   // silently choosing whichever project happens to be first in storage.
   const project = matching.length === 1 ? matching[0] : undefined;
   const explicitFacts = explicitCaptureFacts(
-    source,
+    factsSource,
     localDay(Date.now(), w.settings.timeZone),
   );
   return {
@@ -313,19 +318,52 @@ export async function aiDrafts(
   key: string,
   model: string,
   ownerId?: string,
+  emailText?: string,
 ) {
   const localDate = localDay(Date.now(), w.settings.timeZone);
+  const email = emailText !== undefined;
+  const existingTasks = email ? emailTaskCandidates(source, w) : undefined;
+  const schema = existingTasks ? {
+    ...draftListSchema,
+    properties: {
+      tasks: {
+        ...draftListSchema.properties.tasks,
+        items: {
+          ...draftListSchema.properties.tasks.items,
+          properties: {
+            ...draftListSchema.properties.tasks.items.properties,
+            existingTaskId: {
+              type: ['string', 'null'],
+              enum: [null, ...existingTasks.map((task) => task.id)],
+            },
+            dueDateQuote: {
+              type: ['string', 'null'],
+              maxLength: 200,
+              description:
+                'For an existing task with a new dueDate, quote the exact deadline phrase from the latest authored message. Otherwise return null.',
+            },
+          },
+          required: [
+            ...draftListSchema.properties.tasks.items.required,
+            'existingTaskId',
+            'dueDateQuote',
+          ],
+        },
+      },
+    },
+  } : draftListSchema;
   const result = await modelJson(
     source,
     w,
     key,
     model,
     `${GRANULARITY_RULES}\nReturn one task draft for every independent outcome or distinct prerequisite stage in the request, in the order mentioned. Return one task only when all actions complete one focused outcome without a separate handoff. For every task, return blockedByTaskIndexes: the zero-based indexes of its direct prerequisite tasks in this response. Use [] when there are none. A prerequisite may appear later in the list when the request mentions the dependent task first. Never reference the task itself or create a cycle. Infer blockers from explicit ordering and required artifact/link handoffs, but never from list order alone. In the Emmanuel example, use [], [0], and [1], respectively. Do not repeat indirect blockers already enforced by a direct prerequisite.`,
-    draftListSchema,
+    schema,
     'followthrough_tasks',
     8000,
     undefined,
     ownerId,
+    existingTasks,
   );
   if (
     !result ||
@@ -336,17 +374,39 @@ export async function aiDrafts(
     throw new Error('The task list was incomplete. Please try again.');
   const tasks = (result as { tasks: unknown[] }).tasks.map((draft) => {
     assertDraft(draft);
-    if (!Array.isArray((draft as CaptureDraftShape).blockedByTaskIndexes))
+    const { dueDateQuote, ...task } = draft as CaptureDraftShape;
+    const { existingTaskId } = task;
+    if (
+      existingTaskId != null &&
+      !existingTasks?.some(
+        (candidate) =>
+          candidate.id === existingTaskId && candidate.projectId === draft.projectId,
+      )
+    )
+      throw new Error('The email draft selected an invalid existing task.');
+    if (!Array.isArray(task.blockedByTaskIndexes))
       throw new Error(
         'The task dependencies were incomplete. Please try again.',
       );
-    return draft as CaptureDraftShape;
+    // A model-only deadline (e.g. "by December 21") must be grounded in
+    // this reply. Single-task rules below still recover explicit weekdays.
+    const quote = typeof dueDateQuote === 'string' ? dueDateQuote.trim() : '';
+    if (
+      existingTaskId &&
+      task.dueDate &&
+      (!quote || !emailText?.includes(quote))
+    )
+      task.dueDate = null;
+    return task;
   });
   const dependencies = captureDependencyIndexes(tasks);
   const explicitFacts =
-    tasks.length === 1 ? explicitCaptureFacts(source, localDate) : {};
+    tasks.length === 1
+      ? explicitCaptureFacts(emailText ?? source, localDate)
+      : {};
   return tasks.map((draft, index) => ({
     ...finalizeDraft(draft, source, w, explicitFacts),
+    ...(email ? { existingTaskId: draft.existingTaskId ?? null } : {}),
     blockedByTaskIndexes: dependencies[index],
   }));
 }
@@ -362,6 +422,7 @@ export async function modelJson(
   maxOutputTokens: number,
   focus?: { title: string; projectId: string | null },
   ownerId?: string,
+  existingTasks?: ReturnType<typeof emailTaskCandidates>,
 ): Promise<unknown> {
   if (ownerId) await (await import('./ai-usage')).reserveAIRequest(ownerId);
   const localDate = localDay(Date.now(), w.settings.timeZone);
@@ -375,10 +436,11 @@ export async function modelJson(
     body: JSON.stringify({
       model,
       store: false,
-      instructions,
+      instructions: existingTasks ? `${instructions}\n${EMAIL_CAPTURE_RULES}` : instructions,
       input: JSON.stringify({
         request: source,
         focus,
+        ...(existingTasks ? { existingTasks } : {}),
         localDate,
         timeZone: w.settings.timeZone,
         projects: w.projects.map((project) => ({

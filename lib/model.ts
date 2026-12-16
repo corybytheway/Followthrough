@@ -70,6 +70,7 @@ export type Task = {
   captureMode?: 'basic' | 'ai';
   captureGroupId?: string;
   captureIndex?: number;
+  emailUpdates?: { captureGroupId: string; captureIndex: number; source: string }[];
   id: string;
   title: string;
   projectId: string | null;

@@ -4,6 +4,7 @@ import {
   addressFromHeader,
   authenticateEmailCapture,
   emailTaskSource,
+  emailProjectContext,
   resendEmailEvent,
   retrieveResendEmail,
 } from '@/lib/email-capture';
@@ -62,10 +63,11 @@ export async function POST(request: Request) {
     const source = emailTaskSource(email);
     const captureGroupId =
       'capture_' + (await tokenHash(`resend:${event.emailId}`));
-    const { tasks, duplicate } = await saveNaturalLanguageCapture(
+    const { tasks, duplicate, projects, updatedTaskIds } = await saveNaturalLanguageCapture(
       config.ownerId,
       source,
       captureGroupId,
+      { email: emailProjectContext(email, config.address) },
     );
     let confirmation: string;
     try {
@@ -77,8 +79,10 @@ export async function POST(request: Request) {
           sender: event.from,
           subject: email.subject,
           tasks,
+          projects,
           headers: email.headers,
           messageId: email.messageId,
+          updatedTaskIds,
         },
         config.apiKey,
       );
@@ -92,7 +96,8 @@ export async function POST(request: Request) {
       return Response.json(
         {
           ok: false,
-          tasksCreated: true,
+          tasksCreated: tasks.length > (updatedTaskIds?.length || 0),
+          tasksUpdated: Boolean(updatedTaskIds?.length),
           duplicate,
           taskIds: tasks.map((task) => task.id),
           confirmation: 'pending',
@@ -111,6 +116,7 @@ export async function POST(request: Request) {
       duplicate,
       confirmation,
       taskIds: tasks.map((task) => task.id),
+      updatedTaskIds,
     });
   } catch (error) {
     return fail(error);

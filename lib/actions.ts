@@ -1,6 +1,7 @@
 // Created by Cory McCabe
 import type { Task, Workspace } from './model';
 import { captureDependencyIndexes } from './capture-dependencies';
+import { emailCaptureTasks, updateEmailTask } from './email-task-reconciliation';
 import { plan } from './scheduler';
 import { recordTaskBehavior, eligibleTask, normalizedAction } from './suggestion-engine';
 import {
@@ -106,7 +107,9 @@ export function applyAction(
       result = { task };
       break;
     }
+    case 'capture_email_tasks':
     case 'capture_tasks': {
+      const email = v.action === 'capture_email_tasks';
       const groupId = text(v.captureGroupId, 'Capture group ID', 72, true);
       if (!/^capture_[a-f0-9]{64}$/.test(groupId))
         throw new InputError('Provide a valid capture group ID.');
@@ -125,16 +128,17 @@ export function applyAction(
       });
       if (new Set(captures.map(({ id }) => id)).size !== captures.length)
         throw new InputError('Each captured task needs a unique ID.');
-      const existing = w.tasks
+      const existing = email ? emailCaptureTasks(w.tasks, groupId) : w.tasks
         .filter(
           (task) => task.captureGroupId === groupId || task.id === groupId,
         )
         .sort((a, b) => (a.captureIndex || 0) - (b.captureIndex || 0));
       if (existing.length) {
-        result = { tasks: existing, duplicate: true };
+        result = { tasks: existing, duplicate: true, ...(email ? { updatedTaskIds: existing.filter((task) => task.emailUpdates?.some((update) => update.captureGroupId === groupId)).map((task) => task.id) } : {}) };
         break;
       }
-      if (w.tasks.length + captures.length > 1000)
+      const newCount = captures.filter((capture) => !email || !object(capture.task).existingTaskId).length;
+      if (w.tasks.length + newCount > 1000)
         throw new InputError(
           'Your workspace is too full for every task in this request. Free space and try again.',
         );
@@ -143,16 +147,27 @@ export function applyAction(
       const dependencies = captureDependencyIndexes(
         captures.map((capture) => capture.task),
       );
-      const tasks = captures.map((capture, index) => {
+      const updates = new Map<string, typeof w.tasks[number]>();
+      const captured = captures.map((capture, index) => {
+        const targetId = email ? object(capture.task).existingTaskId : null;
+        if (targetId != null) {
+          const existing = updates.get(String(targetId)) || w.tasks.find((task) => task.id === targetId);
+          if (!existing)
+            throw Object.assign(new InputError('The matching email task no longer exists.'), { status: 409 });
+          const task = updateEmailTask(existing, capture.task, w, groupId, index);
+          updates.set(task.id, task);
+          return task;
+        }
         const task = taskInput(capture.task, w);
         task.id = capture.id;
         task.captureGroupId = groupId;
         task.captureIndex = index;
         return task;
       });
+      const tasks = captured.map((task) => updates.get(task.id) || task);
       // Check the same workspace that the revision-guarded mutation will save.
       // Capture group replay above remains idempotent even if titles now overlap.
-      if (tasks.some((task) => task.provenance?.suggestionId && w.tasks.some((existing) =>
+      if (tasks.some((task) => !updates.has(task.id) && task.provenance?.suggestionId && w.tasks.some((existing) =>
         !existing.deletedAt && !['done', 'archived'].includes(existing.status) &&
         existing.projectId === task.projectId &&
         normalizedAction(existing.title) === normalizedAction(task.title)
@@ -164,16 +179,19 @@ export function applyAction(
         task.blockers = [
           ...new Set([
             ...task.blockers,
-            ...dependencies[index].map((dependency) => tasks[dependency].id),
+            ...dependencies[index].map((dependency) => tasks[dependency].id).filter((id) => id !== task.id),
           ]),
         ];
       });
-      const groupWorkspace = { ...w, tasks: [...w.tasks, ...tasks] };
-      const validated = tasks.map((task) =>
+      const unique = [...new Map(tasks.map((task) => [task.id, task])).values()];
+      const groupWorkspace = { ...w, tasks: [...w.tasks.filter((task) => !updates.has(task.id)), ...unique] };
+      const validated = unique.map((task) =>
         taskInput({ blockers: task.blockers }, groupWorkspace, task),
       );
-      w.tasks.push(...validated);
-      result = { tasks: validated };
+      const byId = new Map(validated.map((task) => [task.id, task]));
+      w.tasks = w.tasks.map((task) => byId.get(task.id) || task);
+      w.tasks.push(...validated.filter((task) => !updates.has(task.id)));
+      result = { tasks: validated, ...(email ? { updatedTaskIds: [...updates.keys()] } : {}) };
       break;
     }
     case 'create_task': {

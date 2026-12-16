@@ -1,6 +1,7 @@
 // Created by Cory McCabe
 import { authenticateBackground } from './calendar-background';
 import { InputError, object, text } from './validation';
+import type { EmailProjectContext } from './email-project-matching';
 
 function decodeBase64(value: string) {
   const binary = atob(value);
@@ -133,15 +134,47 @@ function htmlToText(html: string) {
     .trim();
 }
 
-export function emailTaskSource(email: {
+type EmailContent = {
   from: string;
   subject: string;
   text?: string | null;
   html?: string | null;
-}) {
+  to?: string[];
+  cc?: string[];
+};
+
+export function emailTaskSource(email: EmailContent) {
   const body = (email.text || htmlToText(email.html || '')).trim();
   const source = `Email subject: ${email.subject}\nFrom: ${email.from}${body ? `\n\n${body}` : ''}`;
   return source.slice(0, 8000);
+}
+
+export function emailProjectContext(
+  email: EmailContent,
+  inboundAddress: string,
+): EmailProjectContext {
+  const source = emailTaskSource(email);
+  const prefix = `Email subject: ${email.subject}\nFrom: ${email.from}`;
+  const body = source.slice(prefix.length).trim();
+  // HTML may retain a quote boundary that the plain text version lost. Only
+  // use it if the text before that boundary agrees with the captured input.
+  const html = email.html || '';
+  const quote = html.search(
+    /<blockquote\b|<div\b[^>]*\b(?:gmail_quote|divRplyFwdMsg)\b/i,
+  );
+  const unquotedBody = quote < 0
+    ? undefined
+    : htmlToText(html.slice(0, quote)).slice(0, body.length);
+  return {
+    subject: email.subject,
+    from: email.from,
+    body,
+    ...(unquotedBody !== undefined && body.startsWith(unquotedBody)
+      ? { unquotedBody }
+      : {}),
+    recipients: [...(email.to || []), ...(email.cc || [])],
+    inboundAddress,
+  };
 }
 
 export async function retrieveResendEmail(emailId: string, apiKey: string) {
@@ -169,6 +202,12 @@ export async function retrieveResendEmail(emailId: string, apiKey: string) {
     subject: text(body.subject || '(no subject)', 'Email subject', 1000, true),
     text: typeof body.text === 'string' ? body.text : null,
     html: typeof body.html === 'string' ? body.html : null,
+    to: Array.isArray(body.to)
+      ? body.to.filter((value): value is string => typeof value === 'string')
+      : [],
+    cc: Array.isArray(body.cc)
+      ? body.cc.filter((value): value is string => typeof value === 'string')
+      : [],
     headers,
     messageId: typeof body.message_id === 'string' ? body.message_id : null,
   };
