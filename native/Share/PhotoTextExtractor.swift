@@ -17,6 +17,14 @@ enum PhotoTextExtractor {
     static let maximumBytes = 20 * 1024 * 1024
     static let supportedTypes: [UTType] = [.jpeg, .png, .heic, .heif]
 
+    static func isImageAttachment(_ provider: NSItemProvider) -> Bool {
+        #if os(macOS)
+        // Finder can deliver the selected file as a URL. ImageIO checks its actual format.
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) { return true }
+        #endif
+        return provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+    }
+
     static func supportedType(for provider: NSItemProvider) -> String? {
         provider.registeredTypeIdentifiers.first { identifier in
             guard let type = UTType(identifier) else { return false }
@@ -25,6 +33,22 @@ enum PhotoTextExtractor {
     }
 
     static func extract(from provider: NSItemProvider, recognitionLevel: VNRequestTextRecognitionLevel = .accurate) async throws -> PhotoTextResult {
+        #if os(macOS)
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            return try await withCheckedThrowingContinuation { continuation in
+                provider.loadObject(ofClass: NSURL.self) { item, error in
+                    guard let url = item as? URL, url.isFileURL else {
+                        continuation.resume(throwing: error ?? PhotoCaptureError.message("The shared image file could not be opened."))
+                        return
+                    }
+                    let hasAccess = url.startAccessingSecurityScopedResource()
+                    defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+                    do { continuation.resume(returning: try autoreleasepool { try extract(from: url, recognitionLevel: recognitionLevel) }) }
+                    catch { continuation.resume(throwing: error) }
+                }
+            }
+        }
+        #endif
         guard let type = supportedType(for: provider) else {
             throw PhotoCaptureError.message("Use a JPEG, PNG, or HEIC photo.")
         }

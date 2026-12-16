@@ -18,7 +18,12 @@ base={'CFBundleDisplayName':'Followthrough','CFBundleDevelopmentRegion':'en','CF
 appinfo={**base,'CFBundlePackageType':'APPL','CFBundleDisplayName':'$(FOLLOWTHROUGH_DISPLAY_NAME)','CFBundleURLTypes':[{'CFBundleURLName':'Followthrough','CFBundleURLSchemes':['followthrough']}], 'NSCalendarsFullAccessUsageDescription':'Check which calendars are available on this device. No events are changed by this check.', 'NSCalendarsUsageDescription':'Check access to your device calendars.', 'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True},'LSApplicationCategoryType':'public.app-category.productivity','ITSAppUsesNonExemptEncryption':False,'UISupportedInterfaceOrientations~ipad':['UIInterfaceOrientationPortrait','UIInterfaceOrientationPortraitUpsideDown','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'],'UILaunchScreen':{},'UIApplicationSceneManifest':{'UIApplicationSupportsMultipleScenes':False},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight']}
 plist('App.plist',appinfo)
 plist('Widget.plist',{**base,'CFBundlePackageType':'XPC!','NSExtension':{'NSExtensionPointIdentifier':'com.apple.widgetkit-extension'}})
-plist('Share.plist',{**base,'CFBundlePackageType':'XPC!','NSExtension':{'NSExtensionPointIdentifier':'com.apple.share-services','NSExtensionPrincipalClass':'$(PRODUCT_MODULE_NAME).ShareViewController','NSExtensionAttributes':{'NSExtensionActivationRule':{'NSExtensionActivationSupportsImageWithMaxCount':5,'NSExtensionActivationSupportsText':True,'NSExtensionActivationSupportsWebURLWithMaxCount':1}}}})
+share_extension={'NSExtensionPointIdentifier':'com.apple.share-services','NSExtensionPrincipalClass':'$(PRODUCT_MODULE_NAME).ShareViewController'}
+plist('Share.plist',{**base,'CFBundlePackageType':'XPC!','NSExtension':{**share_extension,'NSExtensionAttributes':{'NSExtensionActivationRule':{'NSExtensionActivationSupportsImageWithMaxCount':5,'NSExtensionActivationSupportsText':True,'NSExtensionActivationSupportsWebURLWithMaxCount':1}}}})
+plist('ShareMac.plist',{**base,'CFBundlePackageType':'XPC!','NSExtension':{**share_extension,'NSExtensionAttributes':{'NSExtensionActivationRule':{
+    'NSExtensionActivationDictionaryVersion':2,
+    'NSExtensionActivationSupportsImageWithMaxCount':5,
+}}}})
 plist('CaptureNotification.plist',{**base,'CFBundlePackageType':'XPC!','NSExtension':{
     'NSExtensionPointIdentifier':'com.apple.usernotifications.content-extension',
     'NSExtensionPrincipalClass':'$(PRODUCT_MODULE_NAME).CaptureNotificationViewController',
@@ -36,6 +41,7 @@ plist('App.entitlements',{'com.apple.security.app-sandbox':True,'com.apple.secur
 plist('Extension.entitlements',{'com.apple.security.app-sandbox':True,'com.apple.security.application-groups':['6G252Y8692.dev.ethosapps.followthrough.local']})
 plist('AppMacRelease.entitlements',{'com.apple.security.app-sandbox':True,'com.apple.security.network.client':True,'com.apple.security.personal-information.calendars':True,'com.apple.security.application-groups':['$(FOLLOWTHROUGH_APP_GROUP)']})
 plist('ExtensionMacRelease.entitlements',{'com.apple.security.app-sandbox':True,'com.apple.security.application-groups':['$(FOLLOWTHROUGH_APP_GROUP)']})
+plist('ShareMac.entitlements',{'com.apple.security.app-sandbox':True,'com.apple.security.application-groups':['$(FOLLOWTHROUGH_APP_GROUP)'],'com.apple.security.files.user-selected.read-only':True})
 plist('AppIOS.entitlements',{'application-identifier':'LOCALONLY.dev.ethosapps.followthrough.local','keychain-access-groups':['LOCALONLY.dev.ethosapps.followthrough.local'],'com.apple.security.application-groups':['group.dev.ethosapps.followthrough.local']})
 plist('ExtensionIOS.entitlements',{'com.apple.security.application-groups':['group.dev.ethosapps.followthrough.local']})
 plist('AppIOSDevice.entitlements',{'com.apple.security.application-groups':['$(FOLLOWTHROUGH_APP_GROUP)']})
@@ -96,6 +102,12 @@ def target(name,platform,kind,files,extensions=[],watch=None,asset_catalog=None)
             'FOLLOWTHROUGH_DISPLAY_NAME[sdk=iphoneos*]':'Followthrough',
         })
     if not ext: settings['ASSETCATALOG_COMPILER_APPICON_NAME']='AppIcon'
+    if platform=='mac' and kind=='share':
+        settings.update({
+            'INFOPLIST_FILE':'Config/ShareMac.plist',
+            'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon',
+            'CODE_SIGN_ENTITLEMENTS':'Config/ShareMac.entitlements',
+        })
     if ext: settings['LD_RUNPATH_SEARCH_PATHS']+=['@executable_path/../../Frameworks']
     if kind=='capture-notification':
         # The system resolves the vendor context by class name before loading the view controller.
@@ -104,6 +116,7 @@ def target(name,platform,kind,files,extensions=[],watch=None,asset_catalog=None)
     if platform=='mac':
         # Keep Debug's local identity and connected workspace; Release matches ASC.
         release={'PRODUCT_BUNDLE_IDENTIFIER':'com.ethos.followthrough'+('.'+kind if ext else ''),'CODE_SIGN_STYLE':'Automatic','FOLLOWTHROUGH_APP_GROUP':'group.com.ethos.followthrough','FOLLOWTHROUGH_DISPLAY_NAME':'Followthrough','CODE_SIGN_ENTITLEMENTS':'Config/'+('ExtensionMacRelease.entitlements' if ext else 'AppMacRelease.entitlements')}
+        if kind=='share': release['CODE_SIGN_ENTITLEMENTS']=settings['CODE_SIGN_ENTITLEMENTS']
     if not ext: release['PRODUCT_NAME']='Followthrough'
     t=add(name,'PBXNativeTarget',name=name,productName=name,productReference=product,productType='com.apple.product-type.app-extension' if ext else 'com.apple.product-type.application',buildConfigurationList=configs(name,settings,release),buildPhases=phases,buildRules=[],dependencies=deps)
     targets.append(t)
@@ -113,7 +126,9 @@ widget=model+['Shared/UpNext.swift','Widgets/FollowthroughWidget.swift']
 target('FollowthroughWidgetsMac','mac','widgets',widget)
 capture_notification='Shared/ControlCaptureNotification.swift'
 target('FollowthroughWidgetsIOS','ios','widgets',widget+['Widgets/LockScreenWidgets.swift','Shared/ControlCaptureIntent.swift',capture_notification])
-target('FollowthroughShare','ios','share',model+['Shared/PhotoCapture.swift','App/PhotoImageUnderstanding.swift','Share/PhotoTextExtractor.swift','Share/ShareViewController.swift'])
+share_files=model+['Shared/PhotoCapture.swift','App/PhotoImageUnderstanding.swift','Share/PhotoTextExtractor.swift','Share/ShareViewController.swift']
+target('FollowthroughShare','ios','share',share_files)
+target('FollowthroughShareMac','mac','share',share_files,asset_catalog='Assets.xcassets')
 target('FollowthroughCaptureNotification','ios','capture-notification',
        ['Shared/Models.swift',capture_notification,'Shared/ControlCaptureReceipt.swift',
         'Notifications/CaptureNotificationViewController.swift','Notifications/CaptureReceiptView.swift'],
@@ -141,7 +156,7 @@ watchwidgetproxy=add(watchname+'proxy'+watchwidget,'PBXContainerItemProxy',conta
 watchwidgetdep=add(watchname+'dep'+watchwidget,'PBXTargetDependency',target=ident(watchwidget),targetProxy=watchwidgetproxy)
 watchphases.append(add(watchname+'embedwidgets','PBXCopyFilesBuildPhase',buildActionMask=2147483647,dstPath='',dstSubfolderSpec=13,files=[add(watchname+'embed'+watchwidget,'PBXBuildFile',fileRef=watchwidgetproduct,settings={'ATTRIBUTES':['RemoveHeadersOnCopy']})],name='Embed Watch Complications',runOnlyForDeploymentPostprocessing=0))
 targets.append(add(watchname,'PBXNativeTarget',name=watchname,productName=watchname,productReference=watchproduct,productType='com.apple.product-type.application',buildConfigurationList=configs(watchname,watchsettings,watchrelease),buildPhases=watchphases,buildRules=[],dependencies=[watchwidgetdep]))
-target('FollowthroughMac','mac','app',app,['FollowthroughWidgetsMac'])
+target('FollowthroughMac','mac','app',app,['FollowthroughWidgetsMac','FollowthroughShareMac'])
 target('FollowthroughIOS','ios','app',app,['FollowthroughWidgetsIOS','FollowthroughShare','FollowthroughCaptureNotification'],watch=watchname)
 for testname, tested, sdk in [('FollowthroughUITests','FollowthroughIOS','iphoneos'),('FollowthroughMacUITests','FollowthroughMac','macosx')]:
     testproduct=add(testname+'product','PBXFileReference',explicitFileType='wrapper.cfbundle',path=testname+'.xctest',sourceTree='BUILT_PRODUCTS_DIR')

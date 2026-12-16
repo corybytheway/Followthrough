@@ -1,6 +1,10 @@
 // Created by Cory McCabe
 import SwiftUI
 import AppIntents
+#if os(macOS)
+import AppKit
+import ServiceManagement
+#endif
 
 @main struct FollowthroughApp: App {
     @State private var store = WorkspaceStore.shared
@@ -34,6 +38,13 @@ import AppIntents
                 }
                 .keyboardShortcut(",", modifiers: .command)
                 .disabled(store.presentationWorkspace == nil || store.selectedTask != nil)
+                Button("Set Up Finder Sharing…") {
+                    let sharingSettings = "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.share-services"
+                    if let url = URL(string: sharingSettings), NSWorkspace.shared.open(url) {
+                        return
+                    }
+                    SMAppService.openSystemSettingsLoginItems()
+                }
             }
             CommandGroup(replacing: .newItem) {
                 Button("Capture a task") { store.focusCapture() }.keyboardShortcut("n")

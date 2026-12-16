@@ -4,10 +4,10 @@ Created by Cory McCabe.
 
 ## Current flow
 
-1. Share 1–5 JPEG, PNG, or HEIC/HEIF photos or screenshots into Followthrough. The share extension automatically passes the prepared images to the on-device Apple Intelligence model and shows **Suggested tasks** as soon as it has drafts.
+1. Open Followthrough and connect your workspace. On Mac, choose **Followthrough → Set Up Finder Sharing…** once, then turn on **Followthrough** and click **Done** in System Settings. Finder’s **Share → Edit Extensions…** also opens the same settings. Share 1–5 JPEG, PNG, or HEIC/HEIF images using **Share → Followthrough**. The share extension shows **Suggested tasks** when Apple Intelligence has drafts.
 2. Each suggestion shows its project color and name, estimated duration, and any deadline. Tap **+** to add a task or **×** to dismiss it. The toolbar shows **Add** for one remaining suggestion and **Add all** for multiple. Followthrough syncs approved tasks when it opens. A durable outbox preserves approvals offline and reuses stable intake, group, and task IDs on retry.
-3. When the model finds no clear task, the share sheet shows **No tasks could be determined** and **Try adding more context**. Cancel returns to the source app. Photos are queued only when a task is added.
-4. One multimodal response per photo drafts its distinct unfinished outcomes. Related conversation details and design states become checklist steps for one task. Completed items and interface labels are excluded. Identical outcomes with the same project and dates are consolidated across photos.
+3. When the model finds no clear task, the share sheet shows **No tasks could be determined**. On Mac, **Save for Review** can keep the image and extracted text when the model is unavailable or more context is needed. Open Followthrough to review the intake and create a draft. Cancel returns to the source app.
+4. Apple Intelligence analyzes each image separately and uses cues such as checkmarks to identify unfinished work. Related requirements can become checklist steps for one task. Followthrough combines identical outcomes with the same project and dates across photos.
 5. A successful sync confirms the complete batch and removes its image intake. If the server rejects the batch, **Photo tasks need review** lets you edit or discard it.
 
 **Close** keeps images, context, interpretation, and edited drafts across relaunch. Discard and replacing edited drafts require confirmation. No task is automatically saved from an image interpretation.

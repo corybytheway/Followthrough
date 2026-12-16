@@ -1,8 +1,27 @@
 // Created by Cory McCabe
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if os(macOS)
+final class ShareViewController: NSViewController {
+    override func loadView() {
+        let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
+        let size = NSSize(width: 460, height: 390)
+        let capture = ShareCaptureView(items: items, finish: { [weak self] in
+            self?.extensionContext?.completeRequest(returningItems: nil)
+        })
+        let host = NSHostingView(rootView: capture.frame(width: size.width, height: size.height))
+        host.setFrameSize(size)
+        preferredContentSize = size
+        view = host
+    }
+}
+#else
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -17,6 +36,7 @@ final class ShareViewController: UIViewController {
         host.didMove(toParent: self)
     }
 }
+#endif
 
 @MainActor @Observable final class ShareCaptureModel {
     var text = ""
@@ -43,14 +63,16 @@ final class ShareViewController: UIViewController {
         if imageCount > 0 { return !drafts.isEmpty }
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.utf16.count <= 8000
     }
+    var canSaveForReview: Bool {
+        !loading && !saved && photoIntake != nil && drafts.isEmpty
+    }
 
     func load(_ items: [NSExtensionItem]) async {
         guard !loaded else { return }
         loaded = true
         identity = PhotoCaptureInbox.boundIdentity()
         let providers = items.flatMap { $0.attachments ?? [] }
-        let images = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-        imageCount = images.count
+        imageCount = providers.count(where: PhotoTextExtractor.isImageAttachment)
         defer { loading = false }
         guard imageCount <= PhotoTextExtractor.maximumImages else {
             error = "Share up to 5 photos at a time."
@@ -69,7 +91,7 @@ final class ShareViewController: UIViewController {
         var photoIndex = 0
         for provider in providers {
             guard !Task.isCancelled else { return }
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            if PhotoTextExtractor.isImageAttachment(provider) {
                 photoIndex += 1
                 do {
                     let result = try await PhotoTextExtractor.extract(from: provider, recognitionLevel: canUnderstandImages ? .fast : .accurate)
@@ -145,12 +167,12 @@ final class ShareViewController: UIViewController {
     }
 
     // Returns true when the share sheet can close.
-    func save(_ draftID: UUID? = nil) -> Bool {
+    func save(_ draftID: UUID? = nil, forReview: Bool = false) -> Bool {
         if saved { return true }
-        guard canSave else { return false }
+        guard forReview ? canSaveForReview : canSave else { return false }
         do {
             if imageCount > 0 {
-                guard var photoIntake, !drafts.isEmpty else { return false }
+                guard var photoIntake else { return false }
                 guard PhotoCaptureInbox.boundIdentity() == photoIntake.identity else {
                     throw PhotoCaptureError.message("Your connected workspace changed. Share the photo again for the current workspace.")
                 }
@@ -160,7 +182,7 @@ final class ShareViewController: UIViewController {
                     photoIntake.drafts = [draft]
                 }
                 let images = try imageFiles.map { try Data(contentsOf: $0, options: .mappedIfSafe) }
-                photoIntake.approvedInShareSheet = true
+                photoIntake.approvedInShareSheet = forReview ? nil : true
                 try PhotoCaptureInbox.save(photoIntake, images: images)
                 if let draftID {
                     hasAddedTasks = true
@@ -202,6 +224,11 @@ struct ShareCaptureView: View {
     @State private var model = ShareCaptureModel()
 
     var body: some View {
+        #if os(macOS)
+        MacShareCaptureView(model: model, finish: finish)
+            .tint(.followBlue)
+            .task { await model.load(items) }
+        #else
         NavigationStack {
             Form {
                 if model.loading {
@@ -272,8 +299,108 @@ struct ShareCaptureView: View {
         }
         .tint(.followBlue)
         .task { await model.load(items) }
+        #endif
     }
 }
+
+#if os(macOS)
+private struct MacShareCaptureView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isClosing = false
+    let model: ShareCaptureModel
+    let finish: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Followthrough")
+                .font(.headline)
+                .padding(16)
+            if !model.drafts.isEmpty {
+                Form {
+                    SharePhotoSuggestions(drafts: model.drafts, projects: model.projects, timeZone: model.timeZone,
+                        somePhotosUnreadable: (model.photoIntake?.imageNames?.count ?? model.imageCount) < model.imageCount,
+                        onAdd: { if model.save($0) { finish() } },
+                        onDismiss: dismissDraft)
+                }
+                .formStyle(.grouped)
+                .opacity(isClosing ? 0 : 1)
+            } else {
+                MacShareCaptureStatus(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if !model.drafts.isEmpty, let error = model.error {
+                Text(error)
+                    .foregroundStyle(.red)
+                    .padding([.horizontal, .bottom], 16)
+                    .accessibilityIdentifier("shareError")
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button(model.hasAddedTasks ? "Close" : "Cancel", action: finish)
+                    .keyboardShortcut(.cancelAction)
+                if !model.drafts.isEmpty {
+                    Button(model.drafts.count == 1 ? "Add" : "Add all") {
+                        if model.save() { finish() }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canSave)
+                    .accessibilityIdentifier("shareSave")
+                } else if model.canSaveForReview {
+                    Button("Save for Review") {
+                        if model.save(forReview: true) { finish() }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("shareSaveForReview")
+                }
+            }
+            .padding(16)
+        }
+        .disabled(isClosing)
+    }
+
+    private func dismissDraft(_ id: UUID) {
+        guard !isClosing, model.drafts.contains(where: { $0.id == id }) else { return }
+        let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.24)
+        if model.drafts.count == 1 {
+            withAnimation(animation) {
+                isClosing = true
+            } completion: {
+                finish()
+            }
+        } else {
+            withAnimation(animation) {
+                model.dismiss(id)
+            }
+        }
+    }
+}
+
+private struct MacShareCaptureStatus: View {
+    let model: ShareCaptureModel
+
+    var body: some View {
+        if model.loading {
+            ProgressView("Finding tasks…")
+                .accessibilityIdentifier("shareReading")
+        } else if let error = model.error {
+            Text(error)
+                .multilineTextAlignment(.center)
+                .padding(16)
+                .accessibilityIdentifier("shareError")
+        } else if model.suggestionsUnavailable {
+            ContentUnavailableView("Suggestions unavailable", systemImage: "photo",
+                description: Text("Save the image and any extracted text to review in Followthrough."))
+                .accessibilityIdentifier("sharePhotoUnavailable")
+        } else if model.imageCount == 0 {
+            ContentUnavailableView("No images to share", systemImage: "photo")
+        } else {
+            ContentUnavailableView("No tasks could be determined", systemImage: "photo",
+                description: model.canSaveForReview ? Text("Save the image to add context in Followthrough.") : nil)
+        }
+    }
+}
+#endif
 
 private struct SharePhotoSuggestions: View {
     let drafts: [PhotoTaskDraft]
@@ -289,6 +416,9 @@ private struct SharePhotoSuggestions: View {
                 ForEach(drafts) { draft in
                     SharePhotoSuggestionRow(draft: draft, project: projects.first { $0.id == draft.projectId },
                         timeZone: timeZone, onAdd: { onAdd(draft.id) }, onDismiss: { onDismiss(draft.id) })
+                    #if os(macOS)
+                    .transition(.opacity)
+                    #endif
                 }
             } header: {
                 Text("Suggested tasks")
