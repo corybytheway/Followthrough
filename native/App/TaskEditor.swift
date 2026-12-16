@@ -63,7 +63,7 @@ struct TaskEditor: View {
                         ),
                         blockers: $draft.blockers
                     )
-                    TaskOriginalInput(source: task.source)
+                    TaskOriginalInput(source: task.source, createdAt: task.createdAt)
                     Button("Delete task", role: .destructive) { confirmDelete = true }
                         .buttonStyle(.bordered)
                         .tint(.red)
@@ -546,9 +546,18 @@ private struct TaskPrerequisiteProjectGroup: View {
 
 private struct TaskOriginalInput: View {
     let source: String
+    let createdAt: String
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Original input").font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Original input").font(.headline)
+                if let date = Date.iso(createdAt) {
+                    Text("Created \(date, format: .dateTime.year().month().day())")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             Text(source.isEmpty ? "No original input" : source)
                 .textSelection(.enabled)
                 .lineSpacing(4)

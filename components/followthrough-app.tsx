@@ -1634,6 +1634,7 @@ function TaskEditor({
         )}
       </div>
     );
+  const createdAt = Date.parse(initial.createdAt);
   return (
     <form className="editor-form" onSubmit={(e) => void submit(e)}>
       {initial.id && (
@@ -1930,12 +1931,22 @@ function TaskEditor({
           ))}
         </div>
       </div>
-      {initial.source && (
-        <section className="editor-section original-request">
-          <h2>Original input</h2>
-          <p>{initial.source}</p>
-        </section>
-      )}
+      <section className="editor-section original-request">
+        <h2>Original input</h2>
+        {!Number.isNaN(createdAt) && (
+          <small className="original-request-date">
+            Created{' '}
+            <time dateTime={initial.createdAt}>
+              {new Date(createdAt).toLocaleDateString(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+              })}
+            </time>
+          </small>
+        )}
+        <p>{initial.source || 'No original input'}</p>
+      </section>
       {localError && (
         <p className="form-error" role="alert">
           {localError}
