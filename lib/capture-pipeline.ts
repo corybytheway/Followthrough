@@ -1,6 +1,7 @@
 // Created by Cory McCabe
 import type { Workspace } from './model';
 import { aiDrafts, basicDraft, normalizeGeneratedTitle } from './capture';
+import { authoredEmailText } from './email-task-reconciliation';
 import {
   emailProjectAssignments,
   type EmailProjectContext,
@@ -31,9 +32,10 @@ export type PreparedCapture = {
 export function fallbackCapture(
   source: string,
   workspace: Workspace,
+  factsSource = source,
 ): PreparedCapture {
   return {
-    ...basicDraft(source, workspace),
+    ...basicDraft(source, workspace, factsSource),
     blockedByTaskIndexes: [],
     status: 'ready',
   };
@@ -82,10 +84,11 @@ export async function prepareCaptureDrafts(
   ownerId?: string,
   context?: CaptureContext,
 ): Promise<PreparedCapture[]> {
+  const emailText = context?.email ? authoredEmailText(context.email) : undefined;
   if (key) {
     try {
       const drafts = assignEmailProjects(
-        (await aiDrafts(source, workspace, key, model, ownerId, Boolean(context?.email))).map(
+        (await aiDrafts(source, workspace, key, model, ownerId, emailText)).map(
           (draft) => ({ ...draft, source, status: 'ready' as const }),
         ),
         workspace,
@@ -105,7 +108,7 @@ export async function prepareCaptureDrafts(
     }
   }
   return assignEmailProjects(
-    [fallbackCapture(source, workspace)],
+    [fallbackCapture(source, workspace, emailText)],
     workspace,
     context,
   );

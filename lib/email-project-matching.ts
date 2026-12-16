@@ -6,6 +6,8 @@ import { emailAddressAliases } from './email-addresses';
 export type EmailProjectContext = {
   subject: string;
   body: string;
+  /** HTML reply boundaries can disappear when converting the full thread to text. */
+  unquotedBody?: string;
   from: string;
   recipients: string[];
   inboundAddress: string;
@@ -23,7 +25,7 @@ const DOMAIN = '(?:[a-z0-9-]+\\.)+[a-z]{2,}';
 const STANDALONE_DOMAIN = new RegExp(`^${DOMAIN}[/.]?$`, 'i');
 const DOMAIN_PATH = new RegExp(`\\b${DOMAIN}/\\S*`, 'gi');
 
-function contentText(value: string, body: boolean) {
+export function emailContentText(value: string, body: boolean) {
   return value
     .split(/\r?\n/)
     .map((line) => line.replace(/^\s*(?:>\s*)+/, '').trim())
@@ -33,8 +35,8 @@ function contentText(value: string, body: boolean) {
         (!/^(?:from|to|cc|bcc|reply-to|date|sent):/i.test(line) &&
           !STANDALONE_DOMAIN.test(line)),
     )
+    .map((line) => line.includes('@') ? line.replace(EMAIL_ADDRESS, ' ') : line)
     .join('\n')
-    .replace(EMAIL_ADDRESS, ' ')
     .replace(/https?:\/\/\S+|www\.\S+/gi, ' ')
     .replace(DOMAIN_PATH, ' ');
 }
@@ -44,7 +46,7 @@ function textMatches(
   projects: Project[],
   body = false,
 ): Set<string> {
-  const normalized = ` ${normalizeProjectKeyword(contentText(value, body))} `;
+  const normalized = ` ${normalizeProjectKeyword(emailContentText(value, body))} `;
   const references = new Map<string, Set<string>>();
   for (const project of projects) {
     const keywords = new Set(

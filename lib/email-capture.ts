@@ -155,10 +155,23 @@ export function emailProjectContext(
 ): EmailProjectContext {
   const source = emailTaskSource(email);
   const prefix = `Email subject: ${email.subject}\nFrom: ${email.from}`;
+  const body = source.slice(prefix.length).trim();
+  // HTML may retain a quote boundary that the plain text version lost. Only
+  // use it if the text before that boundary agrees with the captured input.
+  const html = email.html || '';
+  const quote = html.search(
+    /<blockquote\b|<div\b[^>]*\b(?:gmail_quote|divRplyFwdMsg)\b/i,
+  );
+  const unquotedBody = quote < 0
+    ? undefined
+    : htmlToText(html.slice(0, quote)).slice(0, body.length);
   return {
     subject: email.subject,
     from: email.from,
-    body: source.slice(prefix.length).trim(),
+    body,
+    ...(unquotedBody !== undefined && body.startsWith(unquotedBody)
+      ? { unquotedBody }
+      : {}),
     recipients: [...(email.to || []), ...(email.cc || [])],
     inboundAddress,
   };

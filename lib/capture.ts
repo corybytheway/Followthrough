@@ -95,7 +95,11 @@ type DraftShape = {
   notes: string;
   rationale: string;
 };
-type CaptureDraftShape = DraftShape & { blockedByTaskIndexes: number[]; existingTaskId?: string | null };
+type CaptureDraftShape = DraftShape & {
+  blockedByTaskIndexes: number[];
+  existingTaskId?: string | null;
+  dueDateQuote?: string | null;
+};
 
 const NUMBER_WORDS: Record<string, string> = {
   zero: '0',
@@ -240,7 +244,7 @@ export function normalizeGeneratedTitle(
     .replace(/\s+([,.:;!?])/g, '$1')
     .trim();
 }
-export function basicDraft(source: string, w: Workspace) {
+export function basicDraft(source: string, w: Workspace, factsSource = source) {
   const normalized = ` ${normalizeProjectKeyword(source)} `;
   const matching = w.projects.filter((p) =>
     [p.name, projectShortName(p), ...p.aliases].some((alias) => {
@@ -252,7 +256,7 @@ export function basicDraft(source: string, w: Workspace) {
   // silently choosing whichever project happens to be first in storage.
   const project = matching.length === 1 ? matching[0] : undefined;
   const explicitFacts = explicitCaptureFacts(
-    source,
+    factsSource,
     localDay(Date.now(), w.settings.timeZone),
   );
   return {
@@ -314,11 +318,12 @@ export async function aiDrafts(
   key: string,
   model: string,
   ownerId?: string,
-  email = false,
+  emailText?: string,
 ) {
   const localDate = localDay(Date.now(), w.settings.timeZone);
+  const email = emailText !== undefined;
   const existingTasks = email ? emailTaskCandidates(source, w) : undefined;
-  const schema = email ? {
+  const schema = existingTasks ? {
     ...draftListSchema,
     properties: {
       tasks: {
@@ -327,9 +332,22 @@ export async function aiDrafts(
           ...draftListSchema.properties.tasks.items,
           properties: {
             ...draftListSchema.properties.tasks.items.properties,
-            existingTaskId: { type: ['string', 'null'], enum: [null, ...existingTasks!.map((task) => task.id)] },
+            existingTaskId: {
+              type: ['string', 'null'],
+              enum: [null, ...existingTasks.map((task) => task.id)],
+            },
+            dueDateQuote: {
+              type: ['string', 'null'],
+              maxLength: 200,
+              description:
+                'For an existing task with a new dueDate, quote the exact deadline phrase from the latest authored message. Otherwise return null.',
+            },
           },
-          required: [...draftListSchema.properties.tasks.items.required, 'existingTaskId'],
+          required: [
+            ...draftListSchema.properties.tasks.items.required,
+            'existingTaskId',
+            'dueDateQuote',
+          ],
         },
       },
     },
@@ -356,18 +374,36 @@ export async function aiDrafts(
     throw new Error('The task list was incomplete. Please try again.');
   const tasks = (result as { tasks: unknown[] }).tasks.map((draft) => {
     assertDraft(draft);
-    const existingTaskId = (draft as CaptureDraftShape).existingTaskId;
-    if (existingTaskId != null && (!email || !existingTasks?.some((task) => task.id === existingTaskId && task.projectId === draft.projectId)))
+    const { dueDateQuote, ...task } = draft as CaptureDraftShape;
+    const { existingTaskId } = task;
+    if (
+      existingTaskId != null &&
+      !existingTasks?.some(
+        (candidate) =>
+          candidate.id === existingTaskId && candidate.projectId === draft.projectId,
+      )
+    )
       throw new Error('The email draft selected an invalid existing task.');
-    if (!Array.isArray((draft as CaptureDraftShape).blockedByTaskIndexes))
+    if (!Array.isArray(task.blockedByTaskIndexes))
       throw new Error(
         'The task dependencies were incomplete. Please try again.',
       );
-    return draft as CaptureDraftShape;
+    // A model-only deadline (e.g. "by December 21") must be grounded in
+    // this reply. Single-task rules below still recover explicit weekdays.
+    const quote = typeof dueDateQuote === 'string' ? dueDateQuote.trim() : '';
+    if (
+      existingTaskId &&
+      task.dueDate &&
+      (!quote || !emailText?.includes(quote))
+    )
+      task.dueDate = null;
+    return task;
   });
   const dependencies = captureDependencyIndexes(tasks);
   const explicitFacts =
-    tasks.length === 1 ? explicitCaptureFacts(source, localDate) : {};
+    tasks.length === 1
+      ? explicitCaptureFacts(emailText ?? source, localDate)
+      : {};
   return tasks.map((draft, index) => ({
     ...finalizeDraft(draft, source, w, explicitFacts),
     ...(email ? { existingTaskId: draft.existingTaskId ?? null } : {}),

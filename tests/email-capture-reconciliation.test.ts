@@ -10,14 +10,14 @@ import * as validation from '../lib/validation';
 import * as scheduler from '../lib/scheduler';
 import * as captureStatus from '../lib/capture-status';
 import { prepareCaptureDrafts, type CaptureContext } from '../lib/capture-pipeline';
-import { emailTaskSource } from '../lib/email-capture';
+import { emailProjectContext, emailTaskSource } from '../lib/email-capture';
 import * as reconciliation from '../lib/email-task-reconciliation';
 import type * as Store from '../lib/store';
 import type * as SaveCapture from '../lib/save-capture';
 
 // Reduced from the workbook reply behind Spark 84786. Addresses and older
 // correspondence are omitted; this fixture captures the ongoing commitment.
-const EMAIL = emailTaskSource({
+const REPLY = {
   from: 'Cory <cory@example.com>',
   subject: 'Re: Plan Your Year Workbook',
   text: `Hey Chloe,
@@ -28,7 +28,8 @@ On October 28, Chloe wrote:
 > On October 22, Chloe wrote:
 >> Cover: Make 2027 white like YOUR instead of pink.
 >> Page 2: Use less color variation and one font size.`,
-});
+};
+const EMAIL = emailTaskSource(REPLY);
 const GROUP = 'capture_' + 'a'.repeat(64);
 
 function draft(existingTaskId: string | null = 'workbook') {
@@ -36,7 +37,7 @@ function draft(existingTaskId: string | null = 'workbook') {
     existingTaskId,
     title: 'Apply Plan Your Year workbook edits', projectId: 'blanc',
     steps: ['Make the 2027 cover text white', 'Simplify page 2 colors & font size', 'Upload the revised workbook to Google Drive', 'Send Chloe the workbook link'],
-    estimateMinutes: 120, priority: 'high', dueDate: '2026-10-30',
+    estimateMinutes: 120, priority: 'high', dueDate: '2026-10-30', dueDateQuote: 'by Friday',
     notBefore: null, notes: 'Deliver the cover and page 2 revisions by Friday.',
     rationale: 'Continue the existing workbook deliverable.', blockedByTaskIndexes: [],
   };
@@ -55,7 +56,7 @@ function load<T>(file: string, dependencies: Record<string, unknown>): T {
   return exports as T;
 }
 
-function fixture() {
+function fixture(message: Parameters<typeof emailTaskSource>[0] = REPLY) {
   const database = new DatabaseSync(':memory:');
   database.exec('CREATE TABLE workspaces (owner_id TEXT PRIMARY KEY, revision INTEGER, document TEXT, updated_at TEXT)');
   class Query {
@@ -97,13 +98,126 @@ function fixture() {
     './validation': validation,
     './email-task-reconciliation': reconciliation,
   });
-  const context = { email: { subject: 'Re: Plan Your Year Workbook', from: 'cory@example.com', body: EMAIL, recipients: ['tasks@example.com'], inboundAddress: 'tasks@example.com' } };
-  return { database, task, put, store, owner, save: (group = GROUP, email = true) => save.saveNaturalLanguageCapture(owner, EMAIL, group, email ? context : undefined) };
+  const source = emailTaskSource(message);
+  const context = { email: emailProjectContext(message, 'tasks@example.com') };
+  return { database, task, put, store, owner, save: (group = GROUP, email = true) => save.saveNaturalLanguageCapture(owner, source, group, email ? context : undefined) };
 }
 
 function respond(tasks: unknown[]) {
   return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text: JSON.stringify({ tasks }) }] }] });
 }
+
+for (const context of [
+  { notes: 'Q4 workbook' },
+  { steps: ['Locate the Q4 workbook'] },
+  { source: 'Revise the Q4 workbook' },
+]) {
+  void test('a reply can match an unfinished task by ' + Object.keys(context)[0] + ' alone', async (t) => {
+    const f = fixture({ from: REPLY.from, subject: 'Re: Q4 workbook', text: 'Please also correct page 2.' });
+    t.after(() => f.database.close());
+    const state = (await f.store.readWorkspace(f.owner)).workspace;
+    state.tasks[0] = {
+      ...validation.taskInput({ title: 'Apply revisions', projectId: 'blanc', ...context }, state),
+      id: f.task.id,
+    };
+    f.put(state);
+    t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(init!.body as string);
+      const ids = JSON.parse(request.input).existingTasks.map((task: model.Task) => task.id);
+      assert.deepEqual(request.text.format.schema.properties.tasks.items.properties.existingTaskId.enum, [null, ...ids]);
+      return respond([{ ...draft(ids.includes(f.task.id) ? f.task.id : null), dueDate: null, dueDateQuote: null }]);
+    });
+    const result = await f.save();
+    assert.deepEqual(result.updatedTaskIds, [f.task.id]);
+    assert.equal((await f.store.readWorkspace(f.owner)).workspace.tasks.length, 1);
+  });
+}
+
+void test('shortlisting ignores shared mail headers, ranks distinct terms and limits the result to 20', () => {
+  const state = model.newAccountWorkspace();
+  const source = emailTaskSource({ from: REPLY.from, subject: 'Re: Q4 workbook', text: 'Correct page 2.' });
+  const task = validation.taskInput({ title: 'Apply revisions' }, state);
+  const unrelated = emailTaskSource({ from: REPLY.from, subject: 'Re: Event', text: 'Book venue.' });
+  state.tasks = [
+    { ...task, id: 'a', source: unrelated },
+    { ...task, id: 'b', notes: 'Q4 workbook', status: 'done' },
+    { ...task, id: 'c', notes: 'Q4 workbook', status: 'archived' },
+    { ...task, id: 'd', notes: 'Q4 workbook', deletedAt: '2026-10-28T12:00:00Z' },
+    ...Array.from({ length: 21 }, (_, i) => ({ ...task, id: 'other-' + i, notes: 'workbook '.repeat(25) })),
+    { ...task, id: 'waiting', status: 'waiting', notes: 'Q4 workbook' },
+    { ...task, id: 'title', title: 'Revise Q4 workbook' },
+  ];
+  const candidates = reconciliation.emailTaskCandidates(source, state);
+  assert.equal(candidates.length, 20);
+  assert.deepEqual(candidates.slice(0, 2).map((item) => item.id), ['title', 'waiting']);
+  assert.ok(candidates.slice(2).every((item) => item.id.startsWith('other-')));
+});
+
+const history = '\r\n\r\nOn October 29, Chloe wrote:\r\n> Please finish by Friday.';
+for (const { name, message, modelDue, quote, expected } of [
+  { name: 'quoted weekday', message: { text: 'Please also correct page 2.' + history }, modelDue: null, expected: '2026-12-22' },
+  { name: 'quoted date echoed by the model', message: { text: 'Correct page 2.\n> Due Friday.' }, modelDue: '2026-12-18', quote: 'Due Friday', expected: '2026-12-22' },
+  { name: 'unprefixed reply history', message: { text: 'Correct page 2.\nOn Oct 29, Chloe\nwrote:\nDue Friday.' }, modelDue: null, expected: '2026-12-22' },
+  { name: 'Outlook history', message: { text: 'Correct page 2.\nFrom: Chloe\nSent: October 29\nSubject: Due Friday' }, modelDue: null, expected: '2026-12-22' },
+  { name: 'HTML quotation', message: { html: '<p>Correct page 2.</p><blockquote><p>Old message</p><p>Due Friday.</p></blockquote>' }, modelDue: null, expected: '2026-12-22' },
+  { name: 'flattened plain text alongside HTML history', message: { text: 'Correct page 2.\nDue Friday.', html: '<p>Correct page 2.</p><div class="gmail_quote">Due Friday.</div>' }, modelDue: null, expected: '2026-12-22' },
+  { name: 'carried-over subject', message: { subject: 'Re: Workbook by Friday', text: 'Correct page 2.' }, modelDue: null, expected: '2026-12-22' },
+  { name: 'dated sentence before reply header', message: { text: 'On Monday, send the workbook by Monday.' + history }, modelDue: null, expected: '2026-12-21' },
+  { name: 'new weekday', message: { text: 'Correct page 2 by Monday.' + history }, modelDue: null, expected: '2026-12-21' },
+  { name: 'new calendar date', message: { text: 'Correct page 2 by December 21.' + history }, modelDue: '2026-12-21', quote: 'by December 21', expected: '2026-12-21' },
+]) {
+  void test('reply deadline uses only the current message — ' + name, async (t) => {
+    t.mock.method(Date, 'now', () => Date.parse('2026-12-16T17:00:00Z'));
+    const email = { from: REPLY.from, subject: REPLY.subject, ...message };
+    const source = emailTaskSource(email);
+    const f = fixture(email);
+    t.after(() => f.database.close());
+    const state = (await f.store.readWorkspace(f.owner)).workspace;
+    state.tasks[0].dueDate = '2026-12-22';
+    f.put(state);
+    t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(init!.body as string);
+      assert.equal(JSON.parse(request.input).request, source);
+      assert.ok(request.text.format.schema.properties.tasks.items.required.includes('dueDateQuote'));
+      return respond([{ ...draft(), dueDate: modelDue, dueDateQuote: quote ?? null, notes: 'Correct page 2.' }]);
+    });
+    const result = await f.save();
+    assert.deepEqual(result.updatedTaskIds, [f.task.id]);
+    const [saved] = (await f.store.readWorkspace(f.owner)).workspace.tasks;
+    assert.equal(saved.dueDate, expected);
+    assert.equal(saved.emailUpdates?.[0].source, source);
+  });
+}
+
+void test('a deadline for a second outcome does not change the existing task in a mixed reply', async (t) => {
+  const f = fixture({ ...REPLY, text: 'Correct page 2. Prepare the invoice by Monday.' + history });
+  t.after(() => f.database.close());
+  t.mock.method(globalThis, 'fetch', async () => respond([
+    { ...draft(), dueDate: '2026-12-18', dueDateQuote: 'by Friday' },
+    { ...draft(null), title: 'Prepare invoice', dueDate: '2026-12-21', dueDateQuote: null },
+  ]));
+  const { tasks } = await f.save();
+  assert.deepEqual(tasks.map((task) => task.dueDate), [f.task.dueDate, '2026-12-21']);
+});
+
+void test('basic capture keeps a fresh subject deadline and ignores forwarded planning details', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-16T17:00:00Z'));
+  const email = {
+    from: REPLY.from,
+    subject: 'Finish the workbook by Monday',
+    text: 'Correct page 2.\n-----Original Message-----\nHigh priority. 90 minutes. Start Friday.',
+  };
+  const source = emailTaskSource(email);
+  const [prepared] = await prepareCaptureDrafts(
+    source, model.newAccountWorkspace(), undefined, undefined, undefined,
+    { email: emailProjectContext(email, 'tasks@example.com') },
+  );
+  assert.equal(prepared.source, source);
+  assert.equal(prepared.dueDate, '2026-12-21');
+  assert.equal(prepared.notBefore, null);
+  assert.equal(prepared.priority, 'medium');
+  assert.equal(prepared.estimateProvisional, true);
+});
 
 void test('the workbook reply updates one unfinished task and replay never creates tasks or checklist entries', async (t) => {
   t.mock.method(Date, 'now', () => Date.parse('2026-10-29T14:17:00Z'));
