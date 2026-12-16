@@ -1,6 +1,9 @@
 // Created by Cory McCabe
 import SwiftUI
 import EventKit
+#if os(iOS)
+import UserNotifications
+#endif
 
 struct SettingsView: View {
     let store: WorkspaceStore
@@ -13,6 +16,10 @@ struct SettingsView: View {
     var body: some View {
         Form {
             WorkHoursSettings(store: store, settings: settings)
+            AIAssistantSettings(store: store)
+            #if os(iOS)
+            ControlCaptureSettings()
+            #endif
             if store.suggestions?.status.available == true {
                 Section("Task suggestions") {
                     Text("Suggestions recognize your routines, remember workflows, and help with tasks that keep moving later. Review each before changing your plan.").font(.callout).foregroundStyle(.secondary)
@@ -135,12 +142,115 @@ struct SettingsView: View {
     }
 }
 
+#if os(iOS)
+private struct ControlCaptureSettings: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var authorization = UNAuthorizationStatus.notDetermined
+    @State private var requesting = false
+    @State private var requestFailed = false
+
+    var body: some View {
+        Section {
+            if authorization == .notDetermined || authorization == .provisional {
+                Button("Allow Capture Notifications") {
+                    Task { await requestPermission() }
+                }
+                .disabled(requesting)
+                .accessibilityIdentifier("allowCaptureNotifications")
+            } else {
+                Button("Open Notification Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+            }
+            if requestFailed {
+                Text("Couldn’t request notification access. Try again.")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Control Center Capture")
+        } footer: {
+            Text("Tap the Followthrough lightning bolt, then press and hold the New Task notification to capture.")
+                .task(id: scenePhase) {
+                    if scenePhase == .active {
+                        authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                    }
+                }
+        }
+    }
+
+    private func requestPermission() async {
+        requesting = true
+        defer { requesting = false }
+        let center = UNUserNotificationCenter.current()
+        do {
+            _ = try await center.requestAuthorization(options: [.alert])
+            requestFailed = false
+        } catch {
+            requestFailed = true
+        }
+        authorization = await center.notificationSettings().authorizationStatus
+    }
+}
+#endif
+
+private struct AIAssistantSettings: View {
+    let store: WorkspaceStore
+    @State private var saveError: String?
+
+    private func save(_ key: String, _ value: JSONValue) {
+        let saved = store.mutate(action: "update_settings", title: "AI assistant",
+                                 fields: ["settings": .object([key: value])])
+        saveError = saved ? nil : "Could not save your AI assistant settings. Try again."
+    }
+
+    var body: some View {
+        Section {
+            Picker("AI assistant", selection: Binding(get: { store.defaultAssistant }, set: { value in
+                guard value != store.defaultAssistant else { return }
+                save("aiAssistant", .string(value.rawValue))
+            })) {
+                ForEach(AIAssistant.allCases, id: \.self) { value in
+                    Text(verbatim: value.displayName).tag(value)
+                }
+            }
+            .accessibilityIdentifier("aiAssistantPicker")
+            Toggle("Ask every time", isOn: Binding(get: { store.askForAssistant }, set: { value in
+                guard value != store.askForAssistant else { return }
+                save("askForAssistant", .bool(value))
+            }))
+            .toggleStyle(.switch)
+            .controlSize(.regular)
+            .tint(Color.followMint)
+            .accessibilityIdentifier("askForAssistant")
+            if let saveError { Text(saveError).foregroundStyle(.orange) }
+        } header: {
+            Text("Do this for me")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                if store.askForAssistant {
+                    Text("Choose an assistant each time you use ‘Do this for me.’ Your default stays the same.")
+                } else {
+                    Text("Where tasks go when you choose ‘Do this for me.’ Your choice syncs across web, Mac, and iPhone.")
+                    Text(store.defaultAssistant.settingsInstructions)
+                }
+            }
+        }
+    }
+}
+
 #if os(macOS)
 private struct MenuBarAppearanceSettings: View {
     @AppStorage(MenuBarIconAppearance.monochromeDefaultsKey) private var monochrome = false
     @AppStorage(MacMenuBarCapture.visibleDefaultsKey) private var showInMenuBar = true
+    @AppStorage(MacMenuBarCapture.upNextDefaultsKey) private var showUpNext = false
+    @AppStorage(MacMenuBarCapture.characterLimitDefaultsKey) private var storedCharacterLimit = MenuBarUpNext.defaultCharacterLimit
 
     var body: some View {
+        let limits = MenuBarUpNext.characterLimitRange
+        let characterLimit = MenuBarUpNext.clampedCharacterLimit(storedCharacterLimit)
         Section("Menu bar") {
             Toggle("Show in the menu bar", isOn: $showInMenuBar)
                 .toggleStyle(.switch)
@@ -148,6 +258,34 @@ private struct MenuBarAppearanceSettings: View {
                 .tint(Color.followMint)
                 .help("macOS must also allow Followthrough in System Settings → Menu Bar.")
                 .accessibilityIdentifier("showInMenuBar")
+            Toggle("Show up next task", isOn: $showUpNext)
+                .toggleStyle(.switch)
+                .controlSize(.regular)
+                .tint(Color.followMint)
+                .disabled(!showInMenuBar)
+                .help("Show the current task or the next task in your work hours. Outside work hours, the countdown starts 90 minutes before the next task.")
+                .accessibilityIdentifier("showUpNextTask")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Task name length")
+                    Spacer()
+                    Text("\(characterLimit) characters")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: Binding(
+                    get: { Double(characterLimit) },
+                    set: { storedCharacterLimit = Int($0.rounded()) }
+                ), in: Double(limits.lowerBound)...Double(limits.upperBound), step: 1) {
+                    Text("Task name length")
+                }
+                .labelsHidden()
+                .tint(Color.followMint)
+                .accessibilityValue("\(characterLimit) characters")
+                .accessibilityIdentifier("menuBarCharacterLimit")
+            }
+            .disabled(!showInMenuBar || !showUpNext)
+            .help("The limit includes the project label and spaces. The countdown always stays visible.")
             Toggle("Monochrome icon", isOn: $monochrome)
                 .toggleStyle(.switch)
                 .controlSize(.regular)

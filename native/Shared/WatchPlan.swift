@@ -70,11 +70,7 @@ enum WatchCalendarDay {
     }
 }
 
-struct WatchPlanBlock: Codable, Equatable, Sendable {
-    let task: WatchPlanTask
-    let start: Date
-    let end: Date
-}
+typealias WatchPlanBlock = UpNextBlock<WatchPlanTask>
 
 /// A bounded, account-bound copy of active tasks and scheduled work. No credentials.
 struct WatchPlanSnapshot: Codable, Equatable, Sendable {
@@ -84,73 +80,100 @@ struct WatchPlanSnapshot: Codable, Equatable, Sendable {
     var tasks: [WatchPlanTask]? = nil
     var totalTaskCount: Int? = nil
     var timeZone: String? = nil
-    /// The app's priority/deadline order, independent of block or task-list order.
-    var taskOrder: [String]? = nil
+    var revision: Int? = nil
+    var hasMoreBlocks: Bool? = nil
 
-    /// Older cached plans contain scheduled blocks only. Keep them usable offline.
-    var listedTasks: [WatchPlanTask] {
-        if let tasks { return tasks }
-        var seen = Set<String>()
-        return blocks.sorted { $0.start < $1.start }.compactMap {
-            seen.insert($0.task.id).inserted ? $0.task : nil
-        }
+    /// A queued reply may arrive after a newer application context.
+    func supersedes(_ previous: Self?) -> Bool {
+        guard let previous, previous.workspaceID == workspaceID else { return true }
+        if let revision, let old = previous.revision, revision != old { return revision > old }
+        if previous.revision != nil && revision == nil { return false }
+        return updatedAt >= previous.updatedAt
     }
 
-    /// Leave room in WatchConnectivity's message for the account and envelope.
-    static func bounded(workspaceID: String, updatedAt: Date, blocks: [WatchPlanBlock], tasks: [WatchPlanTask],
-                        timeZone: String? = nil, taskOrder: [String]? = nil) -> Self {
-        let retainedBlocks = Array(blocks.prefix(24))
-        let scheduledIDs = Set(retainedBlocks.map { $0.task.id })
-        var result = Self(workspaceID: workspaceID, updatedAt: updatedAt, blocks: retainedBlocks,
-                          tasks: Array(tasks.prefix(128)), totalTaskCount: tasks.count,
-                          timeZone: timeZone, taskOrder: taskOrder?.filter { scheduledIDs.contains($0) })
-        while ((try? JSONEncoder().encode(result).count) ?? Int.max) > 44_000 {
-            if result.tasks?.isEmpty == false { result.tasks?.removeLast() }
-            else if result.blocks.count > 1 {
-                result = Self(workspaceID: workspaceID, updatedAt: updatedAt, blocks: Array(result.blocks.dropLast()),
-                              tasks: result.tasks, totalTaskCount: tasks.count,
-                              timeZone: result.timeZone, taskOrder: result.taskOrder)
-            } else { break }
+    /// Reuse scheduled details when a long schedule leaves room for only
+    /// part of the separate list. Legacy plans also contain just blocks.
+    var listedTasks: [WatchPlanTask] {
+        if let tasks, totalTaskCount == nil || tasks.count == totalTaskCount { return tasks }
+        var result = tasks ?? []
+        var seen = Set(result.map(\.id))
+        for block in blocks.sorted(by: WatchPlanBlock.precedes) where seen.insert(block.task.id).inserted {
+            if result.count >= 128 { break }
+            result.append(block.task)
         }
         return result
     }
 
+    // Version 1 peers reject the entire context above 64 blocks.
+    static let transferBlockLimit = 64
+    private static let transferBytes = 44_000
+
+    /// Reserve space for the transfer envelope. Favor upcoming sessions,
+    /// then fit as much of the task list as possible without repeated trimming.
+    static func bounded(workspaceID: String, updatedAt: Date, blocks: [WatchPlanBlock], tasks: [WatchPlanTask],
+                        timeZone: String? = nil, revision: Int? = nil) -> Self {
+        var retained = Array(blocks.prefix(transferBlockLimit))
+        var clippedForecast = false
+        func snapshot(_ blockCount: Int, _ taskCount: Int) -> Self {
+            let partial = clippedForecast || blockCount < blocks.count
+            return Self(workspaceID: workspaceID, updatedAt: updatedAt, blocks: Array(retained.prefix(blockCount)),
+                        tasks: Array(tasks.prefix(taskCount)), totalTaskCount: tasks.count,
+                        timeZone: timeZone, revision: revision, hasMoreBlocks: partial ? true : nil)
+        }
+        func size(_ value: some Encodable) -> Int {
+            (try? JSONEncoder().encode(value).count) ?? Int.max
+        }
+        func largestPrefix(_ limit: Int, fits: (Int) -> Bool) -> Int {
+            if fits(limit) { return limit }
+            var low = 0, high = limit
+            while low < high {
+                let mid = (low + high + 1) / 2
+                if fits(mid) { low = mid } else { high = mid - 1 }
+            }
+            return low
+        }
+        if let windows = retained.first?.forecast?.windows, size(snapshot(retained.count, 0)) > transferBytes {
+            // On a fragmented calendar the forecast alone may exceed the
+            // envelope. Reserve at least half for actual sessions and tasks.
+            let keep = largestPrefix(windows.count) { size(Array(windows.prefix($0))) <= transferBytes / 2 }
+            if keep < windows.count {
+                retained[0].forecast?.windows = Array(windows.prefix(keep))
+                clippedForecast = true
+            }
+        }
+        let count = largestPrefix(retained.count) { size(snapshot($0, 0)) <= transferBytes }
+        let taskCount = largestPrefix(min(128, tasks.count)) { size(snapshot(count, $0)) <= transferBytes }
+        return snapshot(count, taskCount)
+    }
+
     func next(at date: Date = .now) -> WatchPlanBlock? {
-        let calendar = calendar
-        let ranks = Dictionary(uniqueKeysWithValues: (taskOrder ?? []).enumerated().map { ($0.element, $0.offset) })
-        return blocks.filter { $0.end > date && calendar.isDate($0.start, inSameDayAs: date) }.sorted {
-            let a = ranks[$0.task.id] ?? Int.max, b = ranks[$1.task.id] ?? Int.max
-            if a != b { return a < b }
-            if $0.start != $1.start { return $0.start < $1.start }
-            return $0.task.id < $1.task.id
-        }.first
+        blocks.upNext(at: date)
     }
 
     func task(_ id: String) -> WatchPlanTask? { tasks?.first { $0.id == id } ?? blocks.first { $0.task.id == id }?.task }
 
     func nextBlock(for id: String, at date: Date = .now) -> WatchPlanBlock? {
-        blocks.filter { $0.task.id == id && $0.end > date }.min { $0.start < $1.start }
+        if let current = next(at: date), current.task.id == id { return current }
+        return blocks.filter { $0.task.id == id && $0.end > date }.min { $0.start < $1.start }
     }
 
-    private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
-        return calendar
-    }
-
-    /// Advance at block boundaries and local midnight without needing the phone.
     func timelineDates(from now: Date) -> [Date] {
-        [now] + Set(blocks.flatMap { [calendar.startOfDay(for: $0.start), $0.start, $0.end] }.filter { $0 > now }).sorted()
+        blocks.timelineDates(from: now, timeZone: timeZone)
     }
 
+    var needsSyncWhenEmpty: Bool { hasMoreBlocks == true || !blocks.isEmpty }
+
+    // Existing caches may contain up to 128 blocks. Only the sender needs
+    // the stricter cap for a Watch running the previous release.
     var valid: Bool {
-        workspaceID.count == 64 && workspaceID.allSatisfy(\.isHexDigit) && blocks.count <= 64
-            && blocks.allSatisfy { $0.task.valid && $0.start < $0.end }
+        workspaceID.count == 64 && workspaceID.allSatisfy(\.isHexDigit) && blocks.count <= 128
+            && blocks.allSatisfy { block in
+                block.task.valid && block.start < block.end &&
+                    (block.forecast?.windows.allSatisfy(\.valid) ?? true)
+            }
             && tasks.map { $0.count <= 128 && $0.allSatisfy(\.valid) && Set($0.map(\.id)).count == $0.count } != false
             && totalTaskCount.map { $0 >= (tasks?.count ?? 0) } != false
             && timeZone.map { TimeZone(identifier: $0) != nil } != false
-            && taskOrder.map { $0.count <= 64 && Set($0).count == $0.count
-                && $0.allSatisfy { !$0.isEmpty && $0.utf16.count <= 200 } } != false
     }
 }
 
@@ -202,3 +225,28 @@ enum WatchPlanStorage {
         }
     }
 }
+
+#if !os(watchOS)
+extension Workspace {
+    func watchSnapshot(workspaceID: String, now: Date) -> WatchPlanSnapshot {
+        // One lookahead block records whether the transport omitted work.
+        let upcoming = upcomingBlocks(at: now).prefix(WatchPlanSnapshot.transferBlockLimit + 1).map { block in
+            WatchPlanBlock(task: watchTask(block.task), start: block.start, end: block.end, forecast: block.forecast)
+        }
+        return .bounded(workspaceID: workspaceID, updatedAt: now, blocks: upcoming,
+                        tasks: tasksForList(includeCompleted: false).map(watchTask),
+                        timeZone: settings.timeZone, revision: revision)
+    }
+
+    func watchTask(_ task: FTTask) -> WatchPlanTask {
+        let project = self.project(task.projectId)
+        return WatchPlanTask(id: task.id, title: String(task.title.prefix(300)),
+            project: project.map { String($0.label.prefix(80)) },
+            remainingMinutes: task.remainingMinutes, updatedAt: task.updatedAt,
+            canComplete: !hasUnfinishedPrerequisites(for: task),
+            projectName: project.map { String($0.name.prefix(200)) }, projectColor: project?.color,
+            estimateMinutes: task.estimateMinutes, priority: WatchTaskPriority(rawValue: task.priority.rawValue),
+            dueDate: task.dueDate, status: task.status)
+    }
+}
+#endif

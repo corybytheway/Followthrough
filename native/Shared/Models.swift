@@ -93,15 +93,29 @@ enum ProjectKeywords {
         return Array(unique(candidates).filter { !$0.isEmpty && $0.utf16.count <= 100 && !excluded.contains(normalized($0)) }.prefix(8))
     }
 }
+enum TaskSplitPreference: String, Codable, Sendable {
+    case automatic, single, allow
+    static let minimumMinutes = 60
+
+    func allowsSplitting(estimate: Int) -> Bool {
+        estimate >= Self.minimumMinutes && (self == .allow || (self == .automatic && estimate >= 90))
+    }
+}
+
 struct FTTask: Codable, Identifiable, Hashable, Sendable {
     var id: String; var title: String; var projectId: String?; var notes: String; var source: String
     var steps: [FTStep]; var estimateMinutes: Int; var remainingMinutes: Int; var priority: Priority
     var status: String; var dueDate: String?; var notBefore: String?; var blockers: [String]; var splittable: Bool
     var createdAt: String; var updatedAt: String; var completedAt: String?; var deletedAt: String?
     var estimateProvisional: Bool?
+    var splitPreference: TaskSplitPreference?
     var captureGroupId: String?
     var captureIndex: Int?
     var active: Bool { deletedAt == nil && status != "archived" && status != "done" }
+    func isSameVersion(as current: FTTask?) -> Bool {
+        id == current?.id && updatedAt == current?.updatedAt
+    }
+
     func displayTitle(project: FTProject?, scopedProjectID: String? = nil) -> String {
         guard let project else { return title }
         guard scopedProjectID == project.id, projectId == project.id else {
@@ -121,7 +135,16 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
     static let workdayMinutes = 8 * 60
     static let workweekMinutes = 5 * workdayMinutes
     static let maxTaskMinutes = 60000
-    static let durationPresets = [15, 30, 45, 60, 120, 180, 240, 360, workdayMinutes,
+    var savedSplitPreference: TaskSplitPreference {
+        if let splitPreference { return splitPreference }
+        if estimateMinutes < TaskSplitPreference.minimumMinutes { return .automatic }
+        return splittable ? .allow : .single
+    }
+    var allowsSplitting: Bool {
+        get { savedSplitPreference.allowsSplitting(estimate: estimateMinutes) }
+        set { splitPreference = newValue ? .allow : .single }
+    }
+    static let durationPresets = [15, 30, 45, 60, 90, 120, 180, 240, 360, workdayMinutes,
         2 * workdayMinutes, 3 * workdayMinutes, workweekMinutes]
     static func durationPreset(_ minutes: Int) -> Int {
         if minutes <= workdayMinutes { return durationPresets.first(where: { $0 >= minutes })! }
@@ -147,18 +170,49 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
         return parts.joined(separator: " ")
     }
 }
+struct TaskDeadline {
+    let date: Date
+    let dayOffset: Int
+    let includesYear: Bool
+    let timeZone: TimeZone
+
+    init?(day: String?, relativeTo now: Date, timeZone: TimeZone) {
+        guard let day, day.utf8.count == 10 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        // Deadlines are calendar days in the workspace, not UTC timestamps.
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.calendar = calendar
+        parser.timeZone = timeZone
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.isLenient = false
+        guard let date = parser.date(from: day), parser.string(from: date) == day else { return nil }
+        self.date = date
+        self.timeZone = timeZone
+        dayOffset = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: date).day ?? 0
+        includesYear = calendar.component(.year, from: date) != calendar.component(.year, from: now)
+    }
+}
 struct FTBlock: Codable, Identifiable, Hashable, Sendable {
     var id: String; var taskId: String; var start: String; var end: String
     var startDate: Date { Date.iso(start) ?? .distantPast }
     var endDate: Date { Date.iso(end) ?? .distantPast }
 }
 struct FTBusy: Codable, Identifiable, Hashable, Sendable { var id: String; var title: String; var start: String; var end: String; var source: String }
-struct FTWarning: Codable, Hashable, Sendable { var taskId: String; var reason: String; var message: String }
+struct FTWarning: Codable, Hashable, Sendable {
+    var taskId: String
+    var reason: String
+    var message: String
+    var splitActionLabel: String?
+}
 struct FTSettings: Codable, Hashable, Sendable {
     var timeZone: String; var workStart: String; var workEnd: String; var workDays: [Int]
     var maxBlockMinutes: Int; var breakEveryMinutes: Int; var breakMinutes: Int
+    var aiAssistant: String? = nil
+    var askForAssistant: Bool? = nil
 }
-struct Workspace: Codable, Sendable {
+struct Workspace: Codable, Equatable, Sendable {
     var projects: [FTProject]; var tasks: [FTTask]; var busy: [FTBusy]; var blocks: [FTBlock]
     var settings: FTSettings; var plannedAt: String?; var currentDate: String; var revision: Int; var warnings: [FTWarning]
     var projectsAlphabetically: [FTProject] { projects.sorted(by: FTProject.alphabetically) }
@@ -221,7 +275,28 @@ struct PendingMutation: Codable, Identifiable, Sendable {
     var title: String
     var createdAt = Date()
     var baseTask: FTTask?
+    var sendsCaptureReceipt: Bool? = nil
+    // Optional so an outbox written before conflict review was supported still loads.
+    var needsTaskReview: Bool? = nil
+
+    var taskIDNeedingReview: String? {
+        guard needsTaskReview == true, case .string(let id) = body["id"] else { return nil }
+        return id
+    }
 }
+
+extension Array where Element == PendingMutation {
+    var taskIDsNeedingReview: Set<String> { Set(compactMap(\.taskIDNeedingReview)) }
+
+    var nextSendableMutation: PendingMutation? {
+        let pausedTasks = taskIDsNeedingReview
+        return first { operation in
+            guard case .string(let id) = operation.body["id"] else { return true }
+            return !pausedTasks.contains(id)
+        }
+    }
+}
+
 struct MutationResult: Decodable, Sendable {
     struct Result: Decodable, Sendable { var tasks: [FTTask]? }
     var state: Workspace
@@ -255,6 +330,7 @@ struct CaptureReceipt: Identifiable, Sendable {
 }
 struct SharedPreview: Codable, Sendable {
     var title: String; var taskId: String?; var project: String?; var remaining: String?; var updatedAt: Date
+    var hasSyncedWorkspace: Bool? = nil
 }
 extension Date {
     static func iso(_ value: String) -> Date? {
@@ -308,13 +384,6 @@ enum SharedStorage {
         return local
     }()
     static var extensionsAvailable: Bool { directory == FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:group) }
-    static func savePreview(_ preview: SharedPreview) {
-        if let data = try? JSONEncoder().encode(preview) { try? data.write(to: directory.appendingPathComponent("widget.json"), options: .atomic) }
-    }
-    static func preview() -> SharedPreview? {
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent("widget.json")) else { return nil }
-        return try? JSONDecoder().decode(SharedPreview.self, from: data)
-    }
     static func bind(_ identity: String) throws {
         try Data(identity.utf8).write(to:directory.appendingPathComponent("identity"),options:.atomic)
     }
@@ -449,7 +518,11 @@ enum TaskEditReconciliation {
         }
         guard let data = try? JSONEncoder().encode(JSONValue.object(baseline)),
               let advanced = try? JSONDecoder().decode(FTTask.self, from: data) else { return next }
-        var next = next; next.baseTask = advanced
+        var next = next
+        next.baseTask = advanced
+        // Use the acknowledged version immediately if the same merge check
+        // would accept it after a 409. Keep the proven baseline for later edits.
+        if case .retry(let rebased) = resolve(next, latest: confirmed) { next.body = rebased.body }
         return next
     }
 
@@ -466,9 +539,17 @@ enum TaskEditReconciliation {
         // Do not change the lifecycle of a task that was completed/reopened on
         // another device while a different edit was waiting locally.
         guard latest.status == base.status || patch["status"] == .string(latest.status) else { return .review }
-        guard patch.allSatisfy({ key, value in
+        // These fields affect one another during validation and scheduling.
+        let relatedFields = [
+            ["estimateMinutes", "remainingMinutes", "estimateProvisional", "splitPreference", "splittable"],
+            ["dueDate", "notBefore"],
+            ["status", "blockers"]
+        ]
+        var compared = Set(patch.keys)
+        for group in relatedFields where !compared.isDisjoint(with: group) { compared.formUnion(group) }
+        guard compared.allSatisfy({ key in
             let now = current[key] ?? .null
-            return now == (original[key] ?? .null) || now == value
+            return now == (original[key] ?? .null) || now == patch[key]
         }) else { return .review }
         var retry = operation
         var fields = patch
@@ -502,7 +583,11 @@ enum TaskCompletionPresentation {
         return id
     }
     static func task(_ task: FTTask, operations: [PendingMutation], blocked: PendingMutation?) -> FTTask {
-        guard task.deletedAt == nil, task.status != "archived", blockedTaskID(blocked) != task.id else { return task }
+        let blockedIDs = operations.taskIDsNeedingReview.union(blockedTaskID(blocked).map { [$0] } ?? [])
+        return projectedTask(task, operations: operations, blockedIDs: blockedIDs)
+    }
+    private static func projectedTask(_ task: FTTask, operations: [PendingMutation], blockedIDs: Set<String>) -> FTTask {
+        guard task.deletedAt == nil, task.status != "archived", !blockedIDs.contains(task.id) else { return task }
         var result = task
         for operation in operations where operation.endpoint == "api/native/workspace" && operation.body["action"] == .string("update_task") && operation.body["id"] == .string(task.id) {
             guard let fields = TaskEditReconciliation.patch(operation), case .string(let status) = fields["status"], ["ready", "waiting", "done"].contains(status) else { continue }
@@ -516,10 +601,10 @@ enum TaskCompletionPresentation {
     }
     static func workspace(_ workspace: Workspace, operations: [PendingMutation], blocked: PendingMutation?, feedback: [String: TaskCompletionFeedback]) -> Workspace {
         var result = workspace
-        let blockedID = blockedTaskID(blocked)
+        let blockedIDs = operations.taskIDsNeedingReview.union(blockedTaskID(blocked).map { [$0] } ?? [])
         result.tasks = workspace.tasks.map { task in
-            var result = Self.task(task, operations: operations, blocked: blocked)
-            if task.deletedAt == nil, task.status != "archived", blockedID != task.id, let held = feedback[task.id] {
+            var result = projectedTask(task, operations: operations, blockedIDs: blockedIDs)
+            if task.deletedAt == nil, task.status != "archived", !blockedIDs.contains(task.id), let held = feedback[task.id] {
                 // Keep the row in place long enough to see the checkmark, even
                 // if a fast response has already completed/reordered the task.
                 result.status = held.before.status
@@ -529,7 +614,7 @@ enum TaskCompletionPresentation {
         }
         let active = Set(result.tasks.filter(\.active).map(\.id))
         let existing = Set(result.blocks.map(\.id))
-        result.blocks += feedback.values.filter { blockedID != $0.before.id }.flatMap(\.blocks).filter { !existing.contains($0.id) }
+        result.blocks += feedback.values.filter { !blockedIDs.contains($0.before.id) }.flatMap(\.blocks).filter { !existing.contains($0.id) }
         result.blocks = result.blocks.filter { active.contains($0.taskId) }
         return result
     }

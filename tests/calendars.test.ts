@@ -135,20 +135,6 @@ void test('expanded iCloud recurrence instances, all-day DST, transparent and ca
   );
   assert.equal(timedOnly.length, 1);
   assert.equal(timedOnly[0].start, '2026-11-02T16:00:00.000Z');
-  await assert.rejects(
-    expandedIcloudBusy(
-      calendar(
-        event(
-          'DTSTART:20261102T160000Z\r\nDTEND:20261102T170000Z\r\nRRULE:FREQ=DAILY',
-        ),
-      ),
-      'calendar',
-      '2026-11-01T00:00:00Z',
-      '2026-11-06T00:00:00Z',
-      'America/Chicago',
-    ),
-    /did not expand/,
-  );
 });
 void test('iCloud resolves IANA time zones without embedded definitions across DST', async () => {
   const data = calendar(

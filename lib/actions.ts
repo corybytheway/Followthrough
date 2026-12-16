@@ -1,11 +1,13 @@
 // Created by Cory McCabe
-import type { Workspace } from './model';
+import type { Task, Workspace } from './model';
 import { captureDependencyIndexes } from './capture-dependencies';
 import { emailCaptureTasks, updateEmailTask } from './email-task-reconciliation';
+import { plan } from './scheduler';
 import { recordTaskBehavior, eligibleTask, normalizedAction } from './suggestion-engine';
 import {
   InputError,
   integer,
+  isAssistantOnlyPatch,
   object,
   projectInput,
   settingsInput,
@@ -13,13 +15,44 @@ import {
   text,
 } from './validation';
 
+function taskValuesMatch(left: unknown, right: unknown) {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
+function canRebaseTaskEdit(
+  task: Task,
+  patch: Record<string, unknown>,
+  baseline: Record<string, unknown>,
+  edited: string[],
+) {
+  if (task.deletedAt || task.status === 'archived') return false;
+  // Changing these together can alter task behavior even with no exact
+  // field overlap. Require the baseline for the entire group.
+  const related = [
+    ['estimateMinutes', 'remainingMinutes', 'estimateProvisional', 'splitPreference', 'splittable'],
+    ['dueDate', 'notBefore'],
+    ['status', 'blockers'],
+  ];
+  const compared = new Set([...edited, 'status']);
+  for (const group of related)
+    if (group.some((key) => edited.includes(key)))
+      for (const key of group) compared.add(key);
+
+  return [...compared].every((key) => {
+    const current = task[key as keyof Task];
+    return (Object.hasOwn(baseline, key) && taskValuesMatch(current, baseline[key])) ||
+      (Object.hasOwn(patch, key) && taskValuesMatch(current, patch[key]));
+  });
+}
+
 export function applyAction(
   workspace: Workspace,
   raw: unknown,
+  at = Date.now(),
 ): { workspace: Workspace; result: Record<string, unknown> } {
   const v = object(raw),
     w = structuredClone(workspace),
-    now = new Date().toISOString();
+    now = new Date(at).toISOString();
   let result: Record<string, unknown> = {};
   switch (v.action) {
     case 'delete_task': {
@@ -171,21 +204,42 @@ export function applyAction(
       result = { task };
       break;
     }
+    case 'split_for_deadline': {
+      const i = w.tasks.findIndex((t) => t.id === v.id);
+      const task = w.tasks[i];
+      // A calendar refresh or an offline retry can make a displayed offer stale.
+      const splitApplied = Boolean(task && task.updatedAt === v.expectedUpdatedAt &&
+        plan(w, at).warnings.some((warning) => warning.taskId === task.id && warning.splitActionLabel));
+      if (splitApplied)
+        w.tasks[i] = taskInput({ splitPreference: 'allow' }, w, task);
+      result = { splitApplied };
+      break;
+    }
     case 'update_task': {
       const i = w.tasks.findIndex((t) => t.id === v.id);
       if (i < 0) throw new InputError('Task not found.');
+      const task = w.tasks[i];
       const update = object(v.task);
+      const baseline = update.expectedFields === undefined ? undefined : object(update.expectedFields);
+      const edited = Object.keys(update).filter((key) => key !== 'expectedUpdatedAt' && key !== 'expectedFields');
+      const alreadyApplied = baseline && !task.deletedAt && task.status !== 'archived' &&
+        edited.every((key) => taskValuesMatch(task[key as keyof Task], update[key]));
+      if (alreadyApplied) {
+        result = { task };
+        break;
+      }
       if (
         update.expectedUpdatedAt !== undefined &&
-        update.expectedUpdatedAt !== w.tasks[i].updatedAt
+        update.expectedUpdatedAt !== task.updatedAt &&
+        !(baseline && canRebaseTaskEdit(task, update, baseline, edited))
       )
         throw Object.assign(
           new InputError(
             'This task changed while you were editing it. Close and reopen the task to review the latest version.',
           ),
-          { status: 409 },
+          { status: 409, code: 'task_edit_conflict' },
         );
-      w.tasks[i] = taskInput(v.task, w, w.tasks[i]);
+      w.tasks[i] = taskInput(update, w, task);
       recordTaskBehavior(
         workspace.tasks[i],
         w.tasks[i],
@@ -305,11 +359,13 @@ export function applyAction(
       result = { removed: true };
       break;
     }
-    case 'update_settings':
-      w.settings = settingsInput(v.settings, w.settings);
-      w.blocks = [];
+    case 'update_settings': {
+      const patch = object(v.settings);
+      w.settings = settingsInput(patch, w.settings);
+      if (!isAssistantOnlyPatch(patch)) w.blocks = [];
       result = { settings: w.settings };
       break;
+    }
     case 'add_busy_time': {
       if (w.busy.length >= 2000)
         throw new InputError('Remove old busy times before adding more.');

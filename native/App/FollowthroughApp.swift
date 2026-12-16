@@ -9,7 +9,9 @@ import AppIntents
         _ = PhoneWatchCaptureRelay.shared
         #endif
     }
-    #if os(macOS)
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(FollowthroughIOSAppDelegate.self) private var appDelegate
+    #elseif os(macOS)
     @NSApplicationDelegateAdaptor(FollowthroughMacAppDelegate.self) private var appDelegate
     @State private var captureShortcut = MacCaptureShortcut()
     @State private var menuBarCapture = MacMenuBarCapture()
@@ -68,24 +70,31 @@ import AppIntents
 
 private struct WorkspaceWindowContent: View {
     @Bindable var store: WorkspaceStore
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         RootView(store: store)
             .tint(.followAccent)
             .onOpenURL { store.open($0) }
-            .task {
-                await store.start()
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(20))
-                    if !Task.isCancelled { await store.sync() }
+            .task(id: phase) {
+                guard phase == .active else { return }
+                #if DEBUG && os(iOS)
+                if ProcessInfo.processInfo.arguments.contains("--verify-photo-intelligence") {
+                    await PhotoIntelligenceDiagnostic.run()
+                    return
                 }
+                #endif
+                store.start()
+                await store.refreshWorkspaceIfDue()
+                guard !Task.isCancelled else { return }
+                store.synchronizeDeviceTimeZone()
+                await store.syncPeriodically()
             }
     }
 }
 
 struct RootView: View {
     @Bindable var store: WorkspaceStore
-    @Environment(\.scenePhase) private var phase
     var body: some View {
         Group {
             if !store.connected && store.workspace == nil { ConnectionView(store: store) }
@@ -111,8 +120,30 @@ struct RootView: View {
         }
         .modifier(CapturePresentation(store: store))
         .sheet(item: $store.selectedTask) { TaskEditor(store: store, task: $0) }
-        .onChange(of: phase) { _, value in
-            if value == .active { Task { await store.sync(); store.synchronizeDeviceTimeZone() } }
+        .sheet(isPresented: $store.photoReviewPresented) { PhotoCaptureReviewView(store: store) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if store.hasRejectedPhotoDrafts || !store.photoCaptures.isEmpty {
+                HStack {
+                    Label {
+                        if store.hasRejectedPhotoDrafts {
+                            Text("Photo tasks need review")
+                        } else if store.photoCaptures.contains(where: { $0.drafts?.isEmpty == false }) {
+                            Text("Task drafts ready to review")
+                        } else {
+                            Text("Shared photos ready to review")
+                        }
+                    } icon: { Image(systemName: "photo") }
+                    .font(.callout)
+                    Spacer()
+                    Button("Review") {
+                        if store.hasRejectedPhotoDrafts { store.editRejectedPhotoDrafts() }
+                        else { store.reviewNextPhoto() }
+                    }
+                        .disabled(store.selectedTask != nil || store.captureFocused || (store.hasRejectedPhotoDrafts && store.syncing))
+                        .accessibilityIdentifier("reviewSharedPhotos")
+                }
+                .padding().background(.thinMaterial)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NSSystemTimeZoneDidChange)) { _ in
             store.synchronizeDeviceTimeZone()
@@ -143,8 +174,8 @@ struct ConnectionView: View {
             VStack(alignment: .leading, spacing: 24) {
                 Image(systemName:"bolt.fill").font(.system(size:32, weight:.bold)).foregroundStyle(Color.followMint)
                     .frame(width:64,height:64).background(Color.followNavy,in:RoundedRectangle(cornerRadius:18))
-                Text("Your tasks.\nPlanned for you.").font(.system(size:40,weight:.bold,design:.rounded))
-                Text("Your projects, your calendar, and one clear next step.").foregroundStyle(.secondary)
+                Text("Access Followthrough").font(.system(size:40,weight:.bold,design:.rounded))
+                Text("Create an account or sign in to your workspace.").foregroundStyle(.secondary)
                 #if os(macOS)
                 MacCaptureShortcutLesson()
                 #endif
@@ -315,7 +346,7 @@ struct WorkspaceSaveStatus: View {
     let store: WorkspaceStore
     @State private var showingDetails = false
 
-    private var saving: Bool { store.connected && store.syncing && !store.pending.isEmpty && !store.blockedMutation }
+    private var saving: Bool { store.connected && store.syncing && store.hasChangesToSend }
     private var workspaceNeedsAttention: Bool {
         store.error != nil || store.blockedMutation || !store.connected || (!store.pending.isEmpty && !saving)
     }
@@ -363,6 +394,7 @@ struct WorkspaceSaveStatus: View {
 private struct WorkspaceSaveDetails: View {
     @Bindable var store: WorkspaceStore
     @State private var confirmingDiscard = false
+    @State private var discardID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -370,6 +402,11 @@ private struct WorkspaceSaveDetails: View {
                 Label(store.blockedMutation ? "Review saved changes" : "Could not sync", systemImage: "exclamationmark.icloud")
                     .font(.headline)
                 Text(error).font(.callout).foregroundStyle(Color.secondary)
+            } else if store.savedChangeNeedingReview != nil {
+                Label("Review saved changes", systemImage: "exclamationmark.icloud")
+                    .font(.headline)
+                Text("An edit is saved on this device while the task’s newer changes are reviewed.")
+                    .font(.callout).foregroundStyle(Color.secondary)
             } else if let error = store.suggestionSyncError {
                 Label("Task suggestions need attention", systemImage: "lightbulb")
                     .font(.headline)
@@ -403,8 +440,12 @@ private struct WorkspaceSaveDetails: View {
                 Button("Review saved task") { store.reviewSavedTask() }
                     .accessibilityIdentifier("reviewSavedTask")
             }
-            if store.blockedMutation && !store.pending.isEmpty {
-                Button("Discard saved edit", role: .destructive) { confirmingDiscard = true }
+            if let change = store.savedChangeNeedingReview, !store.hasRejectedPhotoDrafts {
+                Button("Discard saved edit", role: .destructive) {
+                    discardID = change.id
+                    confirmingDiscard = true
+                }
+                .disabled(store.syncing)
             }
         }
         .buttonStyle(.plain)
@@ -416,7 +457,9 @@ private struct WorkspaceSaveDetails: View {
             TaskSyncConflictView(store: store, conflict: conflict)
         }
         .confirmationDialog("Discard this saved edit?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard saved edit", role: .destructive) { store.discardFirstPending() }
+            Button("Discard saved edit", role: .destructive) {
+                if let discardID { store.discardSavedChange(id: discardID) }
+            }
         } message: {
             Text("This removes the pending edit from this device and keeps the version already on the server.")
         }
@@ -512,13 +555,16 @@ private struct TaskSyncConflictView: View {
     private func label(_ key: String) -> String {
         ["title": "Task name", "projectId": "Project", "notes": "Notes", "estimateMinutes": "Estimated time",
          "remainingMinutes": "Time remaining", "priority": "Priority", "status": "Status", "dueDate": "Deadline",
-         "notBefore": "Start date", "splittable": "Multiple work sessions", "blockers": "Blocked by", "steps": "Suggested steps"][key] ?? key
+         "notBefore": "Start date", "splittable": "Multiple work sessions", "splitPreference": "Multiple work sessions", "blockers": "Blocked by", "steps": "Suggested steps"][key] ?? key
     }
     private func display(_ value: JSONValue, key: String) -> String {
         switch value {
         case .null: return key == "projectId" ? "No project" : "None"
         case .string(let string):
             if key == "projectId" { return store.workspace?.project(string)?.name ?? "Unavailable project" }
+            if key == "splitPreference" {
+                return ["automatic": "Use estimated time", "allow": "On", "single": "Off"][string] ?? string
+            }
             return string.isEmpty ? "Empty" : string
         case .number(let number): return FTTask.duration(Int(number))
         case .bool(let enabled): return enabled ? "On" : "Off"
@@ -792,7 +838,14 @@ struct TodayTaskList: View {
                 Button("View all tasks →") { store.selectedSection = "tasks" }.buttonStyle(.plain).foregroundStyle(Color.followAccent)
             } else {
                 VStack(spacing:0) { ForEach(workspace.todayTasks) { task in
-                    TaskRow(task:task,project:workspace.project(task.projectId),completionStatus:store.completionStatus(for:task),completionEnabled:store.canComplete(task, in:workspace),blocked:workspace.hasUnfinishedPrerequisites(for:task),warning:workspace.warnings.first { $0.taskId == task.id && ["deadline", "capacity"].contains($0.reason) }?.message,onSelect:{store.selectedTask = task},onComplete:{store.complete(task)})
+                    TaskRow(
+                        task: task, project: workspace.project(task.projectId), timeZone: workspace.settings.timeZone,
+                        completionStatus: store.completionStatus(for: task), completionEnabled: store.canComplete(task, in: workspace),
+                        blocked: workspace.hasUnfinishedPrerequisites(for: task),
+                        warning: workspace.warnings.first { $0.taskId == task.id && ["deadline", "capacity"].contains($0.reason) },
+                        onSelect: { store.selectedTask = task }, onComplete: { store.complete(task) },
+                        onSplit: { store.splitForDeadline(task) }
+                    )
                     if task.id != workspace.todayTasks.last?.id { Divider().padding(.leading,70) }
                 } }
                 .background(Color.card,in:RoundedRectangle(cornerRadius:18))
@@ -805,14 +858,16 @@ struct TaskRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let task: FTTask
     let project: FTProject?
+    let timeZone: String
     var scopedProjectID: String? = nil
     var completionStatus: String? = nil
     var completionEnabled = true
     var blocked = false
-    let warning: String?
+    let warning: FTWarning?
     var searchQuery = ""
     let onSelect: () -> Void
     let onComplete: () -> Void
+    let onSplit: () -> Void
     private var completed: Bool { (completionStatus ?? task.status) == "done" }
     private var unavailable: Bool { blocked && !completed }
     var body: some View {
@@ -833,42 +888,142 @@ struct TaskRow: View {
             .accessibilityValue(completed ? "Completed" : unavailable ? "Blocked by unfinished tasks" : "Not completed")
             .accessibilityIdentifier("completeTask_" + task.id)
             .animation(reduceMotion ? nil : .easeInOut(duration:0.16), value:completed)
-            Button(action:onSelect) {
-                VStack(alignment:.leading,spacing:9) {
-                    SearchHighlightedText(text: task.displayTitle(project: project, scopedProjectID: scopedProjectID), query: searchQuery, muted: unavailable).font(.system(size:15,weight:.semibold)).foregroundStyle(unavailable ? Color.secondary : Color.primary).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-                    if let project {
-                        HStack(spacing:6) {
-                            Image(systemName:"circle.fill").font(.system(size:6)).foregroundStyle(unavailable ? Color.secondary : Color(hex:project.color))
-                            SearchHighlightedText(text: project.name, query: searchQuery, muted: unavailable).foregroundStyle(unavailable ? Color.secondary : Color.primary).lineLimit(1)
-                        }.font(.system(size:12))
-                    }
-                    HStack(spacing:12) {
-                        Text(task.remainingLabel)
-                        if !task.steps.isEmpty { Text("\(task.steps.filter(\.done).count)/\(task.steps.count) steps") }
-                        if unavailable { Text("Blocked") }
-                        if task.priority == .top || task.priority == .high { Text("\(task.priority.title) priority").fontWeight(.bold).foregroundStyle(unavailable ? Color.secondary : task.priority == .top ? Color.red : Color(hex:"#ffae00")) }
-                    }.font(.system(size:12)).foregroundStyle(.secondary)
-                    if let excerpt = TaskSearch.excerpt(for: task, query: searchQuery) {
-                        TaskSearchExcerptView(excerpt: excerpt, muted: unavailable)
-                            .accessibilityIdentifier("taskSearchExcerpt_\(task.id)")
-                    }
-                    if let warning {
-                        Label {
-                            Text(warning).foregroundStyle(unavailable ? Color.secondary : Color.primary)
-                        } icon: {
-                            Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(unavailable ? Color.secondary : Color.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Button(action:onSelect) {
+                    VStack(alignment:.leading,spacing:9) {
+                        SearchHighlightedText(text: task.displayTitle(project: project, scopedProjectID: scopedProjectID), query: searchQuery, muted: unavailable).font(.system(size:15,weight:.semibold)).foregroundStyle(unavailable ? Color.secondary : Color.primary).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                        if let project {
+                            HStack(spacing:6) {
+                                Image(systemName:"circle.fill").font(.system(size:6)).foregroundStyle(unavailable ? Color.secondary : Color(hex:project.color))
+                                SearchHighlightedText(text: project.name, query: searchQuery, muted: unavailable).foregroundStyle(unavailable ? Color.secondary : Color.primary).lineLimit(1)
+                            }.font(.system(size:12))
                         }
-                        .font(.system(size:12))
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal:false,vertical:true)
-                        .accessibilityElement(children:.combine)
-                        .accessibilityLabel("Scheduling warning: \(warning)")
-                        .accessibilityIdentifier("taskSchedulingWarning_\(task.id)")
+                        TaskRowMetadata(task: task, timeZone: timeZone, completed: completed, unavailable: unavailable)
+                        if let excerpt = TaskSearch.excerpt(for: task, query: searchQuery) {
+                            TaskSearchExcerptView(excerpt: excerpt, muted: unavailable)
+                                .accessibilityIdentifier("taskSearchExcerpt_\(task.id)")
+                        }
+                        if let warning {
+                            Label {
+                                Text(warning.message).foregroundStyle(unavailable ? Color.secondary : Color.primary)
+                            } icon: {
+                                Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(unavailable ? Color.secondary : Color.orange)
+                            }
+                            .font(.system(size:12))
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal:false,vertical:true)
+                            .accessibilityElement(children:.combine)
+                            .accessibilityLabel("Scheduling warning: \(warning.message)")
+                            .accessibilityIdentifier("taskSchedulingWarning_\(task.id)")
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if let label = warning?.splitActionLabel, !completed {
+                    Button(action: onSplit) {
+                        Text(label)
+                            #if os(iOS)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                            #endif
                     }
-                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+                    .buttonStyle(.borderless)
+                    .tint(.followAccent)
+                    .accessibilityIdentifier("splitForDeadline_\(task.id)")
+                }
+            }
             Image(systemName:"arrow.up.right").font(.system(size:12,weight:.medium)).foregroundStyle(.secondary).padding(.top,5)
         }.padding(.horizontal,14).padding(.vertical,14)
+    }
+}
+private struct TaskRowMetadata: View {
+    let task: FTTask
+    let timeZone: String
+    let completed: Bool
+    let unavailable: Bool
+
+    private var hasStatus: Bool { unavailable || task.priority == .top || task.priority == .high }
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let deadline = TaskDeadline(day: task.dueDate, relativeTo: context.date, timeZone: TimeZone(identifier: timeZone) ?? .current)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(task.remainingLabel)
+                    if let deadline {
+                        TaskMetadataSeparator()
+                        TaskDeadlineText(deadline: deadline, completed: completed)
+                    }
+                    if hasStatus {
+                        TaskMetadataSeparator()
+                        TaskRowStatus(priority: task.priority, unavailable: unavailable)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(task.remainingLabel).fixedSize()
+                        if let deadline {
+                            TaskMetadataSeparator()
+                            TaskDeadlineText(deadline: deadline, completed: completed)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if hasStatus { TaskRowStatus(priority: task.priority, unavailable: unavailable) }
+                }
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct TaskMetadataSeparator: View {
+    var body: some View {
+        Text(verbatim: "•")
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+}
+
+private struct TaskRowStatus: View {
+    let priority: Priority
+    let unavailable: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if unavailable { Text("Blocked") }
+            if priority == .top || priority == .high {
+                if unavailable { TaskMetadataSeparator() }
+                Text("\(priority.title) priority")
+                    .fontWeight(.bold)
+                    .foregroundStyle(unavailable ? Color.secondary : priority == .top ? Color.red : Color(hex: "#ffae00"))
+            }
+        }
+    }
+}
+
+private struct TaskDeadlineText: View {
+    @Environment(\.locale) private var locale
+    let deadline: TaskDeadline
+    let completed: Bool
+
+    private var overdue: Bool { deadline.dayOffset < 0 && !completed }
+    private var dateFormat: Date.FormatStyle {
+        var format = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        if deadline.includesYear { format = format.year() }
+        format.locale = locale
+        format.timeZone = deadline.timeZone
+        return format
+    }
+
+    var body: some View {
+        Group {
+            if overdue { Text("Overdue \(deadline.date, format: dateFormat)") }
+            else if deadline.dayOffset == 0 { Text("Due today") }
+            else if deadline.dayOffset == 1 { Text("Due tomorrow") }
+            else { Text("Due \(deadline.date, format: dateFormat)") }
+        }
+        .foregroundStyle(overdue ? Color.red : Color.secondary)
     }
 }
 private struct SearchHighlightedText: View {
@@ -1028,7 +1183,14 @@ struct TasksView: View {
                 Text("No tasks match these filters").foregroundStyle(.secondary)
             }
             ForEach(visibleTasks) { task in
-                TaskRow(task:task,project:workspace.project(task.projectId),scopedProjectID:scopedProjectID,completionStatus:store.completionStatus(for:task),completionEnabled:store.canComplete(task, in:workspace),blocked:workspace.hasUnfinishedPrerequisites(for:task),warning:workspace.warnings.first { $0.taskId == task.id && ["deadline", "capacity"].contains($0.reason) }?.message,searchQuery:search,onSelect:{store.selectedTask = task},onComplete:{store.complete(task)}).listRowInsets(EdgeInsets())
+                TaskRow(
+                    task: task, project: workspace.project(task.projectId), timeZone: workspace.settings.timeZone,
+                    scopedProjectID: scopedProjectID, completionStatus: store.completionStatus(for: task),
+                    completionEnabled: store.canComplete(task, in: workspace), blocked: workspace.hasUnfinishedPrerequisites(for: task),
+                    warning: workspace.warnings.first { $0.taskId == task.id && ["deadline", "capacity"].contains($0.reason) },
+                    searchQuery: search, onSelect: { store.selectedTask = task }, onComplete: { store.complete(task) },
+                    onSplit: { store.splitForDeadline(task) }
+                ).listRowInsets(EdgeInsets())
                     .id(task.id)
             }
         }
@@ -1835,8 +1997,11 @@ struct MenuBarContent: View {
     @State private var submittedCaptureID: String?
     @State private var captureError: String?
     @State private var openingHandoff = false
+    @State private var preparedHandoff: TaskHandoff?
+    @State private var assistantChoiceTask: FTTask?
     @State private var handoffError: String?
-    private var nextTask: FTTask? { store.presentationWorkspace?.todayTasks.first }
+    @State private var handoffNotice: String?
+    private var nextTask: FTTask? { menuBar.upNext?.task }
     private var submitting: Bool { submittedCaptureID != nil }
 
     var body: some View {
@@ -1856,20 +2021,46 @@ struct MenuBarContent: View {
                     onComplete: { store.complete(task) },
                     onHandoff: { handoff(task) }
                 )
+                .popover(item: $assistantChoiceTask) { requested in
+                    AssistantChoices { assistant in
+                        assistantChoiceTask = nil
+                        handoff(requested, assistant: assistant)
+                    } cancel: {
+                        assistantChoiceTask = nil
+                    }
+                }
+                .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
             } else {
                 Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
                     .font(.headline)
+                    .accessibilityIdentifier("menuBarEmptyState")
             }
             if let handoffError { Text(handoffError).font(.callout).foregroundStyle(.red) }
+            if let handoffNotice { Text(handoffNotice).font(.callout).foregroundStyle(.secondary) }
             Divider()
-            MenuBarCaptureComposer(text: $store.captureText, submitting: submitting,
-                                   error: captureError, focusRequestID: menuBar.focusRequestID, onSubmit: submitCapture)
+            if store.selectedTask != nil, let receipt = store.captureReceipt {
+                MenuBarCaptureReceipt(receipt: receipt, connected: store.connected,
+                                      onDone: { store.finishCapture() },
+                                      onRetry: { if store.connected { store.retry() } else { store.connect() } },
+                                      onEdit: store.editBlockedCapture)
+            } else {
+                MenuBarCaptureComposer(text: $store.captureText, submitting: submitting,
+                                       error: captureError, focusRequestID: menuBar.focusRequestID, onSubmit: submitCapture)
+            }
         }
         .padding(12)
         .frame(width: 340)
+        .onChange(of: nextTask) { previous, current in
+            guard previous?.isSameVersion(as: current) != true else { return }
+            assistantChoiceTask = nil
+            preparedHandoff = nil
+            handoffError = nil
+            handoffNotice = nil
+        }
         .onChange(of: store.captureReceipt?.phase) { _, _ in followCaptureProgress() }
         .onChange(of: store.captureText) { captureError = nil }
         .onAppear(perform: followCaptureProgress)
+        .task { await store.refreshWorkspaceIfDue() }
     }
 
     private func followCaptureProgress() {
@@ -1888,9 +2079,6 @@ struct MenuBarContent: View {
     private func submitCapture() {
         guard !submitting, !store.captureText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard store.workspace != nil else { showMainWindow(); return }
-        guard store.selectedTask == nil else {
-            captureError = "Finish or cancel the open task edit before adding a request."; return
-        }
         if store.captureReceipt != nil { showCaptureResult(); return }
         guard !store.blockedMutation else {
             captureError = "Review your waiting changes in Followthrough before adding a request."; return
@@ -1905,10 +2093,11 @@ struct MenuBarContent: View {
 
     private func showCaptureResult() {
         submittedCaptureID = nil
-        if store.selectedTask == nil {
-            store.selectedSection = "today"
-            store.focusCapture()
-        }
+        // Keep the result in the menu bar while another task's draft is open.
+        // Capture uses its own durable request and must not dismiss that editor.
+        guard store.selectedTask == nil else { return }
+        store.selectedSection = "today"
+        store.focusCapture()
         showMainWindow()
     }
 
@@ -1923,23 +2112,50 @@ struct MenuBarContent: View {
         showMainWindow()
     }
 
-    private func handoff(_ task: FTTask) {
-        guard !openingHandoff else { return }
-        openingHandoff = true
+    private func handoff(_ task: FTTask, assistant: AIAssistant? = nil) {
+        // The next task can change while the server or the chooser is open.
+        guard !openingHandoff, task.isSameVersion(as: nextTask) else { return }
         handoffError = nil
+        handoffNotice = nil
+        if assistant == nil && store.askForAssistant {
+            assistantChoiceTask = task
+            return
+        }
+        openingHandoff = true
         Task {
             do {
-                let handoff = try await store.handoff(task)
-                openURL(handoff.appURL) { accepted in
-                    if accepted { openingHandoff = false }
-                    else if handoff.appURL != handoff.browserURL {
-                        openURL(handoff.browserURL) { browserAccepted in
-                            openingHandoff = false
-                            if !browserAccepted { handoffError = "Could not open ChatGPT. Try again." }
-                        }
-                    } else {
+                let handoff = try await store.handoff(task, assistant: assistant)
+                openingHandoff = false
+                guard task.isSameVersion(as: nextTask) else { return }
+                guard let handoff else {
+                    assistantChoiceTask = task
+                    return
+                }
+                if handoff.requiresPaste {
+                    try handoff.prepareForOpening()
+                    preparedHandoff = handoff
+                } else { openPreparedHandoff(handoff) }
+            } catch {
+                openingHandoff = false
+                if task.isSameVersion(as: nextTask) { handoffError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func openPreparedHandoff(_ handoff: TaskHandoff) {
+        guard !openingHandoff else { return }
+        openingHandoff = true
+        Task {
+            do {
+                try handoff.prepareForOpening()
+                if handoff.requiresPaste {
+                    handoffNotice = String(localized: handoff.pasteInstructions)
+                }
+                if await handoff.openApp() { openingHandoff = false }
+                else {
+                    openURL(handoff.browserURL) { accepted in
                         openingHandoff = false
-                        handoffError = "Could not open ChatGPT. Try again."
+                        if !accepted { handoffError = String(localized: "Could not open \(handoff.assistant.displayName). Try again.") }
                     }
                 }
             } catch {
@@ -1947,6 +2163,53 @@ struct MenuBarContent: View {
                 handoffError = error.localizedDescription
             }
         }
+    }
+
+}
+
+private struct MenuBarCaptureReceipt: View {
+    let receipt: CaptureReceipt
+    let connected: Bool
+    let onDone: () -> Void
+    let onRetry: () -> Void
+    let onEdit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch receipt.phase {
+            case .sending:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Adding to your plan…")
+                }
+            case .saved(let tasks):
+                Label(tasks.count == 1 ? "1 task added" : "\(tasks.count) tasks added", systemImage: "checkmark.circle.fill")
+                    .fontWeight(.semibold)
+                Button("Add another", action: onDone)
+                    .accessibilityIdentifier("menuBarCaptureAnother")
+            case .queued(let message):
+                Label("Saved on this device", systemImage: "tray.and.arrow.down")
+                    .fontWeight(.semibold)
+                Text(message ?? "Waiting to sync with your workspace. Your request will be added when the connection is available.")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Keep working", action: onDone)
+                    Spacer()
+                    Button(connected ? "Retry now" : "Reconnect", action: onRetry)
+                        .accessibilityIdentifier("menuBarCaptureRetry")
+                }
+            case .needsAttention(let message):
+                Label("Couldn’t add this request", systemImage: "exclamationmark.circle")
+                    .fontWeight(.semibold)
+                Text(message).foregroundStyle(.secondary)
+                Button("Edit request", action: onEdit)
+                    .accessibilityIdentifier("menuBarCaptureEdit")
+            }
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("menuBarCaptureReceipt")
     }
 }
 
@@ -1973,7 +2236,13 @@ private struct MenuBarCaptureComposer: View {
                     .lineLimit(1...4)
                     .focused($inputFocused)
                     .defaultFocus($inputFocused, true)
-                    .onAppear { inputFocused = true }
+                    .task {
+                        // The field is recreated after Add another or Edit request.
+                        // Wait for it to attach before restoring keyboard focus.
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        inputFocused = true
+                    }
                     .onDisappear { inputFocused = false }
                     .onChange(of: focusRequestID) { inputFocused = true }
                     .onSubmit(onSubmit)

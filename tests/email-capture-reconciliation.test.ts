@@ -180,6 +180,59 @@ void test('three email stages targeting the same outcome become one task with ch
   } finally { f.database.close(); }
 });
 
+void test('a mixed reply keeps the existing split preference and replays the same linked tasks', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => respond([
+    draft(),
+    {
+      ...draft(null),
+      title: 'Prepare an invoice',
+      notes: '',
+      steps: ['Confirm the final amount'],
+      blockedByTaskIndexes: [0],
+    },
+  ]));
+  const f = fixture();
+  try {
+    const first = await f.save();
+    assert.equal(first.tasks.length, 2);
+    const [updated, created] = first.tasks;
+    assert.equal(updated.id, f.task.id);
+    assert.equal(updated.splitPreference, 'single');
+    assert.deepEqual(created.blockers, [updated.id]);
+    assert.deepEqual(first.updatedTaskIds, [updated.id]);
+
+    const saved = (await f.store.readWorkspace(f.owner)).workspace;
+    saved.recentRequests = [];
+    f.put(saved);
+    const replay = await f.save();
+    assert.equal(replay.duplicate, true);
+    assert.deepEqual(replay.tasks, first.tasks);
+    assert.deepEqual(replay.updatedTaskIds, first.updatedTaskIds);
+    assert.equal((await f.store.readWorkspace(f.owner)).workspace.tasks.length, 2);
+    assert.equal(fetch.mock.callCount(), 1);
+  } finally {
+    f.database.close();
+  }
+});
+
+void test('project routing cannot move an existing match to a different project', async (t) => {
+  const f = fixture();
+  t.mock.method(globalThis, 'fetch', async () => respond([draft()]));
+  try {
+    const current = (await f.store.readWorkspace(f.owner)).workspace;
+    current.projects.push({ id: 'studio', name: 'Studio', aliases: [], description: '', color: '#4465ff' });
+    const subject = 'Studio workbook';
+    await assert.rejects(
+      prepareCaptureDrafts(EMAIL, current, 'test-key', undefined, undefined, {
+        email: { subject, body: EMAIL, from: 'a@example.com', recipients: [], inboundAddress: 'tasks@example.com' },
+      }),
+      /project does not match the existing task/,
+    );
+  } finally {
+    f.database.close();
+  }
+});
+
 void test('a different document in the same email subject remains a separate outcome', async (t) => {
   let sawScope = false;
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {

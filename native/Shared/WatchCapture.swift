@@ -6,9 +6,32 @@ struct WatchWorkspaceLink: Equatable, Sendable {
     let workspaceID: String?
     let plan: WatchPlanSnapshot?
 
-    init(workspaceID: String?, plan: WatchPlanSnapshot? = nil) {
+    // Order the envelope as well as the plan. A sign-out has no plan, and
+    // revisions from two different workspaces cannot be compared.
+    let sequence: Int64?
+
+    init(workspaceID: String?, plan: WatchPlanSnapshot? = nil, sequence: Int64? = nil) {
+        self.sequence = sequence
         self.workspaceID = workspaceID
         self.plan = plan
+    }
+
+    @MainActor static func publication(workspaceID: String?, plan: WatchPlanSnapshot?,
+                                       defaults: UserDefaults = .standard, now: Date = .now) -> Self {
+        let key = "watchWorkspaceSequence"
+        // Preserve ordering across launches and clock corrections. Start near
+        // wall time so a fresh installation can supersede an old pairing.
+        let previous = defaults.object(forKey: key) as? Int64 ?? 0
+        let sequence = max(Int64(now.timeIntervalSince1970 * 1_000_000), previous + 1)
+        defaults.set(sequence, forKey: key)
+        return Self(workspaceID: workspaceID, plan: plan, sequence: sequence)
+    }
+
+    func follows(_ previous: Int64, currentWorkspace: String?, isContext: Bool) -> Bool {
+        if let sequence { return sequence > previous }
+        // Legacy queued replies cannot switch accounts. Only the phone's
+        // application context can establish a legacy pairing.
+        return previous == 0 && (isContext || workspaceID == currentWorkspace)
     }
 
     static var request: [String: Any] { ["kind": "workspaceRequest", "version": 1] }
@@ -18,6 +41,7 @@ struct WatchWorkspaceLink: Equatable, Sendable {
 
     var message: [String: Any] {
         var message: [String: Any] = ["kind": "workspaceContext", "version": 1, "workspace": workspaceID ?? ""]
+        if let sequence { message["sequence"] = sequence }
         if let plan, let data = try? JSONEncoder().encode(plan) { message["plan"] = data }
         return message
     }
@@ -26,6 +50,8 @@ struct WatchWorkspaceLink: Equatable, Sendable {
         guard message["kind"] as? String == "workspaceContext", message["version"] as? Int == 1,
               let workspace = message["workspace"] as? String,
               workspace.isEmpty || (workspace.count == 64 && workspace.allSatisfy({ $0.isHexDigit })) else { return nil }
+        sequence = message["sequence"] as? Int64
+        guard message["sequence"] == nil || (sequence ?? 0) > 0 else { return nil }
         workspaceID = workspace.isEmpty ? nil : workspace
         if let data = message["plan"] as? Data {
             guard data.count <= 45_000, let snapshot = try? JSONDecoder().decode(WatchPlanSnapshot.self, from: data),

@@ -13,17 +13,19 @@ struct TaskEditor: View {
     @State private var confirmDiscard = false
     @State private var handoffError: String?
     @State private var openingHandoff = false
+    @State private var preparedHandoff: TaskHandoff?
+    @State private var choosingAssistant = false
 
     init(store: WorkspaceStore, task: FTTask) {
         self.store = store
         self.task = task
-        var initialDraft = task
-        let durations = FTTask.editorDurations(estimate: task.estimateMinutes, remaining: task.remainingMinutes)
-        initialDraft.estimateMinutes = durations.estimate
-        initialDraft.remainingMinutes = durations.remaining
-        _draft = State(initialValue: initialDraft)
-        _estimateOptions = State(initialValue: FTTask.durationOptions([durations.estimate]))
-        _remainingOptions = State(initialValue: FTTask.durationOptions([durations.remaining]))
+        // Opening details must not edit a task. Include exact stored durations
+        // in the pickers so legacy estimates and logged progress stay unchanged.
+        var draft = task
+        draft.splitPreference = task.savedSplitPreference
+        _draft = State(initialValue: draft)
+        _estimateOptions = State(initialValue: FTTask.durationOptions([task.estimateMinutes]))
+        _remainingOptions = State(initialValue: FTTask.durationOptions([task.remainingMinutes]))
     }
 
     var body: some View {
@@ -34,10 +36,16 @@ struct TaskEditor: View {
                         completed: task.status == "done",
                         active: task.active,
                         canComplete: store.canComplete(task),
+                        hasUnsavedChanges: hasChanges,
                         openingHandoff: openingHandoff,
+                        assistant: store.askForAssistant ? nil : store.defaultAssistant,
+                        choosingAssistant: $choosingAssistant,
                         onComplete: { if store.complete(task) { dismiss() } },
                         onHandoff: handoff
                     )
+                    .onChange(of: task.id) { choosingAssistant = false }
+                    .onChange(of: task.updatedAt) { choosingAssistant = false }
+                    .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
                     if let handoffError { Text(handoffError).foregroundStyle(.red) }
                     TaskIdentityFields(draft: $draft, projects: store.workspace?.projectsAlphabetically ?? [])
                     TaskSecondaryActions(
@@ -55,7 +63,7 @@ struct TaskEditor: View {
                         ),
                         blockers: $draft.blockers
                     )
-                    TaskOriginalInput(source: task.source)
+                    TaskOriginalInput(source: task.source, createdAt: task.createdAt)
                     Button("Delete task", role: .destructive) { confirmDelete = true }
                         .buttonStyle(.bordered)
                         .tint(.red)
@@ -136,24 +144,47 @@ struct TaskEditor: View {
         else { dismiss() }
     }
 
-    private func handoff() {
-        guard !openingHandoff else { return }
-        openingHandoff = true
+    private func handoff(assistant: AIAssistant? = nil) {
+        guard !openingHandoff, !hasChanges else { return }
         handoffError = nil
+        if assistant == nil && store.askForAssistant {
+            choosingAssistant = true
+            return
+        }
+        openingHandoff = true
         Task {
             do {
-                let handoff = try await store.handoff(task)
-                openURL(handoff.appURL) { accepted in
-                    if accepted {
+                let result = try await store.handoff(task, assistant: assistant)
+                openingHandoff = false
+                // The editor stays editable while the saved task is fetched.
+                guard !hasChanges else { return }
+                guard let handoff = result else {
+                    choosingAssistant = true
+                    return
+                }
+                if handoff.requiresPaste {
+                    try handoff.prepareForOpening()
+                    preparedHandoff = handoff
+                } else { openPreparedHandoff(handoff) }
+            } catch {
+                openingHandoff = false
+                handoffError = error.localizedDescription
+            }
+        }
+    }
+
+
+    private func openPreparedHandoff(_ handoff: TaskHandoff) {
+        guard !openingHandoff, !hasChanges else { return }
+        openingHandoff = true
+        Task {
+            do {
+                try handoff.prepareForOpening()
+                if await handoff.openApp() { openingHandoff = false }
+                else {
+                    openURL(handoff.browserURL) { accepted in
                         openingHandoff = false
-                    } else if handoff.appURL != handoff.browserURL {
-                        openURL(handoff.browserURL) { browserAccepted in
-                            openingHandoff = false
-                            if !browserAccepted { handoffError = "Could not open ChatGPT. Try again." }
-                        }
-                    } else {
-                        openingHandoff = false
-                        handoffError = "Could not open ChatGPT. Try again."
+                        if !accepted { handoffError = String(localized: "Could not open \(handoff.assistant.displayName). Try again.") }
                     }
                 }
             } catch {
@@ -162,17 +193,18 @@ struct TaskEditor: View {
             }
         }
     }
-
     private func save() {
         guard validDraft && hasChanges else { return }
-        if store.updateTask(task, fields: editableFields(draft)) { dismiss() }
+        let original = editableFields(task)
+        let changes = editableFields(draft).filter { original[$0.key] != $0.value }
+        if store.updateTask(task, fields: changes) { dismiss() }
     }
 
     private func editableFields(_ task: FTTask) -> [String: JSONValue] {
         ["title": .string(task.title), "projectId": task.projectId.map(JSONValue.string) ?? .null,
          "notes": .string(task.notes), "estimateMinutes": .number(Double(task.estimateMinutes)), "remainingMinutes": .number(Double(task.remainingMinutes)),
          "priority": .string(task.priority.rawValue), "status": .string(task.status), "dueDate": task.dueDate.map(JSONValue.string) ?? .null,
-         "notBefore": task.notBefore.map(JSONValue.string) ?? .null, "splittable": .bool(task.splittable), "blockers": .array(task.blockers.map(JSONValue.string)),
+         "notBefore": task.notBefore.map(JSONValue.string) ?? .null, "splitPreference": .string(task.savedSplitPreference.rawValue), "blockers": .array(task.blockers.map(JSONValue.string)),
          "steps": .array(task.steps.map { .object(["id": .string($0.id), "title": .string($0.title), "done": .bool($0.done)]) })]
     }
 }
@@ -181,13 +213,19 @@ private struct TaskPrimaryActions: View {
     let completed: Bool
     let active: Bool
     let canComplete: Bool
+    let hasUnsavedChanges: Bool
     let openingHandoff: Bool
+    let assistant: AIAssistant?
+    @Binding var choosingAssistant: Bool
     let onComplete: () -> Void
-    let onHandoff: () -> Void
+    let onHandoff: (AIAssistant?) -> Void
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 completeButton
                 handoffButton
             }
@@ -198,6 +236,16 @@ private struct TaskPrimaryActions: View {
             }
         }
         .controlSize(.large)
+        #if os(macOS)
+        .popover(isPresented: $choosingAssistant) {
+            AssistantChoices { assistant in
+                choosingAssistant = false
+                onHandoff(assistant)
+            } cancel: {
+                choosingAssistant = false
+            }
+        }
+        #endif
     }
 
     private var completeButton: some View {
@@ -212,17 +260,47 @@ private struct TaskPrimaryActions: View {
     }
 
     private var handoffButton: some View {
-        Button(action: onHandoff) {
-            HStack(spacing: 8) {
-                if openingHandoff { ProgressView().controlSize(.small) }
-                Label(openingHandoff ? "Opening…" : "Do this for me", systemImage: "sparkles")
+        VStack(alignment: .leading, spacing: 6) {
+            Button { onHandoff(nil) } label: {
+                HStack(spacing: 8) {
+                    if openingHandoff { ProgressView().controlSize(.small) }
+                    Label(openingHandoff ? "Opening…" : "Do this for me", systemImage: "sparkles")
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity)
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(maxWidth: .infinity)
+            .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
+            .disabled(!active || hasUnsavedChanges || openingHandoff)
+            .accessibilityIdentifier("taskHandoff")
+            #if os(iOS)
+            .confirmationDialog("Choose an assistant", isPresented: $choosingAssistant, titleVisibility: .visible) {
+                ForEach(AIAssistant.allCases, id: \.self) { assistant in
+                    // The system dialog uses a fixed row height even for wrapped labels.
+                    let compactName = dynamicTypeSize.isAccessibilitySize && assistant == .geminiAIStudio
+                    Button { onHandoff(assistant) } label: {
+                        Text(verbatim: compactName ? "AI Studio" : assistant.displayName)
+                    }
+                    .accessibilityLabel(Text(verbatim: assistant.displayName))
+                    .accessibilityIdentifier("chooseAssistant-\(assistant.rawValue)")
+                }
+                Button("Cancel", role: .cancel) {}
+                    .accessibilityIdentifier("cancelAssistantChoice")
+            }
+            .tint(.primary)
+            #endif
+            if active {
+                Group {
+                    if hasUnsavedChanges {
+                        Text("Save your changes before handing off this task.")
+                    } else if let assistant, !assistant.supportsBrowserDraft {
+                        Text("Copy task details and open \(assistant.displayName)")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
-        .disabled(!active || openingHandoff)
-        .accessibilityIdentifier("taskHandoff")
     }
 }
 
@@ -283,15 +361,17 @@ private struct TaskPlanningFields: View {
                 OptionalDayField(title: "Deadline", value: $draft.dueDate)
                 OptionalDayField(title: "Start on or after", value: $draft.notBefore)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Split task into shorter calendar events if needed", isOn: $draft.splittable)
-                    .tint(.followMint)
-                    .toggleStyle(.switch)
-                    .accessibilityHint("If the whole task can't fit in one opening, Followthrough schedules parts of it where available.")
-                Text("If the whole task can't fit in one opening, Followthrough schedules parts of it where available.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if draft.estimateMinutes >= TaskSplitPreference.minimumMinutes {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Split task into shorter calendar events if needed", isOn: $draft.allowsSplitting)
+                        .tint(.followMint)
+                        .toggleStyle(.switch)
+                        .accessibilityHint("If the whole task can't fit in one opening, Followthrough schedules parts of it where available.")
+                    Text("If the whole task can't fit in one opening, Followthrough schedules parts of it where available.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(20)
@@ -466,9 +546,18 @@ private struct TaskPrerequisiteProjectGroup: View {
 
 private struct TaskOriginalInput: View {
     let source: String
+    let createdAt: String
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Original input").font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Original input").font(.headline)
+                if let date = Date.iso(createdAt) {
+                    Text("Created \(date, format: .dateTime.year().month().day())")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             Text(source.isEmpty ? "No original input" : source)
                 .textSelection(.enabled)
                 .lineSpacing(4)
@@ -542,4 +631,130 @@ struct ChecklistStyle: ToggleStyle {
 extension ToggleStyle where Self == ChecklistStyle {
     static var checklist: ChecklistStyle { ChecklistStyle() }
     static var completedChecklist: ChecklistStyle { ChecklistStyle(strikeWhenChecked: true) }
+}
+
+
+private struct TaskHandoffInstructions: ViewModifier {
+    @Binding var handoff: TaskHandoff?
+    let onOpen: (TaskHandoff) -> Void
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.sheet(isPresented: Binding(
+            get: { handoff != nil },
+            set: { if !$0 { handoff = nil } }
+        )) {
+            if let prepared = handoff {
+                TaskHandoffConfirmation(prepared: prepared) {
+                    handoff = nil
+                } onOpen: {
+                    handoff = nil
+                    onOpen(prepared)
+                }
+            }
+        }
+        #else
+        content.alert("Task details copied", isPresented: Binding(
+            get: { handoff != nil },
+            set: { if !$0 { handoff = nil } }
+        ), presenting: handoff) { prepared in
+            Button("Open \(prepared.assistant.displayName)") { onOpen(prepared) }
+                .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: { prepared in
+            Text(prepared.pasteInstructions)
+        }
+        #endif
+    }
+}
+
+#if os(iOS)
+private struct TaskHandoffConfirmation: View {
+    let prepared: TaskHandoff
+    let onCancel: () -> Void
+    let onOpen: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("Task details copied")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text(prepared.pasteInstructions)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { cancelButton; openButton }
+                    VStack(spacing: 12) { openButton; cancelButton }
+                }
+            }
+            .padding(24)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Color.card)
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(320), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var cancelButton: some View {
+        Button(role: .cancel, action: onCancel) {
+            Text("Cancel")
+                .font(.body.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(FollowthroughActionButtonStyle(fill: .primary.opacity(0.1), foreground: .primary))
+        .accessibilityIdentifier("handoffCancel")
+    }
+
+    private var openButton: some View {
+        Button(action: onOpen) {
+            Text("Open \(prepared.assistant.displayName)")
+                .font(.body.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
+        .accessibilityIdentifier("handoffOpen")
+    }
+}
+#endif
+
+#if os(macOS)
+struct AssistantChoices: View {
+    let select: (AIAssistant) -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Which AI assistant would you like to use?")
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(AIAssistant.allCases, id: \.self) { assistant in
+                Button { select(assistant) } label: {
+                    Text(verbatim: assistant.displayName).frame(maxWidth: .infinity)
+                }
+                .accessibilityIdentifier("chooseAssistant-\(assistant.rawValue)")
+            }
+            Divider()
+            Button(role: .cancel, action: cancel) {
+                Text("Cancel").frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("cancelAssistantChoice")
+            .keyboardShortcut(.cancelAction)
+        }
+        .buttonStyle(.bordered)
+        .tint(.primary)
+        .padding()
+        .frame(width: 270)
+    }
+}
+#endif
+
+extension View {
+    func taskHandoffInstructions(handoff: Binding<TaskHandoff?>, onOpen: @escaping (TaskHandoff) -> Void) -> some View {
+        modifier(TaskHandoffInstructions(handoff: handoff, onOpen: onOpen))
+    }
 }

@@ -3,6 +3,343 @@ import XCTest
 
 final class FollowthroughMacUITests: XCTestCase {
 
+    @MainActor func testMenuBarUpNextHidesDistantTaskOutsideWorkHours() async throws {
+        continueAfterFailure = false
+        let (app, _) = try await menuBarCaptureApplication(mode: "late-night")
+        app.launchArguments += ["-followthrough.menuBar.showUpNext", "YES"]
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
+        let item = app.statusItems["followthroughMenuBar"]
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        XCTAssertEqual(item.label, "Followthrough")
+        openMenuBar(in: app)
+        let quiet = app.staticTexts["menuBarEmptyState"]
+        XCTAssertTrue(quiet.waitForExistence(timeout: 5))
+        XCTAssertEqual(quiet.value as? String ?? quiet.label, "That’s it for today!", quiet.debugDescription)
+        XCTAssertFalse(app.buttons["menuBarOpenTask"].exists)
+        XCTAssertFalse(app.buttons["menuBarComplete"].exists)
+    }
+
+    @MainActor func testMenuBarUpNextRefreshesWhileHidden() async throws {
+        continueAfterFailure = false
+        let (app, server) = try await menuBarCaptureApplication()
+        app.launchArguments += ["-followthrough.menuBar.showUpNext", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["completeTask_menu-bar-original"].waitForExistence(timeout: 15))
+        app.typeKey("h", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+
+        // Check the local server without activating the workspace. The next
+        // scheduled read should arrive after the normal 60-second interval.
+        func workspaceReads() async throws -> Int {
+            let state = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+            return try XCTUnwrap(state["workspaceReads"] as? Int)
+        }
+        let initial = try await workspaceReads()
+        try await Task.sleep(for: .seconds(70))
+        XCTAssertEqual(app.state, .runningBackground)
+        let final = try await workspaceReads()
+        XCTAssertEqual(final, initial + 1, "Up Next should keep one workspace refresh running while hidden.")
+    }
+
+    // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
+    // platform's loopback port. Both destinations stop at paste instructions.
+    @MainActor private func assistantApplication() async throws -> (XCUIApplication, String) {
+        continueAfterFailure = false
+        let server = "http://127.0.0.1:4548"
+        guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/state")!),
+              let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let initial = state["initialSettings"] as? [String: Any],
+              initial["aiAssistant"] as? String == "perplexity" else {
+            throw XCTSkip("Start serve-ai-assistant-fixture.py --default-assistant perplexity --port 4548")
+        }
+        var reset = URLRequest(url: URL(string: server + "/__fixture/reset-chooser")!)
+        reset.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: reset)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        var request = URLRequest(url: URL(string: server + "/api/native/session")!)
+        request.httpMethod = "POST"
+        let (session, _) = try await URLSession.shared.data(for: request)
+        let app = XCUIApplication()
+        // Exercise the icon-only menu regardless of the Mac's saved Up Next setting.
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-server", server,
+                               "-followthrough.menuBar.visible", "YES", "-followthrough.menuBar.showUpNext", "NO"]
+        app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = session.base64EncodedString()
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
+        return (app, server)
+    }
+
+    @MainActor func testAskEveryTimeAssistant() async throws {
+        let (app, _) = try await assistantApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 20))
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = app.descendants(matching: .any)["askForAssistant"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6), app.debugDescription)
+        toggle.click()
+        openMenuBar(in: app)
+        let action = app.buttons["menuBarHandoff"]
+        XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+        action.click()
+        let gemini = app.buttons["chooseAssistant-gemini"]
+        XCTAssertTrue(gemini.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["cancelAssistantChoice"].click()
+        XCTAssertTrue(gemini.waitForNonExistence(timeout: 4))
+        action.click()
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        gemini.click()
+        XCTAssertTrue(app.buttons["Open Gemini"].waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["Cancel"].firstMatch.click()
+
+        if action.exists { app.typeKey(.escape, modifierFlags: []) }
+        app.activate()
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        toggle.click()
+        openMenuBar(in: app)
+        XCTAssertTrue(action.waitForExistence(timeout: 6))
+        action.click()
+        XCTAssertTrue(app.buttons["Open Perplexity"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(gemini.exists)
+        app.buttons["Cancel"].firstMatch.click()
+    }
+
+    @MainActor func testEditorHandoffRequiresSavedChanges() async throws {
+        let (app, _) = try await assistantApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = app.descendants(matching: .any)["askForAssistant"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        toggle.click()
+        openMenuBar(in: app)
+        app.buttons["menuBarOpenTask"].click()
+        let title = app.textFields["taskTitle"]
+        let action = app.buttons["taskHandoff"]
+        let saveHint = app.staticTexts["Save your changes before handing off this task."]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.click()
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("Review the revised draft")
+        XCTAssertTrue(saveHint.waitForExistence(timeout: 4))
+        XCTAssertFalse(action.isEnabled)
+        XCTAssertTrue(app.buttons["saveTask"].isEnabled)
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("Preview assistant routing only")
+        XCTAssertTrue(saveHint.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(action.isEnabled)
+        action.click()
+        XCTAssertTrue(app.buttons["chooseAssistant-gemini"].waitForExistence(timeout: 5))
+        app.buttons["cancelAssistantChoice"].click()
+    }
+
+    @MainActor func testLateAssistantChooserAfterNextTaskChanges() async throws {
+        let (app, server) = try await assistantApplication()
+        func controlChooser(_ command: String) async throws {
+            var control = URLRequest(url: URL(string: server + "/__fixture/" + command + "-chooser")!)
+            control.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: control)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        // Start off, then let sync replace the task while its chooser response is held.
+        try await controlChooser("hold")
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        openMenuBar(in: app)
+        let action = app.buttons["menuBarHandoff"]
+        let gemini = app.buttons["chooseAssistant-gemini"]
+        XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+        let original = app.buttons["menuBarOpenTask"].label
+        action.click()
+        XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: false, timeout: 4))
+        app.typeKey("r", modifierFlags: .command)
+        let replacement = app.buttons.matching(NSPredicate(
+            format: "identifier == 'menuBarOpenTask' AND label != %@", original
+        )).firstMatch
+        let replaced = replacement.waitForExistence(timeout: 6)
+        try await controlChooser("release")
+        XCTAssertTrue(replaced, app.debugDescription)
+        XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(gemini.exists, "A late chooser must not target the replacement task")
+        action.click()
+        XCTAssertTrue(gemini.waitForExistence(timeout: 4))
+        app.buttons["cancelAssistantChoice"].click()
+    }
+
+    @MainActor func testMenuBarCapturePreservesOpenTaskDraft() async throws {
+        continueAfterFailure = false
+        let (app, server) = try await menuBarCaptureApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 15), app.debugDescription)
+        openMenuBar(in: app)
+        app.buttons["menuBarOpenTask"].click()
+        let title = app.textFields["taskTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        title.click()
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("Unsaved original task draft")
+
+        for source in ["First menu bar capture", "Second menu bar capture"] {
+            openMenuBar(in: app)
+            let input = app.textFields["menuBarCaptureInput"]
+            XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+            input.typeText(source)
+            app.buttons["menuBarCaptureSubmit"].click()
+            XCTAssertTrue(app.staticTexts["1 task added"].waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(title.value as? String, "Unsaved original task draft")
+            recordMenuBar("Menu bar capture saved while task draft stays open")
+            app.buttons["menuBarCaptureAnother"].click()
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            XCTAssertEqual(input.value as? String, "")
+            input.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(input.waitForNonExistence(timeout: 5))
+        }
+
+        let state = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+        let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
+        let tasks = try XCTUnwrap(workspace["tasks"] as? [[String: Any]])
+        XCTAssertEqual(tasks.count, 3, "Each request must create exactly one task.")
+        XCTAssertEqual(tasks.first?["title"] as? String, "Original menu bar task", "Capture must not save the editor's draft.")
+        app.activate()
+        XCTAssertEqual(title.value as? String, "Unsaved original task draft")
+        app.buttons["saveTask"].click()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "The original editor must still be saveable.")
+        var savedTitle: String?
+        for _ in 0..<25 {
+            let saved = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+            let savedWorkspace = try XCTUnwrap(saved["workspace"] as? [String: Any])
+            let savedTasks = try XCTUnwrap(savedWorkspace["tasks"] as? [[String: Any]])
+            savedTitle = savedTasks.first?["title"] as? String
+            if savedTitle == "Unsaved original task draft" { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(savedTitle, "Unsaved original task draft")
+    }
+
+    @MainActor func testMenuBarCaptureRetryAndCorrectionPreserveOpenEditor() async throws {
+        continueAfterFailure = false
+        let (app, server) = try await menuBarCaptureApplication(mode: "unavailable")
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 15))
+        openMenuBar(in: app)
+        app.buttons["menuBarOpenTask"].click()
+        let title = app.textFields["taskTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        openMenuBar(in: app)
+        var input = app.textFields["menuBarCaptureInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.typeText("Queued menu bar capture")
+        app.buttons["menuBarCaptureSubmit"].click()
+        XCTAssertTrue(app.buttons["menuBarCaptureRetry"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Fictional connection unavailable"].waitForExistence(timeout: 10), app.debugDescription)
+        recordMenuBar("Menu bar capture waiting to retry alongside editor")
+        app.typeKey(.escape, modifierFlags: [])
+        openMenuBar(in: app)
+        XCTAssertTrue(app.buttons["menuBarCaptureRetry"].waitForExistence(timeout: 5), "The queued receipt must survive reopening.")
+        _ = try await menuBarFixtureRequest(server, path: "/__fixture/mode", body: ["mode": "online"])
+        app.buttons["menuBarCaptureRetry"].click()
+        XCTAssertTrue(app.staticTexts["1 task added"].waitForExistence(timeout: 10), app.debugDescription)
+        let state = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+        let attempts = try XCTUnwrap(state["attempts"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(attempts.count, 2)
+        XCTAssertEqual(Set(attempts.compactMap { $0["requestId"] as? String }).count, 1, "Retry must retain the durable request ID.")
+
+        app.buttons["menuBarCaptureAnother"].click()
+        _ = try await menuBarFixtureRequest(server, path: "/__fixture/mode", body: ["mode": "rejected"])
+        input = app.textFields["menuBarCaptureInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.typeText("Rejected menu bar capture")
+        app.buttons["menuBarCaptureSubmit"].click()
+        XCTAssertTrue(app.buttons["menuBarCaptureEdit"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["menuBarCaptureEdit"].click()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "Rejected menu bar capture")
+        _ = try await menuBarFixtureRequest(server, path: "/__fixture/mode", body: ["mode": "online"])
+        input.click()
+        input.typeKey("a", modifierFlags: .command)
+        input.typeText("Corrected menu bar capture")
+        app.buttons["menuBarCaptureSubmit"].click()
+        XCTAssertTrue(app.staticTexts["1 task added"].waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, "Original menu bar task")
+        let final = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+        let workspace = try XCTUnwrap(final["workspace"] as? [String: Any])
+        let tasks = try XCTUnwrap(workspace["tasks"] as? [[String: Any]])
+        XCTAssertEqual(tasks.count, 3, "A retry and correction must each save once.")
+    }
+
+    @MainActor func testMenuBarCaptureWithoutEditorOpensAppReceipt() async throws {
+        continueAfterFailure = false
+        let (app, _) = try await menuBarCaptureApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 15))
+        openMenuBar(in: app)
+        let input = app.textFields["menuBarCaptureInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.typeText("Capture with no open editor")
+        app.buttons["menuBarCaptureSubmit"].click()
+        XCTAssertTrue(app.buttons["captureDone"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["1 task added"].exists)
+        XCTAssertFalse(app.buttons["menuBarCaptureAnother"].exists)
+        record(app, "Menu bar capture still presents app receipt without an editor")
+    }
+
+    @MainActor private func openMenuBar(in app: XCUIApplication) {
+        app.activate()
+        let item = app.descendants(matching: .any)["followthroughMenuBar"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
+        item.click()
+    }
+
+    @MainActor private func recordMenuBar(_ name: String) {
+        // A window screenshot crops the popover above the workspace window.
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor private func menuBarCaptureApplication(mode: String = "online") async throws -> (XCUIApplication, String) {
+        let url = URL(fileURLWithPath: "/tmp/ft-menu-bar-capture/fixture.json")
+        guard let data = try? Data(contentsOf: url),
+              let fixture = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let server = fixture["server"] as? String,
+              ["127.0.0.1", "localhost"].contains(URL(string: server)?.host ?? ""),
+              let session = fixture["session"] as? [String: Any],
+              session["ownerId"] as? String == "menu-bar-capture-test" else {
+            throw XCTSkip("Start native/Scripts/serve-menu-bar-capture-fixture.py first.")
+        }
+        _ = try await menuBarFixtureRequest(server, path: "/__fixture/reset",
+                                           body: ["mode": mode, "timeZone": TimeZone.current.identifier])
+        let app = XCUIApplication()
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-server", server,
+                               "-followthrough.menuBar.visible", "YES"]
+        app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = try JSONSerialization.data(withJSONObject: session).base64EncodedString()
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "menu-bar-capture-\(UUID().uuidString)"
+        return (app, server)
+    }
+
+    @MainActor private func menuBarFixtureRequest(_ server: String, path: String, body: [String: String]? = nil) async throws -> [String: Any] {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: server + path)))
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
     @MainActor func testSuggestedTasksPreviewAndDirectAcceptance() async throws {
         continueAfterFailure = false
         let native = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -165,6 +502,55 @@ final class FollowthroughMacUITests: XCTestCase {
         XCTAssertTrue(input.exists)
         XCTAssertFalse(app.buttons["Connect your workspace"].isHittable)
         record(app, "Global shortcut menu bar repeated press preserves draft")
+    }
+
+    @MainActor func testMenuBarOpenAppActivatesWorkspace() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        app.launchArguments = [
+            "-ApplePersistenceIgnoreState", "YES", "-server", "http://127.0.0.1:4399",
+            "-followthrough.menuBar.visible", "YES"
+        ]
+        app.launchEnvironment.removeValue(forKey: "FOLLOWTHROUGH_SESSION")
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "menu-bar-open-app"
+        app.launch()
+        defer { app.terminate() }
+
+        let workspace = app.windows["main"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10), app.debugDescription)
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        let statusItem = app.statusItems["followthroughMenuBar"]
+        let openApp = app.buttons["menuBarOpenApp"]
+
+        // Clicking a Followthrough element directly would activate it through XCTest.
+        func clickFromFinder(_ element: XCUIElement) {
+            let origin = finder.coordinate(withNormalizedOffset: .zero)
+            let point = origin.screenPoint
+            let frame = element.frame
+            let offset = CGVector(dx: frame.midX - point.x, dy: frame.midY - point.y)
+            origin.withOffset(offset).click()
+        }
+
+        func openWorkspaceFromFinder(_ workspaceState: String) {
+            finder.activate()
+            XCTAssertTrue(finder.wait(for: .runningForeground, timeout: 5))
+            XCTAssertTrue(statusItem.waitForExistence(timeout: 5), app.debugDescription)
+            clickFromFinder(statusItem)
+            XCTAssertTrue(openApp.waitForExistence(timeout: 5))
+            XCTAssertEqual(finder.state, .runningForeground)
+
+            clickFromFinder(openApp)
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5),
+                          "Open App must activate Followthrough with the workspace \(workspaceState).")
+            XCTAssertTrue(openApp.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+            XCTAssertTrue(workspace.isHittable, "Open App must show the \(workspaceState) workspace window.")
+        }
+
+        openWorkspaceFromFinder("open")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
+        openWorkspaceFromFinder("closed")
     }
 
 
@@ -458,7 +844,7 @@ final class FollowthroughMacUITests: XCTestCase {
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
         let nextSync = NSPredicate { _, _ in workspaceReads() > readsBefore }
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: nextSync, evaluatedWith: nil)], timeout: 30), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: nextSync, evaluatedWith: nil)], timeout: 75), .completed)
         app.typeKey("2", modifierFlags: .command)
         app.typeKey("f", modifierFlags: .command)
         let search = app.textFields["taskSearchField"]

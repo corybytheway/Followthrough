@@ -5,6 +5,8 @@ import {
   addressFromHeader,
   authenticateEmailCapture,
   emailTaskSource,
+  emailProjectContext,
+  retrieveResendEmail,
   resendEmailEvent,
   verifyResendWebhook,
 } from '../lib/email-capture';
@@ -34,6 +36,31 @@ void test('email capture falls back to readable text from HTML', () => {
     }),
     'Email subject: Two tasks\nFrom: cory@example.com\n\nSend the invoice & update Orbit.\n\nCall Malin.',
   );
+});
+
+void test('retrieved recipients support matching while routing sees only the preserved capture content', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      from: 'Cory <cory@metanote.pro>',
+      subject: 'Meta Note build',
+      text:
+        'Fix the Meta Note upload.\n' + 'x'.repeat(9000) + '\nHidden project',
+      to: ['tasks@followthrough.site', 123],
+      cc: ['other@metanote.pro', null],
+      headers: { 'Message-ID': '<message@example.com>' },
+    }),
+  );
+  const email = await retrieveResendEmail('email-1', 'test-key');
+  assert.deepEqual(email.to, ['tasks@followthrough.site']);
+  assert.deepEqual(email.cc, ['other@metanote.pro']);
+  const context = emailProjectContext(email, 'tasks@followthrough.site');
+  assert.deepEqual(context.recipients, [
+    'tasks@followthrough.site',
+    'other@metanote.pro',
+  ]);
+  assert.ok(context.body.startsWith('Fix the Meta Note upload.'));
+  assert.ok(emailTaskSource(email).endsWith(context.body));
+  assert.doesNotMatch(context.body, /Hidden project/);
 });
 
 void test('Resend events expose only the fields used for capture', () => {

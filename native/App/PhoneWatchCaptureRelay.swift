@@ -15,14 +15,15 @@ import WatchConnectivity
         }
     }
 
-    func publishWorkspace() {
+    func publishWorkspace() { publishWorkspace(nil) }
+
+    private func publishWorkspace(_ reply: [String: Any]?) {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         recordConnection("context_attempt")
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
         do {
-            let store = WorkspaceStore.shared
-            try session.updateApplicationContext(WatchWorkspaceLink(workspaceID: store.watchWorkspaceID, plan: store.watchPlan).message)
+            try session.updateApplicationContext(reply ?? currentWorkspaceMessage())
             recordConnection("context_sent")
         } catch {
             recordConnection("context_failed", errorCode: (error as NSError).code)
@@ -64,11 +65,17 @@ import WatchConnectivity
         }
     }
 
+    private func currentWorkspaceMessage() -> [String: Any] {
+        let store = WorkspaceStore.shared
+        return WatchWorkspaceLink.publication(workspaceID: store.watchWorkspaceID, plan: store.watchPlan).message
+    }
+
     private func workspaceLink() -> [String: Any] {
         WorkspaceStore.shared.prepareWatchConnection()
-        publishWorkspace()
+        let reply = currentWorkspaceMessage()
+        publishWorkspace(reply)
         recordConnection("workspace_reply")
-        return WatchWorkspaceLink(workspaceID: WorkspaceStore.shared.watchWorkspaceID, plan: WorkspaceStore.shared.watchPlan).message
+        return reply
     }
 
     private func receive(_ request: WatchCaptureRequest) -> [String: Any] {

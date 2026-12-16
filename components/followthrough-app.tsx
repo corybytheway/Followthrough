@@ -13,6 +13,14 @@ import {
   type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
+import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
+import { AIAssistantSettings } from '@/components/ai-assistant-settings';
+import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
+import {
+  launchAssistantInBrowser,
+  readHandoffResponse,
+  reviewedHandoffTarget,
+} from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
 import {
@@ -52,7 +60,7 @@ import {
 } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { NativeSelect } from '@/components/ui/native-select';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -63,12 +71,16 @@ import {
   COLORS,
   minutesLabel,
   taskDurationOptions,
-  taskEditorDurations,
   type Project,
   type Settings,
   type Snapshot,
   type Task,
 } from '@/lib/model';
+import {
+  allowsTaskSplitting,
+  MIN_SPLIT_MINUTES,
+  savedSplitPreference,
+} from '@/lib/task-duration';
 import { localDay } from '@/lib/scheduler';
 import { createPlanRefresh, PLAN_REFRESH_INTERVAL } from '@/lib/plan-refresh';
 import { normalizedTaskSearch, tasksForTaskList } from '@/lib/task-search';
@@ -113,6 +125,7 @@ const empty: Snapshot = {
     google: false,
     icloud: false,
     zoho: false,
+    calendarSyncEnabled: false,
     background: false,
     email: { connected: false, address: '', allowedSenders: [] },
     emailSetupAvailable: false,
@@ -189,6 +202,7 @@ export default function FollowthroughApp({
   const [tab, setTab] = useState<WorkspaceTab>(initialTab),
     [source, setSource] = useState(''),
     [editing, setEditing] = useState<string | null>(null);
+  const [editorRevision, setEditorRevision] = useState(0);
   const [projectDialog, setProjectDialog] = useState(false),
     [editingProject, setEditingProject] = useState<Project | null>(null),
     [busyDialog, setBusyDialog] = useState(false),
@@ -277,13 +291,14 @@ export default function FollowthroughApp({
             state: Snapshot;
             result: Record<string, unknown>;
             error?: string;
+            code?: string;
           };
           if (response.ok) {
             accept(data.state);
             changed = true;
             return data.result;
           }
-          if (response.status === 409 && attempt < 2) {
+          if (response.status === 409 && data.code !== 'task_edit_conflict' && attempt < 2) {
             await refresh();
             continue;
           }
@@ -447,6 +462,8 @@ export default function FollowthroughApp({
       completingRef.current.size === 0;
     const updates = createPlanRefresh({
       canRun,
+      calendarSyncEnabled: () => stateRef.current.integrations.calendarSyncEnabled,
+      backgroundSyncHealthy: () => stateRef.current.integrations.background,
       refresh: () => refresh(canRun),
       syncCalendars: async () => {
         const response = await fetch('/api/calendars', {
@@ -473,12 +490,13 @@ export default function FollowthroughApp({
         ),
     });
     const changed = () => updates.changed();
+    const focused = () => updates.focused();
     const visible = () => {
-      if (!document.hidden) updates.changed();
+      if (!document.hidden) focused();
     };
-    window.addEventListener('followthrough-calendar-sync', changed);
+    window.addEventListener('followthrough-calendar-sync', focused);
     window.addEventListener('followthrough-workspace-change', changed);
-    window.addEventListener('focus', changed);
+    window.addEventListener('focus', focused);
     document.addEventListener('visibilitychange', visible);
     updates.tick();
     const timer = setInterval(() => updates.tick(), PLAN_REFRESH_INTERVAL);
@@ -486,9 +504,9 @@ export default function FollowthroughApp({
       live = false;
       updates.stop();
       clearInterval(timer);
-      window.removeEventListener('followthrough-calendar-sync', changed);
+      window.removeEventListener('followthrough-calendar-sync', focused);
       window.removeEventListener('followthrough-workspace-change', changed);
-      window.removeEventListener('focus', changed);
+      window.removeEventListener('focus', focused);
       document.removeEventListener('visibilitychange', visible);
     };
   }, [loaded, refresh]);
@@ -700,6 +718,16 @@ export default function FollowthroughApp({
       });
     }
   };
+  const splitForDeadline = async (task: Task) => {
+    const result = await commit({
+      action: 'split_for_deadline',
+      id: task.id,
+      expectedUpdatedAt: task.updatedAt,
+    });
+    setNotice(result.splitApplied
+      ? 'Task split to meet its deadline.'
+      : 'The plan changed. Review the updated schedule.');
+  };
   const taskRow = (task: Task) => {
     const project = state.projects.find((p) => p.id === task.projectId),
       blocked =
@@ -752,60 +780,73 @@ export default function FollowthroughApp({
               }
             />
           )}
-          <button className="task-body" onClick={() => openTask(task.id)}>
-            <strong>
-              <SearchHighlightedText
-                text={taskLabel(task.title, project, showProjectPrefix)}
-                query={searchQuery}
-              />
-            </strong>
-            <span className="task-meta">
-              {project && (
-                <span style={{ color: project.color }}>
-                  <SearchHighlightedText
-                    text={project.name}
-                    query={searchQuery}
-                  />
-                </span>
-              )}
-              <span>
-                {task.estimateProvisional ? '~' : ''}
-                {minutesLabel(task.remainingMinutes)}
-                {task.estimateProvisional ? ' · temporary estimate' : ''}
-              </span>
-              {task.steps.length > 0 && (
+          <div className="min-w-0 flex-1">
+            <button className="task-body w-full" onClick={() => openTask(task.id)}>
+              <strong>
+                <SearchHighlightedText
+                  text={taskLabel(task.title, project, showProjectPrefix)}
+                  query={searchQuery}
+                />
+              </strong>
+              <span className="task-meta">
+                {project && (
+                  <span style={{ color: project.color }}>
+                    <SearchHighlightedText
+                      text={project.name}
+                      query={searchQuery}
+                    />
+                  </span>
+                )}
                 <span>
-                  {task.steps.filter((s) => s.done).length}/{task.steps.length}{' '}
-                  steps
+                  {task.estimateProvisional ? '~' : ''}
+                  {minutesLabel(task.remainingMinutes)}
+                  {task.estimateProvisional ? ' · temporary estimate' : ''}
                 </span>
-              )}
-              {blocked && (
-                <span className="pill">
-                  <Link2 size={11} />
-                  Blocked
-                </span>
-              )}
-              {task.dueDate && <span>Due {dayLabel(task.dueDate)}</span>}
-              {planned && (
-                <span>
-                  Planned{' '}
-                  {dayLabel(localDay(planned.start, state.settings.timeZone))} ·{' '}
-                  {time(planned.start)}
-                </span>
-              )}
-              {task.status === 'waiting' && (
-                <span className="pill">On hold</span>
-              )}
+                {task.steps.length > 0 && (
+                  <span>
+                    {task.steps.filter((s) => s.done).length}/{task.steps.length}{' '}
+                    steps
+                  </span>
+                )}
+                {blocked && (
+                  <span className="pill">
+                    <Link2 size={11} />
+                    Blocked
+                  </span>
+                )}
+                {task.dueDate && <span>Due {dayLabel(task.dueDate)}</span>}
+                {planned && (
+                  <span>
+                    Planned{' '}
+                    {dayLabel(localDay(planned.start, state.settings.timeZone))} ·{' '}
+                    {time(planned.start)}
+                  </span>
+                )}
+                {task.status === 'waiting' && (
+                  <span className="pill">On hold</span>
+                )}
 
-              {(task.priority === 'high' || task.priority === 'top') && (
-                <span className="urgent" data-priority={task.priority}>
-                  {task.priority === 'top' ? 'Top' : 'High'} priority
-                </span>
-              )}
-            </span>
-            <TaskSearchContext task={task} query={searchQuery} />
-            {warning && <span className="task-warning">{warning.message}</span>}
-          </button>
+                {(task.priority === 'high' || task.priority === 'top') && (
+                  <span className="urgent" data-priority={task.priority}>
+                    {task.priority === 'top' ? 'Top' : 'High'} priority
+                  </span>
+                )}
+              </span>
+              <TaskSearchContext task={task} query={searchQuery} />
+              {warning && <span className="task-warning">{warning.message}</span>}
+            </button>
+            {warning?.splitActionLabel && (
+              <Button
+                variant="link"
+                size="sm"
+                className="px-0"
+                disabled={saving}
+                onClick={() => void splitForDeadline(task).catch(() => {})}
+              >
+                {warning.splitActionLabel}
+              </Button>
+            )}
+          </div>
           <ArrowUpRight className="row-arrow" size={17} />
         </div>
       </div>
@@ -1251,10 +1292,15 @@ export default function FollowthroughApp({
           </SheetHeader>
           {selected && (
             <TaskEditor
-              key={selected.id}
+              key={selected.id + ':' + editorRevision}
+              onReviewLatest={() => setEditorRevision((revision) => revision + 1)}
               initial={selected}
               state={state}
               saving={saving}
+              onHandoffConflict={async (signal) => {
+                if (signal.aborted) return;
+                await refresh(() => !signal.aborted && !busyRef.current && !completingRef.current.size);
+              }}
               onDelete={async () => {
                 if (!selected) return;
                 await commit({ action: 'delete_task', id: selected.id });
@@ -1270,6 +1316,10 @@ export default function FollowthroughApp({
                 setNotice('Task restored.');
               }}
               onSave={async (task, requestId) => {
+                if (!Object.keys(task).length) {
+                  closeTaskEditor();
+                  return;
+                }
                 await commit({
                   action: 'update_task',
                   id: selected.id,
@@ -1354,6 +1404,8 @@ function TaskEditor({
   initial,
   state,
   saving,
+  onHandoffConflict,
+  onReviewLatest,
   onSave,
   onDelete,
   onRestore,
@@ -1361,37 +1413,35 @@ function TaskEditor({
   initial: Task;
   state: Snapshot;
   saving: boolean;
+  onHandoffConflict: (signal: AbortSignal) => Promise<void>;
+  onReviewLatest: () => void;
   onSave: (task: Action, requestId: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onRestore: () => Promise<void>;
 }) {
-  const [saveId] = useState(() => crypto.randomUUID());
-  const [initialDurations] = useState(() =>
-    taskEditorDurations(
-      initial.estimateMinutes || 30,
-      initial.remainingMinutes || initial.estimateMinutes || 30,
-    ),
-  );
+  const saveRequest = useRef<{ patch: string; id: string } | null>(null);
+  const [openedTask] = useState(initial);
+  const initialEstimate = openedTask.estimateMinutes || 30;
+  const initialRemaining = openedTask.remainingMinutes || initialEstimate;
   const [title, setTitle] = useState(initial.title || ''),
     [projectId, setProjectId] = useState(initial.projectId || ''),
     [notes, setNotes] = useState(initial.notes || ''),
     [steps, setSteps] = useState(initial.steps || []);
-  const [estimate, setEstimate] = useState(initialDurations.estimateMinutes),
-    [remaining, setRemaining] = useState(initialDurations.remainingMinutes),
+  const [estimate, setEstimate] = useState(initialEstimate),
+    [remaining, setRemaining] = useState(initialRemaining),
     [priority, setPriority] = useState(initial.priority || 'medium'),
     [status, setStatus] = useState(initial.status || 'ready'),
     [due, setDue] = useState(initial.dueDate || ''),
     [start, setStart] = useState(initial.notBefore || ''),
-    [splittable, setSplittable] = useState(initial.splittable !== false),
+    [splitPreference, setSplitPreference] = useState(() => savedSplitPreference(initial)),
     [blockers, setBlockers] = useState(initial.blockers || []),
     [localError, setLocalError] = useState('');
   const [estimateOptions] = useState(() =>
-    taskDurationOptions(initialDurations.estimateMinutes),
+    taskDurationOptions(initialEstimate),
   );
   const [remainingOptions] = useState(() =>
-    taskDurationOptions(initialDurations.remainingMinutes),
+    taskDurationOptions(initialRemaining),
   );
-  const [expectedUpdatedAt] = useState(initial.updatedAt);
   const prerequisiteGroups = taskPrerequisiteGroups(
     state.tasks,
     state.projects,
@@ -1402,81 +1452,138 @@ function TaskEditor({
     { blockers },
     state.tasks,
   );
-  const [codexDraft, setCodexDraft] = useState<{
-    taskVersion: string;
-    url: string;
+  const [choosingFor, setChoosingFor] = useState<string | null>(null);
+  const [openingHandoff, setOpeningHandoff] = useState(false);
+  const handoffAssistant = assistantDestination('', state.settings.aiAssistant);
+  const [handoffFallback, setHandoffFallback] = useState<{
+    prompt: string;
+    destination: ReturnType<typeof assistantDestination>;
+    copied: boolean;
   } | null>(null);
-  const [codexDraftError, setCodexDraftError] = useState(false);
-  const [codexDraftRetry, setCodexDraftRetry] = useState(0);
+  const stopHandoffLaunch = useRef<(() => void) | null>(null);
+  const handoffRequest = useRef<AbortController | null>(null);
+  const handoffTarget = reviewedHandoffTarget(openedTask, initial);
   const taskVersion = `${initial.id}:${initial.updatedAt}`;
-  useEffect(() => {
-    if (
-      !initial.id ||
-      initial.deletedAt ||
-      initial.status === 'done' ||
-      initial.status === 'archived'
-    )
+  useEffect(
+    () => () => {
+      handoffRequest.current?.abort();
+      stopHandoffLaunch.current?.();
+    },
+    [taskVersion],
+  );
+  async function openTaskHandoff(assistant?: AIAssistant) {
+    if (!handoffTarget) return;
+    if (openingHandoff || saving || hasUnsavedChanges()) {
+      setLocalError('Save your changes before handing off this task.');
       return;
+    }
+    setLocalError('');
+    if (!assistant && state.settings.askForAssistant) {
+      setChoosingFor(taskVersion);
+      return;
+    }
+    setOpeningHandoff(true);
     const controller = new AbortController();
-    setCodexDraft(null);
-    setCodexDraftError(false);
-    void fetch('/api/codex/handoff', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: initial.id,
-        expectedUpdatedAt: initial.updatedAt,
-      }),
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        const result = (await response.json()) as { chatgptUrl?: string };
-        if (!response.ok || !result.chatgptUrl)
-          throw new Error('Handoff unavailable');
-        setCodexDraft({ taskVersion, url: result.chatgptUrl });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setCodexDraftError(true);
+    handoffRequest.current?.abort();
+    handoffRequest.current = controller;
+    try {
+      const response = await fetch('/api/codex/handoff', {
+        signal: controller.signal,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...handoffTarget, assistant }),
       });
-    return () => controller.abort();
-  }, [
-    initial.id,
-    initial.updatedAt,
-    initial.deletedAt,
-    initial.status,
-    taskVersion,
-    codexDraftRetry,
-  ]);
-  function hasUnsavedChanges() {
-    const current = [
+      const handoff = await readHandoffResponse(response, assistant, () =>
+        onHandoffConflict(controller.signal),
+      );
+      if (controller.signal.aborted) return;
+      if (!handoff) {
+        setChoosingFor(taskVersion);
+        return;
+      }
+      const destination = assistantDestination(handoff.prompt, handoff.assistant);
+      if (destination.requiresPaste) {
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(handoff.prompt);
+          copied = true;
+        } catch { /* The dialog keeps the complete brief available for manual copy. */ }
+        if (controller.signal.aborted) return;
+        setHandoffFallback({ prompt: handoff.prompt, destination, copied });
+        return;
+      }
+      if (controller.signal.aborted) return;
+      stopHandoffLaunch.current?.();
+      stopHandoffLaunch.current = launchAssistantInBrowser(destination);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setLocalError(
+          error instanceof Error
+            ? error.message
+            : 'Could not hand off this task. Try again.',
+        );
+    } finally {
+      if (handoffRequest.current === controller) {
+        handoffRequest.current = null;
+        setOpeningHandoff(false);
+      }
+    }
+  }
+  const expectedFields: Action = {
+    title: openedTask.title,
+    projectId: openedTask.projectId,
+    notes: openedTask.notes,
+    steps: openedTask.steps,
+    estimateMinutes: openedTask.estimateMinutes,
+    remainingMinutes: openedTask.remainingMinutes,
+    estimateProvisional: openedTask.estimateProvisional ?? null,
+    priority: openedTask.priority,
+    status: openedTask.status,
+    dueDate: openedTask.dueDate,
+    notBefore: openedTask.notBefore,
+    splitPreference: savedSplitPreference(openedTask),
+    splittable: openedTask.splittable,
+    blockers: openedTask.blockers,
+  };
+
+  function taskPatch(nextStatus = status) {
+    const proposed = {
       title,
-      projectId,
+      projectId: projectId || null,
       notes,
       steps,
-      estimate,
-      remaining,
+      estimateMinutes: estimate,
+      remainingMinutes: remaining,
       priority,
-      status,
-      due,
-      start,
-      splittable,
+      status: nextStatus,
+      dueDate: due || null,
+      notBefore: start || null,
+      splitPreference,
       blockers,
-    ];
-    const saved = [
-      initial.title || '',
-      initial.projectId || '',
-      initial.notes || '',
-      initial.steps || [],
-      initial.estimateMinutes || 30,
-      initial.remainingMinutes || initial.estimateMinutes || 30,
-      initial.priority || 'medium',
-      initial.status || 'ready',
-      initial.dueDate || '',
-      initial.notBefore || '',
-      initial.splittable !== false,
-      initial.blockers || [],
-    ];
-    return JSON.stringify(current) !== JSON.stringify(saved);
+    };
+    const openedValues: Action = {
+      ...expectedFields,
+      title: openedTask.title || '',
+      projectId: openedTask.projectId || null,
+      notes: openedTask.notes || '',
+      steps: openedTask.steps || [],
+      estimateMinutes: initialEstimate,
+      remainingMinutes: initialRemaining,
+      priority: openedTask.priority || 'medium',
+      status: openedTask.status || 'ready',
+      dueDate: openedTask.dueDate || null,
+      notBefore: openedTask.notBefore || null,
+      blockers: openedTask.blockers || [],
+    };
+    return Object.fromEntries(
+      Object.entries(proposed).filter(
+        ([key, value]) => JSON.stringify(value) !== JSON.stringify(openedValues[key]),
+      ),
+    );
+  }
+
+  function hasUnsavedChanges() {
+    return Object.keys(taskPatch()).length > 0;
   }
 
   async function submit(
@@ -1486,25 +1593,15 @@ function TaskEditor({
     e.preventDefault();
     setLocalError('');
     try {
+      const patch = taskPatch(nextStatus);
+      const content = JSON.stringify(patch);
+      if (saveRequest.current?.patch !== content)
+        saveRequest.current = { patch: content, id: crypto.randomUUID() };
       await onSave(
-        {
-          title,
-          projectId: projectId || null,
-          notes,
-          source: initial.source || '',
-          captureMode: initial.captureMode,
-          steps,
-          estimateMinutes: estimate,
-          remainingMinutes: remaining,
-          priority,
-          status: nextStatus,
-          dueDate: due || null,
-          notBefore: start || null,
-          splittable,
-          blockers,
-          expectedUpdatedAt,
-        },
-        saveId,
+        Object.keys(patch).length
+          ? { ...patch, expectedUpdatedAt: openedTask.updatedAt, expectedFields }
+          : patch,
+        saveRequest.current.id,
       );
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : 'Could not save.');
@@ -1537,6 +1634,7 @@ function TaskEditor({
         )}
       </div>
     );
+  const createdAt = Date.parse(initial.createdAt);
   return (
     <form className="editor-form" onSubmit={(e) => void submit(e)}>
       {initial.id && (
@@ -1558,37 +1656,66 @@ function TaskEditor({
           <Check /> {status === 'done' ? 'Reopen task' : 'Mark complete'}
         </Button>
       )}
-      {initial.id &&
-        status !== 'done' &&
-        status !== 'archived' &&
-        (codexDraft?.taskVersion === taskVersion ? (
-          <a
-            href={codexDraft.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={buttonVariants({ className: 'do-task-button' })}
-            onClick={(event) => {
-              if (saving || hasUnsavedChanges()) {
-                event.preventDefault();
-                setLocalError(
-                  'Save your changes before sending this task to Codex.',
-                );
-              }
-            }}
-          >
-            <ArrowUpRight /> Do this for me
-          </a>
-        ) : (
+      {initial.id && status !== 'done' && status !== 'archived' && !handoffTarget && (
+        <>
+          <p className="form-error" role="alert">
+            This task changed while it was open. Review the latest details before handing it off.
+          </p>
+          {hasUnsavedChanges() ? (
+            <p className="secondary-text">Save your edits or close the task to discard them.</p>
+          ) : (
+            <Button type="button" variant="outline" disabled={saving} onClick={onReviewLatest}>
+              Review updated task
+            </Button>
+          )}
+        </>
+      )}
+      {initial.id && status !== 'done' && status !== 'archived' && handoffTarget && (
+        <>
           <Button
             type="button"
             className="do-task-button"
-            disabled={!codexDraftError}
-            onClick={() => setCodexDraftRetry((value) => value + 1)}
+            disabled={openingHandoff || saving}
+            onClick={() => void openTaskHandoff()}
           >
-            {codexDraftError ? <ArrowUpRight /> : <Loader2 className="spin" />}
-            {codexDraftError ? 'Retry handoff' : 'Preparing task…'}
+            {openingHandoff ? <Loader2 className="spin" /> : <ArrowUpRight />}{' '}
+            {openingHandoff ? 'Opening assistant…' : 'Do this for me'}
           </Button>
-        ))}
+          {choosingFor === taskVersion && (
+            <AssistantChooser
+              onCancel={() => setChoosingFor(null)}
+              onSelect={(assistant) => {
+                setChoosingFor(null);
+                void openTaskHandoff(assistant);
+              }}
+            />
+          )}
+          {!state.settings.askForAssistant && !handoffAssistant.browserPrefillsPrompt && (
+            <p className="secondary-text">
+              Copy task details and open {handoffAssistant.name}
+            </p>
+          )}
+          {handoffFallback && (
+            <TaskHandoffDialog
+              key={taskVersion}
+              prompt={handoffFallback.prompt}
+              destination={handoffFallback.destination}
+              initiallyCopied={handoffFallback.copied}
+              open
+              onOpenChange={(open) => {
+                if (!open) setHandoffFallback(null);
+              }}
+              onContinue={() => {
+                stopHandoffLaunch.current?.();
+                stopHandoffLaunch.current = launchAssistantInBrowser(
+                  handoffFallback.destination,
+                );
+                setHandoffFallback(null);
+              }}
+            />
+          )}
+        </>
+      )}
       {initial.captureMode === 'basic' && initial.estimateProvisional && (
         <div className="draft-note">
           <strong>Basic capture</strong>
@@ -1628,6 +1755,7 @@ function TaskEditor({
         >
           <NativeSelect
             required
+            aria-label="Estimated time"
             value={estimate}
             onChange={(e) => {
               setEstimate(Number(e.target.value));
@@ -1644,6 +1772,7 @@ function TaskEditor({
         <Field label="Time remaining">
           <NativeSelect
             required
+            aria-label="Time remaining"
             value={remaining}
             onChange={(e) => setRemaining(Number(e.target.value))}
           >
@@ -1700,23 +1829,25 @@ function TaskEditor({
           />
         </Field>
       </div>
-      <div className="field">
-        <div className="check-field">
-          <Checkbox
-            id="multiple-sessions"
-            checked={splittable}
-            onCheckedChange={setSplittable}
-            aria-describedby="multiple-sessions-hint"
-          />
-          <label htmlFor="multiple-sessions">
-            Split task into shorter calendar events if needed
-          </label>
+      {estimate >= MIN_SPLIT_MINUTES && (
+        <div className="field">
+          <div className="check-field">
+            <Checkbox
+              id="multiple-sessions"
+              checked={allowsTaskSplitting(estimate, splitPreference)}
+              onCheckedChange={checked => setSplitPreference(checked ? 'allow' : 'single')}
+              aria-describedby="multiple-sessions-hint"
+            />
+            <label htmlFor="multiple-sessions">
+              Split task into shorter calendar events if needed
+            </label>
+          </div>
+          <small id="multiple-sessions-hint">
+            If the whole task can’t fit in one opening, Followthrough schedules
+            parts of it where available.
+          </small>
         </div>
-        <small id="multiple-sessions-hint">
-          If the whole task can't fit in one opening, Followthrough schedules
-          parts of it where available.
-        </small>
-      </div>
+      )}
       <div className="editor-section">
         <div className="section-heading">
           <h2>Suggested steps</h2>
@@ -1800,12 +1931,22 @@ function TaskEditor({
           ))}
         </div>
       </div>
-      {initial.source && (
-        <section className="editor-section original-request">
-          <h2>Original input</h2>
-          <p>{initial.source}</p>
-        </section>
-      )}
+      <section className="editor-section original-request">
+        <h2>Original input</h2>
+        {!Number.isNaN(createdAt) && (
+          <small className="original-request-date">
+            Created{' '}
+            <time dateTime={initial.createdAt}>
+              {new Date(createdAt).toLocaleDateString(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+              })}
+            </time>
+          </small>
+        )}
+        <p>{initial.source || 'No original input'}</p>
+      </section>
       {localError && (
         <p className="form-error" role="alert">
           {localError}
@@ -2161,11 +2302,15 @@ function SettingsPanel({
             value={settings.maxBlockMinutes}
             onChange={(e) => update('maxBlockMinutes', Number(e.target.value))}
           >
-            {[30, 45, 60, 90, 120, 180, 240].map((n) => (
-              <option key={n} value={n}>
-                {minutesLabel(n)}
-              </option>
-            ))}
+            {Array.from(
+              new Set([30, 45, 60, 90, 120, 180, 240, settings.maxBlockMinutes]),
+            )
+              .sort((a, b) => a - b)
+              .map((n) => (
+                <option key={n} value={n}>
+                  {minutesLabel(n)}
+                </option>
+              ))}
           </NativeSelect>
         </Field>
         <Field label="Break length">
@@ -2173,11 +2318,13 @@ function SettingsPanel({
             value={settings.breakMinutes}
             onChange={(e) => update('breakMinutes', Number(e.target.value))}
           >
-            {[0, 15, 30, 45, 60].map((n) => (
-              <option key={n} value={n}>
-                {n === 0 ? 'No break' : minutesLabel(n)}
-              </option>
-            ))}
+            {Array.from(new Set([0, 15, 30, 45, 60, settings.breakMinutes]))
+              .sort((a, b) => a - b)
+              .map((n) => (
+                <option key={n} value={n}>
+                  {n === 0 ? 'No break' : minutesLabel(n)}
+                </option>
+              ))}
           </NativeSelect>
         </Field>
         {error && (
@@ -2190,6 +2337,11 @@ function SettingsPanel({
         </Button>
       </form>
       <div className="connections">
+        <AIAssistantSettings
+          value={state.settings.aiAssistant}
+          askForAssistant={state.settings.askForAssistant}
+          save={(settings) => commit({ action: 'update_settings', settings })}
+        />
         <CalendarSettings />
         <SuggestionSettings />
         <OpenAISettings />

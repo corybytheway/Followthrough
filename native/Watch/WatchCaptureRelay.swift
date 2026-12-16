@@ -37,6 +37,9 @@ import WidgetKit
         }
         #endif
         workspaceID = UserDefaults.standard.string(forKey: "phoneWorkspace")
+        // A duplicate sign-out context is ignored on launch. Restore its UI
+        // state from the same persisted account and sequence first.
+        phoneNeedsSignIn = workspaceID == nil && UserDefaults.standard.object(forKey: "lastPhoneWorkspaceSequence") != nil
         let cached = WatchPlanStorage.load()
         plan = cached?.workspaceID == workspaceID ? cached : nil
         sentActions = UserDefaults.standard.dictionary(forKey: "sentTaskActions") as? [String: String] ?? [:]
@@ -202,10 +205,18 @@ import WidgetKit
         var message = context
         message["kind"] = "workspaceContext"; message["version"] = 1; message["workspace"] = workspace
         guard let link = WatchWorkspaceLink(message: message) else { return }
-        apply(link)
+        apply(link, isContext: true)
     }
 
-    private func apply(_ link: WatchWorkspaceLink) {
+    private func apply(_ link: WatchWorkspaceLink, isContext: Bool = false) {
+        let defaults = UserDefaults.standard
+        let key = "lastPhoneWorkspaceSequence"
+        let previous = defaults.object(forKey: key) as? Int64 ?? 0
+        guard link.follows(previous, currentWorkspace: workspaceID, isContext: isContext) else {
+            completeBackgroundTasks()
+            return
+        }
+        if let sequence = link.sequence { defaults.set(sequence, forKey: key) }
         let accountChanged = workspaceID != link.workspaceID
         let previousPlan = plan
         workspaceID = link.workspaceID
@@ -213,7 +224,7 @@ import WidgetKit
         connected = workspaceID != nil
         phoneNeedsSignIn = workspaceID == nil
         if accountChanged || workspaceID == nil { plan = nil; sentActions = [:] }
-        if let latest = link.plan { plan = latest }
+        if let latest = link.plan, latest.supersedes(plan) { plan = latest }
         if let plan {
             sentActions = sentActions.filter { plan.task($0.key)?.updatedAt == $0.value }
         }
