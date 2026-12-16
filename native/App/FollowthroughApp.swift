@@ -2033,6 +2033,7 @@ struct MenuBarContent: View {
             } else {
                 Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
                     .font(.headline)
+                    .accessibilityIdentifier("menuBarEmptyState")
             }
             if let handoffError { Text(handoffError).font(.callout).foregroundStyle(.red) }
             if let handoffNotice { Text(handoffNotice).font(.callout).foregroundStyle(.secondary) }

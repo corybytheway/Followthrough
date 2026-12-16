@@ -160,15 +160,15 @@ import Carbon
     private func renderUpNext(_ workspace: Workspace?) {
         countdownTimer?.invalidate()
         countdownTimer = nil
-        let entry = workspace.flatMap { MenuBarUpNext(workspace: $0, now: .now) }
-        if let entry {
-            let timer = Timer(fireAt: entry.refreshAt, interval: 0, target: self,
+        let presentation = workspace.map { MenuBarUpNext.presentation(workspace: $0, now: .now) }
+        if let refreshAt = presentation?.refreshAt {
+            let timer = Timer(fireAt: refreshAt, interval: 0, target: self,
                               selector: #selector(refreshClock), userInfo: nil, repeats: false)
             RunLoop.main.add(timer, forMode: .common)
             countdownTimer = timer
         }
-        guard upNext != entry else { return }
-        upNext = entry
+        guard upNext != presentation?.entry else { return }
+        upNext = presentation?.entry
         updateButton()
     }
 

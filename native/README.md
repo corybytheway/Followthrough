@@ -57,7 +57,11 @@ For menu bar capture regressions, start `python3 native/Scripts/serve-menu-bar-c
 
 ### How Up Next stays aligned with the calendar
 
-The server calendar is authoritative. Up Next shows the current session or the earliest future task, including tomorrow and after a weekend. The running app requests a fresh schedule at session boundaries. Until it arrives, the Mac, iPhone and Watch use the same cached schedule and placement rules. Today keeps its separate day filter and priority order.
+The server calendar is authoritative. Up Next selects the current session or the earliest future task, including tomorrow and after a weekend. The running app requests a fresh schedule at session boundaries. Until it arrives, the Mac, iPhone and Watch use the same cached schedule and placement rules. Today keeps its separate day filter and priority order.
+
+On Mac, Up Next always shows a running block. A future task appears when its work session opens or 90 minutes before the task starts, whichever comes first. Before that point, the menu bar shows only the icon and the popover says “That’s it for today!” A local timer reveals the task even while offline.
+
+For a workday starting at 9 AM, a 9 AM task appears at 7:30 AM. A 3 PM task stays visible through lunch. The Mac uses the workspace time zone and assigns overnight hours to the weekday the shift began. The scheduler currently accepts same-day work hours only.
 
 The planner rounds up to the next quarter-hour until the highest-ranked ready task has an elapsed session. It then rounds down and can roll unfinished work forward. A running session for that task stays in place. For other work, the selector checks how much time is left before a meeting or the end of the workday. It can move a shorter task into the gap. Waiting, blocked, completed, archived and deleted tasks are excluded.
 
@@ -71,7 +75,15 @@ The cache groups consecutive starts that select the same task across the 42-day 
 
 Before the fix, the menu and Watch could pick a higher-priority afternoon task during a morning block. The phone widgets stored just that one task, so reloading the widget after the block ended could still show it. A delayed Watch reply could also replace a newer plan. With the shared selector, cached timelines advance without a network round trip. Remote edits still need a workspace sync and delivery, and the system controls when widgets redraw. Opening Followthrough rebuilds the cache after upgrading from a single-task preview.
 
-Run the cross-surface regression suite from `native/` with fictional data. It compares the menu selector, serialized widget timeline and Watch snapshot with explicit calendar expectations, including a daylight-saving weekend, rescheduling, offline completion and reconciliation.
+Run the Mac display checks from `native/` with fictional data. The menu bar fixture above also supports `testMenuBarUpNextHidesDistantTaskOutsideWorkHours`, which checks the icon and popover with the next task 6 hours and 43 minutes away.
+
+```sh
+swiftc Shared/Models.swift Shared/UpNext.swift App/MenuBarUpNext.swift \
+  Scripts/verify-menu-bar-up-next.swift -o /tmp/verify-up-next
+/tmp/verify-up-next
+```
+
+Run the cross-surface regression suite from `native/` with fictional data. It compares the shared selector, serialized widget timeline and Watch snapshot with explicit calendar expectations, including a daylight-saving weekend, rescheduling, offline completion and reconciliation.
 
 ```sh
 swiftc -parse-as-library Shared/Models.swift Shared/UpNext.swift Shared/PhoneOutbox.swift \

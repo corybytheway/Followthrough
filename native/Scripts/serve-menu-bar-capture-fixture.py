@@ -58,6 +58,14 @@ def main():
             workspace = state["workspace"]
             if self.path == "/__fixture/reset":
                 state.update(workspace=copy.deepcopy(initial), attempts=[], workspaceReads=0, mode=body.get("mode", "online"))
+                if state["mode"] == "late-night":
+                    # Replay the reported gap without changing the Mac's clock.
+                    start = datetime.now(timezone.utc) + timedelta(hours=6, minutes=43)
+                    workspace = state["workspace"]
+                    workspace["currentDate"] = datetime.now().date().isoformat()
+                    workspace["settings"].update(timeZone=body["timeZone"],
+                                                 workStart=start.astimezone().strftime("%H:00"), workEnd="23:59")
+                    workspace["blocks"][0].update(start=start.isoformat(), end=(start + timedelta(minutes=30)).isoformat())
                 self.respond(200, {})
             elif self.path == "/__fixture/mode":
                 state["mode"] = body["mode"]
