@@ -36,8 +36,14 @@ const taskFields = {
     description:
       'Implementation, testing, and publishing steps belonging to this outcome.',
   },
-  estimateMinutes: { type: 'integer', minimum: 1, maximum: 60000 },
-  remainingMinutes: { type: 'integer', minimum: 1, maximum: 60000 },
+  estimateMinutes: {
+    type: 'integer', minimum: 1, maximum: 60000,
+    description: 'Total effort including work already logged. Changing it recalculates the time left.',
+  },
+  remainingMinutes: {
+    type: 'integer', minimum: 1, maximum: 60000,
+    description: 'Omit for a total estimate change. Supply only a time left explicitly confirmed by the user.',
+  },
   dueDate: { type: ['string', 'null'] },
   notBefore: { type: ['string', 'null'] },
   priority: { type: 'string', enum: ['top', 'high', 'medium', 'low'] },

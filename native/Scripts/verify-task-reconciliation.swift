@@ -81,6 +81,19 @@ import Foundation
         latest.estimateMinutes = 10
         let split = edit(["splitPreference": .string("allow")], base: base)
         try expect("A remote duration change protects a dependent splitting edit", isReview(TaskEditReconciliation.resolve(split, latest: latest)))
+        latest = base
+        latest.loggedMinutes = 10
+        latest.remainingMinutes = 20
+        let total = edit(["estimateMinutes": .number(60)], base: base)
+        try expect("Re-estimating cannot erase a newer work log", isReview(TaskEditReconciliation.resolve(total, latest: latest)))
+        let logged = edit(["loggedMinutes": .number(10)], base: base)
+        if case .alreadyApplied = TaskEditReconciliation.resolve(logged, latest: latest) {
+            try expect("Retrying an acknowledged work log leaves its duration unchanged", true)
+        } else { throw Failure(message: "Recognize an acknowledged work log") }
+        latest = base
+        latest.estimateMinutes = 60
+        latest.remainingMinutes = 60
+        try expect("Logging against a different total requires review", isReview(TaskEditReconciliation.resolve(logged, latest: latest)))
 
         var parked = operation
         parked.needsTaskReview = true

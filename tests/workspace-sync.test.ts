@@ -166,4 +166,35 @@ void test('remote duration and status changes protect edits to related fields', 
   assert.throws(() => applyAction(workspace, edit), { code: 'task_edit_conflict' });
   const merged = applyAction({ ...workspace, tasks: [{ ...original, updatedAt: 'remote' }] }, edit).workspace;
   assert.equal(merged.tasks[0].estimateMinutes, 240);
+  assert.equal(merged.tasks[0].remainingMinutes, 240);
+});
+
+void test('a log retry is credited once and a stale estimate cannot replace its progress', async () => {
+  const w = newAccountWorkspace();
+  const original = taskInput({ title: 'Review', estimateMinutes: 120 }, w);
+  original.updatedAt = 'opening-version';
+  w.tasks = [original];
+  const store = workspaceStore(w);
+  const log = {
+    requestId: 'confirmed-log', action: 'update_task', id: original.id,
+    task: { loggedMinutes: 30, expectedUpdatedAt: original.updatedAt, expectedFields: original },
+  };
+  const first = await store.mutate('owner', log);
+  const retry = await store.mutate('owner', log);
+  assert.equal(retry.result.duplicate, true);
+  assert.equal(store.attempts(), 1);
+  assert.equal(retry.state.tasks[0].loggedMinutes, 30);
+  assert.equal(retry.state.tasks[0].remainingMinutes, 90);
+  const correction = {
+    requestId: 'correction', action: 'update_task', id: original.id,
+    task: { estimateMinutes: 60, expectedUpdatedAt: original.updatedAt, expectedFields: original },
+  };
+  await assert.rejects(store.mutate('owner', correction), { code: 'task_edit_conflict' });
+  const reviewed = first.state.tasks[0];
+  const saved = await store.mutate('owner', {
+    ...correction, task: { estimateMinutes: 60, expectedUpdatedAt: reviewed.updatedAt, expectedFields: reviewed },
+  });
+  assert.equal(saved.state.tasks[0].loggedMinutes, 30);
+  assert.equal(saved.state.tasks[0].remainingMinutes, 30);
+  assert.equal(saved.state.blocks.reduce((sum, b) => sum + (Date.parse(b.end) - Date.parse(b.start)) / 60000, 0), 30);
 });

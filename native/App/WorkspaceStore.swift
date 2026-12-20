@@ -872,6 +872,10 @@ import Security
         guard canComplete(task) else { return false }
         let before = TaskCompletionPresentation.task(task, operations: pending, blocked: blockedOperation)
         let status = before.status == "done" ? "ready" : "done"
+        if status == "ready" && before.remainingMinutes == 0 {
+            selectedTask = before
+            return false
+        }
         guard updateTask(before, fields: ["status": .string(status)]) else { return false }
         // Acknowledge only after the outbox is safely written. Network speed
         // must not decide when a completion tap becomes visible.

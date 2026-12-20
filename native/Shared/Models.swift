@@ -108,6 +108,7 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
     var status: String; var dueDate: String?; var notBefore: String?; var blockers: [String]; var splittable: Bool
     var createdAt: String; var updatedAt: String; var completedAt: String?; var deletedAt: String?
     var estimateProvisional: Bool?
+    var loggedMinutes: Int?
     var splitPreference: TaskSplitPreference?
     var captureGroupId: String?
     var captureIndex: Int?
@@ -170,6 +171,57 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
         return parts.joined(separator: " ")
     }
 }
+/// Mirrors previewTaskTime. Only a deliberate work entry increases logged time.
+struct TaskTimeDraft {
+    let savedEstimate: Int
+    let savedRemaining: Int
+    let savedLogged: Int
+    var selectedEstimate: Int
+    var logging = false
+    var worked = ""
+    var left = ""
+
+    init(_ task: FTTask) {
+        savedEstimate = task.estimateMinutes
+        savedRemaining = task.remainingMinutes
+        savedLogged = task.loggedMinutes ?? 0
+        selectedEstimate = task.estimateMinutes
+    }
+
+    private func minutes(_ text: String) -> Int? {
+        guard text.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = Int(text), (1...FTTask.maxTaskMinutes).contains(value) else { return nil }
+        return value
+    }
+
+    var logged: Int { savedLogged + (minutes(worked) ?? 0) }
+    var unconfirmed: Bool { savedRemaining != max(0, savedEstimate - savedLogged) }
+    var projected: Int? {
+        if selectedEstimate == savedEstimate { return savedRemaining - (logged - savedLogged) }
+        return unconfirmed ? nil : selectedEstimate - logged
+    }
+    var estimate: Int {
+        if !unconfirmed, let remaining = minutes(left) { return logged + remaining }
+        return selectedEstimate
+    }
+    var remaining: Int? { minutes(left) ?? projected }
+    var invalid: Bool {
+        (!worked.isEmpty && minutes(worked) == nil) || (!left.isEmpty && minutes(left) == nil)
+            || logged > FTTask.maxTaskMinutes || estimate > FTTask.maxTaskMinutes
+    }
+    func valid(for status: String) -> Bool {
+        guard !invalid, let remaining else { return false }
+        return remaining > 0 || status == "done" || status == "archived"
+    }
+    var changes: [String: JSONValue] {
+        var fields: [String: JSONValue] = [:]
+        if estimate != savedEstimate { fields["estimateMinutes"] = .number(Double(estimate)) }
+        if logged != savedLogged { fields["loggedMinutes"] = .number(Double(logged)) }
+        if unconfirmed, let value = minutes(left) { fields["remainingMinutes"] = .number(Double(value)) }
+        return fields
+    }
+}
+
 struct TaskDeadline {
     let date: Date
     let dayOffset: Int
@@ -485,7 +537,13 @@ enum TaskEditReconciliation {
 
     static func changedFields(_ proposed: [String: JSONValue], from task: FTTask) -> [String: JSONValue] {
         let original = fields(task)
-        return proposed.filter { $0.key != "expectedUpdatedAt" && $0.value != (original[$0.key] ?? .null) }
+        var changes = proposed.filter { $0.key != "expectedUpdatedAt" && $0.value != (original[$0.key] ?? .null) }
+        // The old value can be an explicit confirmation of an ambiguous remainder.
+        if (changes["estimateMinutes"] != nil || changes["loggedMinutes"] != nil),
+           TaskTimeDraft(task).unconfirmed, let left = proposed["remainingMinutes"] {
+            changes["remainingMinutes"] = left
+        }
+        return changes
     }
 
     static func patch(_ operation: PendingMutation) -> [String: JSONValue]? {
@@ -541,7 +599,7 @@ enum TaskEditReconciliation {
         guard latest.status == base.status || patch["status"] == .string(latest.status) else { return .review }
         // These fields affect one another during validation and scheduling.
         let relatedFields = [
-            ["estimateMinutes", "remainingMinutes", "estimateProvisional", "splitPreference", "splittable"],
+            ["estimateMinutes", "remainingMinutes", "loggedMinutes", "estimateProvisional", "splitPreference", "splittable"],
             ["dueDate", "notBefore"],
             ["status", "blockers"]
         ]

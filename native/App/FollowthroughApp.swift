@@ -561,7 +561,8 @@ private struct TaskSyncConflictView: View {
         .accessibilityIdentifier("applySavedTaskChanges")
     }
     private func label(_ key: String) -> String {
-        ["title": "Task name", "projectId": "Project", "notes": "Notes", "estimateMinutes": "Estimated time",
+        ["title": "Task name", "projectId": "Project", "notes": "Notes", "estimateMinutes": "Estimated total",
+         "loggedMinutes": "Time logged",
          "remainingMinutes": "Time remaining", "priority": "Priority", "status": "Status", "dueDate": "Deadline",
          "notBefore": "Start date", "splittable": "Multiple work sessions", "splitPreference": "Multiple work sessions", "blockers": "Blocked by", "steps": "Suggested steps"][key] ?? key
     }

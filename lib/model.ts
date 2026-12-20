@@ -80,6 +80,8 @@ export type Task = {
   estimateMinutes: number;
   estimateProvisional?: boolean;
   remainingMinutes: number;
+  /** Cumulative minutes explicitly logged. Older duration differences are not logs. */
+  loggedMinutes?: number;
   priority: 'top' | 'high' | 'medium' | 'low';
   status: 'ready' | 'waiting' | 'done' | 'archived';
   dueDate: string | null;
