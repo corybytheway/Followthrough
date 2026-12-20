@@ -121,7 +121,7 @@ export function recordTaskBehavior(
   blocked = false,
 ) {
   const progressed =
-    after.remainingMinutes < before.remainingMinutes ||
+    (after.loggedMinutes ?? 0) > (before.loggedMinutes ?? 0) ||
     after.steps.some(
       (step) =>
         step.done && !before.steps.find((old) => old.id === step.id)?.done,

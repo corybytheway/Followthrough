@@ -16,8 +16,11 @@ import { AI_ASSISTANTS } from './ai-assistant';
 import { hasUnfinishedPrerequisites } from './task-prerequisites';
 import {
   allowsTaskSplitting,
+  MAX_TASK_MINUTES,
   MIN_SPLIT_MINUTES,
+  needsTimeConfirmation,
   savedSplitPreference,
+  timeLeftAfterEdit,
   type SplitPreference,
 } from './task-duration';
 export class InputError extends Error {
@@ -73,6 +76,98 @@ function date(value: unknown, label: string): string | null {
     throw new InputError(`${label} must be a valid date (YYYY-MM-DD).`);
   return value;
 }
+function applyTaskTime(
+  t: Task,
+  input: Record<string, unknown>,
+  existing?: Task,
+) {
+  const total = input.estimateMinutes;
+  const remaining = input.remainingMinutes;
+  const logged = input.loggedMinutes;
+  const previous = existing?.loggedMinutes ?? 0;
+  if (
+    existing &&
+    total === undefined &&
+    remaining === undefined &&
+    logged === undefined &&
+    t.status === existing.status
+  ) return;
+  if (total !== undefined) {
+    t.estimateMinutes = integer(
+      total,
+      'Estimated minutes',
+      1,
+      MAX_TASK_MINUTES,
+    );
+    t.estimateProvisional = false;
+  }
+  if (logged !== undefined) {
+    if (
+      !existing ||
+      existing.status === 'done' ||
+      existing.status === 'archived'
+    )
+      throw new InputError('Open the task before logging progress.');
+    // A retry carries the same cumulative log, so it cannot count the work twice.
+    t.loggedMinutes = integer(
+      logged,
+      'Minutes logged',
+      previous,
+      MAX_TASK_MINUTES,
+    );
+  }
+  const worked = t.loggedMinutes ?? 0;
+  const left = existing
+    ? timeLeftAfterEdit(existing, t.estimateMinutes, worked)
+    : t.estimateMinutes;
+  const known = existing && !needsTimeConfirmation(existing);
+  // Some clients send a full snapshot with the old remainder untouched.
+  // A changed total must still take effect when the old amounts agree.
+  const unchangedRemainder =
+    known &&
+    total !== undefined &&
+    total !== existing.estimateMinutes &&
+    remaining === existing.remainingMinutes;
+  if (remaining !== undefined && !unchangedRemainder) {
+    t.remainingMinutes = integer(
+      remaining,
+      'Remaining minutes',
+      1,
+      MAX_TASK_MINUTES,
+    );
+    // Legacy clients can still submit an explicit pair, including Add time.
+    // A correction to a known remainder keeps confirmed work intact.
+    if (known && worked > 0) {
+      if (total === undefined) {
+        t.estimateMinutes = integer(
+          worked + t.remainingMinutes,
+          'Estimated minutes',
+          1,
+          MAX_TASK_MINUTES,
+        );
+      } else if (t.remainingMinutes !== left) {
+        throw new InputError(
+          'The total must include the minutes already logged and the time left.',
+        );
+      }
+    }
+  } else if (left === null) {
+    throw new InputError(
+      'Confirm how much time is left when changing this estimate.',
+    );
+  } else {
+    t.remainingMinutes = Math.max(0, left);
+  }
+  if (
+    t.remainingMinutes === 0 &&
+    t.status !== 'done' &&
+    t.status !== 'archived'
+  )
+    throw new InputError(
+      'Mark the task complete or enter how much time is left.',
+    );
+}
+
 export function taskInput(input: unknown, w: Workspace, existing?: Task): Task {
   if (existing?.deletedAt)
     throw new InputError('Restore this task from Trash before editing it.');
@@ -148,28 +243,6 @@ export function taskInput(input: unknown, w: Workspace, existing?: Task): Task {
       };
     });
   }
-  if (v.estimateMinutes !== undefined) {
-    t.estimateMinutes = integer(
-      v.estimateMinutes,
-      'Estimated minutes',
-      1,
-      60000,
-    );
-    if (!existing) t.remainingMinutes = t.estimateMinutes;
-    t.estimateProvisional = false;
-  }
-  if (v.estimateProvisional !== undefined) {
-    if (typeof v.estimateProvisional !== 'boolean')
-      throw new InputError('Temporary estimate must be true or false.');
-    t.estimateProvisional = v.estimateProvisional;
-  }
-  if (v.remainingMinutes !== undefined)
-    t.remainingMinutes = integer(
-      v.remainingMinutes,
-      'Remaining minutes',
-      1,
-      60000,
-    );
   if (v.priority !== undefined) {
     if (!['top', 'high', 'medium', 'low'].includes(v.priority as string))
       throw new InputError('Priority must be top, high, medium, or low.');
@@ -185,6 +258,12 @@ export function taskInput(input: unknown, w: Workspace, existing?: Task): Task {
     // Older clients can still submit the retired Inbox value.
     t.status = v.status === 'inbox' ? 'ready' : (v.status as Task['status']);
     t.completedAt = t.status === 'done' ? existing?.completedAt || now : null;
+  }
+  applyTaskTime(t, v, existing);
+  if (v.estimateProvisional !== undefined) {
+    if (typeof v.estimateProvisional !== 'boolean')
+      throw new InputError('Temporary estimate must be true or false.');
+    t.estimateProvisional = v.estimateProvisional;
   }
   if (v.dueDate !== undefined) t.dueDate = date(v.dueDate, 'Due date');
   if (v.notBefore !== undefined) t.notBefore = date(v.notBefore, 'Start date');

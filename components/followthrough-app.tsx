@@ -60,6 +60,7 @@ import {
 } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { NativeSelect } from '@/components/ui/native-select';
+import { TaskTimeFields } from '@/components/task-time-fields';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -70,7 +71,6 @@ import {
   suggestProjectShortName,
   COLORS,
   minutesLabel,
-  taskDurationOptions,
   type Project,
   type Settings,
   type Snapshot,
@@ -79,6 +79,7 @@ import {
 import {
   allowsTaskSplitting,
   MIN_SPLIT_MINUTES,
+  previewTaskTime,
   savedSplitPreference,
 } from '@/lib/task-duration';
 import { localDay } from '@/lib/scheduler';
@@ -658,6 +659,10 @@ export default function FollowthroughApp({
         .slice(0, 10),
     );
   const setTaskCompletion = async (task: Task, complete: boolean) => {
+    if (!complete && !task.remainingMinutes) {
+      openTask(task.id);
+      return;
+    }
     if (!complete || task.status === 'done') {
       await commit({
         action: 'update_task',
@@ -1405,27 +1410,26 @@ function TaskEditor({
 }) {
   const saveRequest = useRef<{ patch: string; id: string } | null>(null);
   const [openedTask] = useState(initial);
-  const initialEstimate = openedTask.estimateMinutes || 30;
-  const initialRemaining = openedTask.remainingMinutes || initialEstimate;
   const [title, setTitle] = useState(initial.title || ''),
     [projectId, setProjectId] = useState(initial.projectId || ''),
     [notes, setNotes] = useState(initial.notes || ''),
     [steps, setSteps] = useState(initial.steps || []);
-  const [estimate, setEstimate] = useState(initialEstimate),
-    [remaining, setRemaining] = useState(initialRemaining),
-    [priority, setPriority] = useState(initial.priority || 'medium'),
+  const [duration, setDuration] = useState({
+    estimate: openedTask.estimateMinutes,
+    logging: false, worked: '', left: '',
+  });
+  const time = previewTaskTime(openedTask, duration);
+  const { estimate } = time;
+  const [priority, setPriority] = useState(initial.priority || 'medium'),
     [status, setStatus] = useState(initial.status || 'ready'),
     [due, setDue] = useState(initial.dueDate || ''),
     [start, setStart] = useState(initial.notBefore || ''),
     [splitPreference, setSplitPreference] = useState(() => savedSplitPreference(initial)),
     [blockers, setBlockers] = useState(initial.blockers || []),
     [localError, setLocalError] = useState('');
-  const [estimateOptions] = useState(() =>
-    taskDurationOptions(initialEstimate),
-  );
-  const [remainingOptions] = useState(() =>
-    taskDurationOptions(initialRemaining),
-  );
+  const validTime = (nextStatus: Task['status']) =>
+    !time.invalid && time.remaining !== null &&
+    (time.remaining > 0 || nextStatus === 'done' || nextStatus === 'archived');
   const prerequisiteGroups = taskPrerequisiteGroups(
     state.tasks,
     state.projects,
@@ -1520,6 +1524,7 @@ function TaskEditor({
     steps: openedTask.steps,
     estimateMinutes: openedTask.estimateMinutes,
     remainingMinutes: openedTask.remainingMinutes,
+    loggedMinutes: openedTask.loggedMinutes ?? null,
     estimateProvisional: openedTask.estimateProvisional ?? null,
     priority: openedTask.priority,
     status: openedTask.status,
@@ -1537,7 +1542,7 @@ function TaskEditor({
       notes,
       steps,
       estimateMinutes: estimate,
-      remainingMinutes: remaining,
+      ...(time.logged !== (openedTask.loggedMinutes ?? 0) ? { loggedMinutes: time.logged } : {}),
       priority,
       status: nextStatus,
       dueDate: due || null,
@@ -1551,23 +1556,24 @@ function TaskEditor({
       projectId: openedTask.projectId || null,
       notes: openedTask.notes || '',
       steps: openedTask.steps || [],
-      estimateMinutes: initialEstimate,
-      remainingMinutes: initialRemaining,
       priority: openedTask.priority || 'medium',
       status: openedTask.status || 'ready',
       dueDate: openedTask.dueDate || null,
       notBefore: openedTask.notBefore || null,
       blockers: openedTask.blockers || [],
     };
-    return Object.fromEntries(
+    const changes = Object.fromEntries(
       Object.entries(proposed).filter(
         ([key, value]) => JSON.stringify(value) !== JSON.stringify(openedValues[key]),
       ),
     );
+    // Confirming the same number is still an explicit answer on an older task.
+    if (time.confirmedLeft !== undefined) changes.remainingMinutes = time.confirmedLeft;
+    return changes;
   }
 
   function hasUnsavedChanges() {
-    return Object.keys(taskPatch()).length > 0;
+    return !validTime(status) || Object.keys(taskPatch()).length > 0;
   }
 
   async function submit(
@@ -1576,6 +1582,11 @@ function TaskEditor({
   ) {
     e.preventDefault();
     setLocalError('');
+    if (!validTime(nextStatus)) {
+      if (status === 'done' && nextStatus === 'ready') setStatus('ready');
+      else setLocalError('Check how much time is left before saving.');
+      return;
+    }
     try {
       const patch = taskPatch(nextStatus);
       const content = JSON.stringify(patch);
@@ -1728,46 +1739,15 @@ function TaskEditor({
           ))}
         </NativeSelect>
       </Field>
-      <div className="field-row">
-        <Field
-          label="Estimated time"
-          hint={
-            initial.estimateProvisional
-              ? 'Temporary estimate. Saving confirms this duration.'
-              : undefined
-          }
-        >
-          <NativeSelect
-            required
-            aria-label="Estimated time"
-            value={estimate}
-            onChange={(e) => {
-              setEstimate(Number(e.target.value));
-              if (!initial.id) setRemaining(Number(e.target.value));
-            }}
-          >
-            {estimateOptions.map((minutes) => (
-              <option value={minutes} key={minutes}>
-                {minutesLabel(minutes)}
-              </option>
-            ))}
-          </NativeSelect>
-        </Field>
-        <Field label="Time remaining">
-          <NativeSelect
-            required
-            aria-label="Time remaining"
-            value={remaining}
-            onChange={(e) => setRemaining(Number(e.target.value))}
-          >
-            {remainingOptions.map((minutes) => (
-              <option value={minutes} key={minutes}>
-                {minutesLabel(minutes)}
-              </option>
-            ))}
-          </NativeSelect>
-        </Field>
-      </div>
+      <TaskTimeFields
+        task={openedTask}
+        blocks={state.blocks}
+        draft={duration}
+        onChange={setDuration}
+        open={status !== 'done' && status !== 'archived'}
+        canComplete={!hasOpenPrerequisites && !saving && !!title.trim()}
+        onComplete={() => setStatus('done')}
+      />
       <div className="field-row">
         <Field label="Priority">
           <NativeSelect
@@ -1940,7 +1920,7 @@ function TaskEditor({
         <Button
           type="submit"
           className="full-width"
-          disabled={saving || !title.trim()}
+          disabled={saving || !title.trim() || !validTime(status)}
         >
           {saving ? <Loader2 className="spin" /> : <Check />}
           Save changes

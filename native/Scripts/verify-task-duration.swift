@@ -5,6 +5,48 @@ import Foundation
 @main
 struct VerifyTaskDuration {
     static func main() {
+        var task = FTTask(id: "test", title: "Proposal", projectId: nil, notes: "", source: "",
+                          steps: [], estimateMinutes: 120, remainingMinutes: 120, priority: .medium,
+                          status: "ready", dueDate: nil, notBefore: nil, blockers: [], splittable: true,
+                          createdAt: "test", updatedAt: "test")
+        var time = TaskTimeDraft(task)
+        precondition(time.changes.isEmpty && time.remaining == 120)
+        time.selectedEstimate = 60
+        precondition(time.changes == ["estimateMinutes": .number(60)] && time.remaining == 60)
+        time.worked = "30"
+        precondition(time.remaining == 30 && time.changes["loggedMinutes"] == .number(30))
+        time.selectedEstimate = 120
+        precondition(time.remaining == 90)
+        time.left = "60"
+        precondition(time.estimate == 90 && time.logged == 30 && time.remaining == 60)
+        time.left = ""
+        time.worked = "105"
+        precondition(time.remaining == 15)
+        time.worked = "120"
+        precondition(!time.valid(for: "ready") && time.valid(for: "done"))
+        time.left = "15"
+        precondition(time.estimate == 135 && time.remaining == 15 && time.valid(for: "ready"))
+        for bad in ["-1", "0", "2.5", "1e2", "60001", "99999999999999999999999"] {
+            time.worked = bad
+            precondition(!time.valid(for: "ready"))
+        }
+        task.remainingMinutes = 90
+        var legacy = TaskTimeDraft(task)
+        precondition(legacy.changes.isEmpty && legacy.logged == 0 && legacy.remaining == 90)
+        legacy.selectedEstimate = 180
+        precondition(!legacy.valid(for: "ready") && legacy.projected == nil)
+        legacy.left = "90"
+        precondition(legacy.valid(for: "ready") && legacy.logged == 0)
+        precondition(TaskEditReconciliation.changedFields(legacy.changes, from: task)["remainingMinutes"] == .number(90))
+        task.loggedMinutes = 30
+        var known = TaskTimeDraft(task)
+        known.selectedEstimate = 60
+        precondition(known.remaining == 30 && known.logged == 30 && known.changes == ["estimateMinutes": .number(60)])
+        known.worked = "15"
+        precondition(known.logged == 45 && known.remaining == 15)
+        precondition(known.changes["loggedMinutes"] == .number(45))
+        precondition((try? JSONDecoder().decode(FTTask.self, from: JSONEncoder().encode(task))) == task)
+        print("PASS: estimate revisions, work entries, explicit completion and legacy confirmation")
         precondition(FTTask.durationPresets.map(FTTask.duration) == [
             "15m", "30m", "45m", "1h", "1h 30m", "2h", "3h", "4h", "6h", "1d", "2d", "3d", "1w"
         ])

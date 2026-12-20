@@ -7,8 +7,7 @@ struct TaskEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var draft: FTTask
-    @State private var estimateOptions: [Int]
-    @State private var remainingOptions: [Int]
+    @State private var time: TaskTimeDraft
     @State private var confirmDelete = false
     @State private var confirmDiscard = false
     @State private var handoffError: String?
@@ -19,13 +18,11 @@ struct TaskEditor: View {
     init(store: WorkspaceStore, task: FTTask) {
         self.store = store
         self.task = task
-        // Opening details must not edit a task. Include exact stored durations
-        // in the pickers so legacy estimates and logged progress stay unchanged.
+        // Keep exact stored durations, including values outside the presets.
         var draft = task
         draft.splitPreference = task.savedSplitPreference
         _draft = State(initialValue: draft)
-        _estimateOptions = State(initialValue: FTTask.durationOptions([task.estimateMinutes]))
-        _remainingOptions = State(initialValue: FTTask.durationOptions([task.remainingMinutes]))
+        _time = State(initialValue: TaskTimeDraft(task))
     }
 
     var body: some View {
@@ -33,14 +30,18 @@ struct TaskEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     TaskPrimaryActions(
-                        completed: task.status == "done",
+                        completed: draft.status == "done",
                         active: task.active,
                         canComplete: store.canComplete(task),
                         hasUnsavedChanges: hasChanges,
                         openingHandoff: openingHandoff,
                         assistant: store.askForAssistant ? nil : store.defaultAssistant,
                         choosingAssistant: $choosingAssistant,
-                        onComplete: { if store.complete(task) { dismiss() } },
+                        onComplete: {
+                            if hasChanges || task.remainingMinutes == 0 {
+                                draft.status = draft.status == "done" ? "ready" : "done"
+                            } else if store.complete(task) { dismiss() }
+                        },
                         onHandoff: handoff
                     )
                     .onChange(of: task.id) { choosingAssistant = false }
@@ -52,7 +53,8 @@ struct TaskEditor: View {
                         onPostpone: { if store.postpone(task, nextWeek: false) { dismiss() } },
                         onNextWeek: { if store.postpone(task, nextWeek: true) { dismiss() } }
                     )
-                    TaskPlanningFields(draft: $draft, estimateOptions: estimateOptions, remainingOptions: remainingOptions, canFinish: !hasOpenPrerequisites)
+                    TaskPlanningFields(draft: $draft, time: $time, sessionMinutes: sessionMinutes,
+                                       canLog: task.active, canFinish: !hasOpenPrerequisites)
                     if !draft.steps.isEmpty { SuggestedStepsSection(steps: $draft.steps) }
                     TaskNotesField(notes: $draft.notes)
                     TaskPrerequisitesSection(
@@ -125,8 +127,7 @@ struct TaskEditor: View {
     private var validDraft: Bool {
         !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         && draft.title.utf16.count <= 200
-        && (1...60000).contains(draft.remainingMinutes)
-        && (1...60000).contains(draft.estimateMinutes)
+        && time.valid(for: draft.status)
         && !(draft.dueDate != nil && draft.notBefore != nil && draft.dueDate! < draft.notBefore!)
         && !(draft.status == "done" && hasOpenPrerequisites)
     }
@@ -135,8 +136,14 @@ struct TaskEditor: View {
         (store.presentationWorkspace ?? store.workspace)?.hasUnfinishedPrerequisites(for: draft) ?? false
     }
 
+    private var sessionMinutes: Int? {
+        guard let block = store.workspace?.blocks.first(where: { $0.taskId == task.id && $0.endDate > .now }) else { return nil }
+        let minutes = Int(block.endDate.timeIntervalSince(block.startDate) / 60)
+        return (1...FTTask.maxTaskMinutes).contains(minutes) ? minutes : nil
+    }
+
     private var hasChanges: Bool {
-        editableFields(draft) != editableFields(task)
+        !time.changes.isEmpty || time.invalid || editableFields(draft) != editableFields(task)
     }
 
     private func requestDismiss() {
@@ -196,13 +203,14 @@ struct TaskEditor: View {
     private func save() {
         guard validDraft && hasChanges else { return }
         let original = editableFields(task)
-        let changes = editableFields(draft).filter { original[$0.key] != $0.value }
+        var changes = editableFields(draft).filter { original[$0.key] != $0.value }
+        changes.merge(time.changes) { _, updated in updated }
         if store.updateTask(task, fields: changes) { dismiss() }
     }
 
     private func editableFields(_ task: FTTask) -> [String: JSONValue] {
         ["title": .string(task.title), "projectId": task.projectId.map(JSONValue.string) ?? .null,
-         "notes": .string(task.notes), "estimateMinutes": .number(Double(task.estimateMinutes)), "remainingMinutes": .number(Double(task.remainingMinutes)),
+         "notes": .string(task.notes),
          "priority": .string(task.priority.rawValue), "status": .string(task.status), "dueDate": task.dueDate.map(JSONValue.string) ?? .null,
          "notBefore": task.notBefore.map(JSONValue.string) ?? .null, "splitPreference": .string(task.savedSplitPreference.rawValue), "blockers": .array(task.blockers.map(JSONValue.string)),
          "steps": .array(task.steps.map { .object(["id": .string($0.id), "title": .string($0.title), "done": .bool($0.done)]) })]
@@ -333,16 +341,17 @@ private struct TaskIdentityFields: View {
 
 private struct TaskPlanningFields: View {
     @Binding var draft: FTTask
-    let estimateOptions: [Int]
-    let remainingOptions: [Int]
+    @Binding var time: TaskTimeDraft
+    let sessionMinutes: Int?
+    let canLog: Bool
     let canFinish: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Planning").font(.headline)
+            TaskTimeFields(time: $time, status: $draft.status, sessionMinutes: sessionMinutes,
+                           canLog: canLog, canFinish: canFinish)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], spacing: 18) {
-                DurationField(title: "Estimated time", options: estimateOptions, value: $draft.estimateMinutes)
-                DurationField(title: "Time remaining", options: remainingOptions, value: $draft.remainingMinutes)
                 EditorField(title: "Priority", nativeControl: true) {
                     Picker("Priority", selection: $draft.priority) {
                         ForEach(Priority.allCases) { Text($0.title).tag($0) }
@@ -361,9 +370,12 @@ private struct TaskPlanningFields: View {
                 OptionalDayField(title: "Deadline", value: $draft.dueDate)
                 OptionalDayField(title: "Start on or after", value: $draft.notBefore)
             }
-            if draft.estimateMinutes >= TaskSplitPreference.minimumMinutes {
+            if time.estimate >= TaskSplitPreference.minimumMinutes {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Split task into shorter calendar events if needed", isOn: $draft.allowsSplitting)
+                    Toggle("Split task into shorter calendar events if needed", isOn: Binding(
+                        get: { draft.savedSplitPreference.allowsSplitting(estimate: time.estimate) },
+                        set: { draft.allowsSplitting = $0 }
+                    ))
                         .tint(.followMint)
                         .toggleStyle(.switch)
                         .accessibilityHint("If the whole task can't fit in one opening, Followthrough schedules parts of it where available.")
@@ -416,21 +428,100 @@ private struct EditorField<Content: View>: View {
     }
 }
 
-private struct DurationField: View {
-    let title: String
-    let options: [Int]
-    @Binding var value: Int
+private struct TaskTimeFields: View {
+    @Binding var time: TaskTimeDraft
+    @Binding var status: String
+    let sessionMinutes: Int?
+    let canLog: Bool
+    let canFinish: Bool
+
+    private var open: Bool { status != "done" && status != "archived" }
+    private var exhausted: Bool { open && (time.projected ?? 1) <= 0 }
 
     var body: some View {
-        EditorField(title: title, nativeControl: true) {
-            Picker(title, selection: $value) {
-                ForEach(options, id: \.self) { minutes in
-                    Text(FTTask.duration(minutes)).tag(minutes)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .bottom, spacing: 16) {
+                EditorField(title: "Estimated total", nativeControl: true) {
+                    Picker("Estimated total", selection: Binding(
+                        get: { time.estimate },
+                        set: { time.selectedEstimate = $0; time.left = "" }
+                    )) {
+                        ForEach(FTTask.durationOptions([time.savedEstimate, time.selectedEstimate, time.estimate]), id: \.self) { minutes in
+                            Text(FTTask.duration(minutes)).tag(minutes)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .accessibilityLabel("Estimated total")
+                }
+                if canLog {
+                    Button {
+                        time.logging.toggle()
+                        time.worked = ""
+                        time.left = ""
+                    } label: {
+                        if time.logging { Text("Cancel log") } else { Text("Log work") }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .tint(.primary)
                 }
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .accessibilityLabel(title)
+            if time.logging {
+                MinutesField(title: "Minutes worked", placeholder: "Enter minutes", text: $time.worked)
+                if let sessionMinutes {
+                    Button("Use \(FTTask.duration(sessionMinutes)) session") {
+                        time.worked = String(sessionMinutes)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.primary)
+                }
+            }
+            if time.projected == nil {
+                Text("Previously \(FTTask.duration(time.savedEstimate)) total and \(FTTask.duration(time.savedRemaining)) left. Confirm how much time is left for the new total.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if time.logging || exhausted || time.projected == nil || !time.left.isEmpty {
+                MinutesField(title: exhausted ? "How much longer? (minutes)" : "Minutes left",
+                             placeholder: (time.projected ?? 0) > 0 ? "Automatic (\(time.projected ?? 0))" : "Enter minutes",
+                             text: $time.left)
+            }
+            if time.invalid {
+                Text("Use whole minutes from 1 to \(FTTask.maxTaskMinutes) and keep the total within this range.")
+                    .font(.callout).foregroundStyle(.red)
+            } else if exhausted && (time.remaining ?? 0) <= 0 {
+                Text("All estimated time is used. Enter more time or finish the task.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Complete task") { status = "done" }
+                    .buttonStyle(.bordered).disabled(!canFinish)
+            } else if time.logged > 0 || time.unconfirmed || time.estimate != time.savedEstimate {
+                HStack(spacing: 4) {
+                    if time.logged > 0 { Text("\(FTTask.duration(time.logged)) logged") }
+                    if let remaining = time.remaining, open {
+                        if time.logged > 0 { Text("·") }
+                        Text("\(FTTask.duration(remaining)) left")
+                    }
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+private struct MinutesField: View {
+    let title: String
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        EditorField(title: title) {
+            TextField(placeholder, text: $text)
+                .labelsHidden()
+                .accessibilityLabel(title)
+                #if os(iOS)
+                .keyboardType(.numberPad)
+                #endif
         }
     }
 }

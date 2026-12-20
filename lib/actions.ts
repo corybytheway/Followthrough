@@ -29,7 +29,7 @@ function canRebaseTaskEdit(
   // Changing these together can alter task behavior even with no exact
   // field overlap. Require the baseline for the entire group.
   const related = [
-    ['estimateMinutes', 'remainingMinutes', 'estimateProvisional', 'splitPreference', 'splittable'],
+    ['estimateMinutes', 'remainingMinutes', 'loggedMinutes', 'estimateProvisional', 'splitPreference', 'splittable'],
     ['dueDate', 'notBefore'],
     ['status', 'blockers'],
   ];
@@ -40,6 +40,8 @@ function canRebaseTaskEdit(
 
   return [...compared].every((key) => {
     const current = task[key as keyof Task];
+    if (key === 'loggedMinutes' && current === undefined && !Object.hasOwn(baseline, key))
+      return true;
     return (Object.hasOwn(baseline, key) && taskValuesMatch(current, baseline[key])) ||
       (Object.hasOwn(patch, key) && taskValuesMatch(current, patch[key]));
   });
@@ -240,6 +242,8 @@ export function applyAction(
           { status: 409, code: 'task_edit_conflict' },
         );
       w.tasks[i] = taskInput(update, w, task);
+      if ((w.tasks[i].loggedMinutes ?? 0) > (task.loggedMinutes ?? 0))
+        w.blocks = w.blocks.filter((block) => block.taskId !== task.id);
       recordTaskBehavior(
         workspace.tasks[i],
         w.tasks[i],
@@ -271,17 +275,12 @@ export function applyAction(
         1,
         t.remainingMinutes,
       );
-      const left = t.remainingMinutes - minutes;
-      // Finishing estimated time does not prove the outcome is complete.
-      if (left === 0)
-        throw new InputError(
-          'Mark the task complete if the outcome is finished, or update the remaining estimate.',
-        );
-      t.remainingMinutes = left;
-      t.behavior = { ...t.behavior, lastProgressAt: now };
-      t.updatedAt = now;
+      const updated = taskInput({ loggedMinutes: (t.loggedMinutes ?? 0) + minutes }, w, t);
+      updated.behavior = { ...t.behavior, lastProgressAt: now };
+      updated.updatedAt = now;
+      w.tasks[i] = updated;
       w.blocks = w.blocks.filter((b) => b.taskId !== t.id);
-      result = { task: t };
+      result = { task: updated };
       break;
     }
     case 'create_project': {

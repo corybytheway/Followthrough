@@ -478,7 +478,7 @@ struct CaptureCard: View {
                     onDone: { store.finishCapture() },
                     onAnother: { store.finishCapture(another: true) },
                     onSelect: { task in
-                        guard let latest = store.workspace?.tasks.first(where: { $0.id == task.id && $0.deletedAt == nil }) else { return }
+                        guard let latest = store.presentationWorkspace?.tasks.first(where: { $0.id == task.id && $0.deletedAt == nil }) else { return }
                         store.dismissCaptureFocus()
                         store.selectedTask = latest
                     }
