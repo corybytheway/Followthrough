@@ -566,26 +566,41 @@ enum TaskEditReconciliation {
         return Self.patch(latest) == patch
     }
 
-    /// Reproduce the server's side effects from our edit. A retry can return
-    /// a newer snapshot, so never adopt an unexplained change from it.
-    private static func advanceDerivedDurations(_ advanced: inout FTTask, from base: FTTask,
-                                                patch: [String: JSONValue], confirmed: FTTask) {
-        if patch["remainingMinutes"] == nil,
-           let left = TaskTimeDraft(base).projectedRemaining(estimate: advanced.estimateMinutes,
-                                                             logged: advanced.loggedMinutes ?? 0),
-           confirmed.remainingMinutes == max(0, left) {
-            advanced.remainingMinutes = confirmed.remainingMinutes
+    /// Use the same calculation when reopening a draft and checking a save response.
+    /// Logs are cumulative. Replaying an outbox deducts only newly recorded work.
+    static func projectingDurations(_ patch: [String: JSONValue], onto base: FTTask) -> FTTask {
+        guard durationFields.contains(where: { patch[$0] != nil }) else { return base }
+        func minutes(_ key: String) -> Int? {
+            guard case .number(let number) = patch[key], let value = Int(exactly: number),
+                  (1...FTTask.maxTaskMinutes).contains(value) else { return nil }
+            return value
         }
-        if patch["estimateMinutes"] != nil, patch["estimateProvisional"] == nil,
-           confirmed.estimateProvisional == false {
-            advanced.estimateProvisional = false
+        var result = base
+        if let estimate = minutes("estimateMinutes") {
+            result.estimateMinutes = estimate
+            result.estimateProvisional = false
         }
-        // Older tasks infer their preference from the pre-edit estimate.
-        let preference = advanced.splitPreference ?? base.savedSplitPreference
-        if confirmed.splitPreference == preference { advanced.splitPreference = preference }
-        if confirmed.splittable == preference.allowsSplitting(estimate: advanced.estimateMinutes) {
-            advanced.splittable = confirmed.splittable
+        if let logged = minutes("loggedMinutes") {
+            guard logged >= (base.loggedMinutes ?? 0) else { return base }
+            result.loggedMinutes = logged
         }
+        let time = TaskTimeDraft(base)
+        if let left = minutes("remainingMinutes") {
+            result.remainingMinutes = left
+        } else if let left = time.projectedRemaining(estimate: result.estimateMinutes, logged: result.loggedMinutes ?? 0) {
+            result.remainingMinutes = max(0, left)
+        } else {
+            // Never guess the remainder of an older task with conflicting saved durations.
+            return base
+        }
+        var preference = base.savedSplitPreference
+        if result.estimateMinutes >= TaskSplitPreference.minimumMinutes,
+           case .string(let raw) = patch["splitPreference"], let selected = TaskSplitPreference(rawValue: raw) {
+            preference = selected
+        }
+        result.splitPreference = preference
+        result.splittable = preference.allowsSplitting(estimate: result.estimateMinutes)
+        return result
     }
 
     /// Later edits from this device may have been queued before the first
@@ -601,14 +616,18 @@ enum TaskEditReconciliation {
         let acknowledgedDuration = durationFields.contains { sentPatch[$0] != nil } && durationFields.allSatisfy { key in
             baseline[key] == original[key] && (sentPatch[key] == nil || sentPatch[key] == current[key])
         }
+        if acknowledgedDuration {
+            // A retry can return a newer snapshot. Only advance predictable side effects.
+            let predicted = fields(projectingDurations(sentPatch, onto: sentBase))
+            for key in durationFields where sentPatch[key] == nil && predicted[key] == current[key] {
+                baseline[key] = predicted[key]
+            }
+        }
         for (key, value) in sentPatch where (baseline[key] ?? .null) == (original[key] ?? .null) && (current[key] ?? .null) == value {
             baseline[key] = value
         }
         guard let data = try? JSONEncoder().encode(JSONValue.object(baseline)),
-              var advanced = try? JSONDecoder().decode(FTTask.self, from: data) else { return next }
-        if acknowledgedDuration {
-            advanceDerivedDurations(&advanced, from: sentBase, patch: sentPatch, confirmed: confirmed)
-        }
+              let advanced = try? JSONDecoder().decode(FTTask.self, from: data) else { return next }
         var next = next
         next.baseTask = advanced
         // Use the acknowledged version immediately if the same merge check
@@ -681,7 +700,9 @@ enum TaskCompletionPresentation {
         guard task.deletedAt == nil, task.status != "archived", !blockedIDs.contains(task.id) else { return task }
         var result = task
         for operation in operations where operation.endpoint == "api/native/workspace" && operation.body["action"] == .string("update_task") && operation.body["id"] == .string(task.id) {
-            guard let fields = TaskEditReconciliation.patch(operation), case .string(let status) = fields["status"], ["ready", "waiting", "done"].contains(status) else { continue }
+            guard let fields = TaskEditReconciliation.patch(operation) else { continue }
+            result = TaskEditReconciliation.projectingDurations(fields, onto: result)
+            guard case .string(let status) = fields["status"], ["ready", "waiting", "done"].contains(status) else { continue }
             if status == "done" && result.status != "done" {
                 let format = ISO8601DateFormatter(); format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                 result.completedAt = format.string(from: operation.createdAt)

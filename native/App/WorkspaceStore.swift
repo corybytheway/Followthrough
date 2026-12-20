@@ -157,7 +157,7 @@ import Security
         // changes and the phone app has not been opened in the foreground.
         if connected { Task { await sync() } }
     }
-    // Include saved offline completions, without the temporary checkmark animation.
+    // Include saved offline progress and completions without the temporary checkmark animation.
     var upNextWorkspace: Workspace? {
         guard let workspace, !pending.isEmpty else { return workspace }
         return TaskCompletionPresentation.workspace(workspace, operations: pending, blocked: blockedOperation, feedback: [:])
@@ -1269,7 +1269,7 @@ import Security
         }
     }
     private func openPendingTask() {
-        guard let id = pendingTaskID, let task = workspace?.tasks.first(where: { $0.id == id }) else { return }
+        guard let id = pendingTaskID, let task = presentationWorkspace?.tasks.first(where: { $0.id == id }) else { return }
         selectedTask = task; pendingTaskID = nil
     }
     private static func random() throws -> String {

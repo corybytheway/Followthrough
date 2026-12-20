@@ -1423,7 +1423,7 @@ struct ProjectsView: View {
             Button("Cancel",role:.cancel) { deletingProject = nil }
         } message: { Text("Its tasks will be kept under No project.") }
         .navigationDestination(item:$taskProject) { project in
-            if let workspace = store.workspace {
+            if let workspace = store.presentationWorkspace {
                 TasksView(store:store,workspace:workspace,projectId:project.id)
                     #if os(iOS)
                     .modifier(IOSWorkspaceContentInset(store: store))

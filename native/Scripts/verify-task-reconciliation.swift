@@ -24,6 +24,69 @@ import Foundation
               case .retry = TaskEditReconciliation.resolve(operation, latest: confirmed) else { return false }
         return true
     }
+    static func verifyPendingWorkLogs() throws {
+        var base = task()
+        base.estimateMinutes = 120
+        base.remainingMinutes = 120
+        base.splitPreference = .automatic
+        func log(_ minutes: Int, on shown: FTTask) -> [String: JSONValue] {
+            var draft = TaskTimeDraft(shown)
+            draft.logging = true
+            draft.worked = String(minutes)
+            return TaskEditReconciliation.changedFields(draft.changes, from: shown)
+        }
+        let firstPatch = log(30, on: base)
+        let first = edit(firstPatch, base: base)
+        let shown = TaskCompletionPresentation.task(base, operations: [first], blocked: nil)
+        try expect("Reopening shows the pending 30 minutes and 90 left without changing the server snapshot",
+                   shown.loggedMinutes == 30 && shown.remainingMinutes == 90 && shown.updatedAt == base.updatedAt
+                   && first.baseTask == base && base.loggedMinutes == nil && base.remainingMinutes == 120)
+        try expect("Saving the same draft again still counts as a duplicate",
+                   TaskEditReconciliation.isLatestQueuedPatch(firstPatch, taskID: base.id, operations: [first]))
+
+        var confirmed = base
+        confirmed.updatedAt = "2026-10-15T09:04:00Z"
+        confirmed.loggedMinutes = 30
+        confirmed.remainingMinutes = 90
+        try expect("A retried log already in the snapshot is counted once",
+                   TaskCompletionPresentation.task(confirmed, operations: [first], blocked: nil) == confirmed)
+        for minutes in [30, 45, 15] {
+            let secondPatch = log(minutes, on: shown)
+            let total = 30 + minutes
+            try expect("A new \(minutes)m entry sends \(total)m even before the first save returns",
+                       secondPatch == ["loggedMinutes": .number(Double(total))]
+                       && !TaskEditReconciliation.isLatestQueuedPatch(secondPatch, taskID: base.id, operations: [first]))
+            let second = edit(secondPatch, base: shown)
+            let data = try JSONEncoder().encode([first, second])
+            let restored = try JSONDecoder().decode([PendingMutation].self, from: data)
+            let reopened = TaskCompletionPresentation.task(base, operations: restored, blocked: nil)
+            try expect("Relaunch restores \(total)m without adding cumulative logs twice",
+                       reopened.loggedMinutes == total && reopened.remainingMinutes == 120 - total)
+            let next = TaskEditReconciliation.advance(restored[1], after: restored[0], confirmed: confirmed)
+            let afterSync = TaskCompletionPresentation.task(confirmed, operations: [next], blocked: nil)
+            try expect("After the first acknowledgment the \(total)m edit can sync without review",
+                       readyToSend(next, after: confirmed) && afterSync.loggedMinutes == total
+                       && afterSync.remainingMinutes == 120 - total)
+        }
+
+        var newer = confirmed
+        newer.loggedMinutes = 45
+        newer.remainingMinutes = 75
+        try expect("An older queued log cannot undo newer work",
+                   TaskCompletionPresentation.task(newer, operations: [first], blocked: nil) == newer)
+        let shorter = edit(["estimateMinutes": .number(60)], base: shown)
+        let revised = TaskCompletionPresentation.task(base, operations: [first, shorter], blocked: nil)
+        var finished = TaskTimeDraft(revised)
+        finished.worked = "30"
+        try expect("A pending estimate and log agree on when more time or completion is needed",
+                   revised.estimateMinutes == 60 && revised.remainingMinutes == 30
+                   && !finished.valid(for: "ready") && finished.valid(for: "done"))
+        var parked = first
+        parked.needsTaskReview = true
+        try expect("A paused log cannot replace the server values",
+                   TaskCompletionPresentation.task(base, operations: [parked], blocked: nil) == base
+                   && TaskCompletionPresentation.task(base, operations: [first], blocked: first) == base)
+    }
     static func verifyQueuedDurations() throws {
         var base = task()
         base.estimateMinutes = 120
@@ -179,6 +242,7 @@ import Foundation
         latest.remainingMinutes = 60
         try expect("Logging against a different total requires review", isReview(TaskEditReconciliation.resolve(logged, latest: latest)))
         try verifyQueuedDurations()
+        try verifyPendingWorkLogs()
 
         var parked = operation
         parked.needsTaskReview = true
