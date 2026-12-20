@@ -236,18 +236,6 @@ export default function FollowthroughApp({
     },
     [],
   );
-  const navigateToCapture = useCallback(() => {
-    setTab('today');
-    const nextUrl = '/today#capture';
-    const currentUrl =
-      window.location.pathname + window.location.search + window.location.hash;
-    if (nextUrl !== currentUrl) history.pushState(null, '', nextUrl);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        document.getElementById('capture')?.focus();
-      });
-    });
-  }, []);
   const accept = useCallback((next: Snapshot) => {
     if (next.revision < stateRef.current.revision) return;
     stateRef.current = next;
@@ -1147,10 +1135,6 @@ export default function FollowthroughApp({
               <div>
                 <h1>{searching ? 'Search results' : 'Your tasks'}</h1>
               </div>
-              <Button onClick={navigateToCapture}>
-                <Plus />
-                New task
-              </Button>
             </div>
             <div className="filters">
               <div className="search-field">
