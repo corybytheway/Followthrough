@@ -297,9 +297,6 @@ struct WorkspaceSection: View {
                     if section == "settings" {
                         MacWorkspacePage(store: store, active: true) {
                             SettingsView(store: store, settings: workspace.settings)
-                                .toolbar {
-                                    ToolbarItem { Button { store.focusCapture() } label: { Label("New task", systemImage: "plus") }.disabled(!store.connected).accessibilityIdentifier("newTask") }
-                                }
                         }
                     } else if !["today", "tasks", "projects"].contains(section) {
                         MacWorkspacePage(store: store, active: true, showsSaveStatus: false) {
@@ -1230,13 +1227,7 @@ struct TasksView: View {
                             .accessibilityIdentifier("backToProjects")
                     }
                 }
-                MacTaskToolbar(store: store, text: $search, actionsWidth: 72) {
-                    Button("New task", systemImage: "plus") { store.focusCapture() }
-                        .disabled(!store.connected)
-                        .frame(width: 32, height: 30)
-                        .contentShape(Rectangle())
-                        .help("New task")
-                        .accessibilityIdentifier("newTask")
+                MacTaskToolbar(store: store, text: $search, actionsWidth: 40) {
                     if let project = workspace.project(projectId) {
                         ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { editingProject = project }
                             .frame(width: 32, height: 30)

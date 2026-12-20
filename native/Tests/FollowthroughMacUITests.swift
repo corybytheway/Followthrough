@@ -674,14 +674,16 @@ final class FollowthroughMacUITests: XCTestCase {
     @MainActor func testNewTaskActionsFocusCaptureWithoutClickingTheField() throws {
         continueAfterFailure = false
         let app = try localApplication()
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "task-capture-\(UUID().uuidString)"
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 25), app.debugDescription)
 
         var draft = ""
-        for page in ["Tasks", "Local Studio"] {
+        let floatingButton = app.buttons["floatingNewTask"]
+        for (page, control) in [("Tasks", "tasksFilter"), ("Local Studio", "projectSettings"), ("Settings", "workStartPicker")] {
             app.activate()
-            if page == "Release QA" || page == "Local Studio" {
+            if page == "Local Studio" {
                 app.buttons["sidebar_projects"].click()
                 let project = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", page)).firstMatch
                 XCTAssertTrue(project.waitForExistence(timeout: 5), app.debugDescription)
@@ -689,13 +691,16 @@ final class FollowthroughMacUITests: XCTestCase {
             } else {
                 app.buttons[page].firstMatch.click()
             }
+            XCTAssertTrue(app.descendants(matching: .any)[control].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertFalse(app.buttons["newTask"].exists, "\(page) should have no toolbar capture button.")
+            XCTAssertTrue(floatingButton.isHittable)
             let pageTitle = app.windows.firstMatch.title
             for useShortcut in [true, false] {
                 app.activate()
                 if useShortcut {
                     app.typeKey("n", modifierFlags: .command)
                 } else {
-                    app.buttons["newTask"].click()
+                    floatingButton.click()
                 }
                 let focusedCard = focusedCapture(in: app)
                 XCTAssertTrue(focusedCard.waitForExistence(timeout: 5), app.debugDescription)
@@ -712,7 +717,7 @@ final class FollowthroughMacUITests: XCTestCase {
                 app.typeKey(.escape, modifierFlags: [])
                 XCTAssertTrue(focusedCard.waitForNonExistence(timeout: 5))
                 XCTAssertEqual(app.windows.firstMatch.title, pageTitle, "Capture must return to the same page.")
-                XCTAssertTrue(app.buttons["newTask"].isHittable)
+                XCTAssertTrue(floatingButton.isHittable)
             }
         }
     }
