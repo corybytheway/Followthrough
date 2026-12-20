@@ -18,6 +18,90 @@ import Foundation
     static func isReview(_ resolution: TaskEditReconciliation.Resolution) -> Bool {
         if case .review = resolution { return true }; return false
     }
+    static func readyToSend(_ operation: PendingMutation, after confirmed: FTTask) -> Bool {
+        guard case .object(let patch) = operation.body["task"],
+              patch["expectedUpdatedAt"] == .string(confirmed.updatedAt),
+              case .retry = TaskEditReconciliation.resolve(operation, latest: confirmed) else { return false }
+        return true
+    }
+    static func verifyQueuedDurations() throws {
+        var base = task()
+        base.estimateMinutes = 120
+        base.remainingMinutes = 120
+        base.estimateProvisional = false
+        base.splitPreference = .automatic
+
+        // Both saves use the same snapshot while the first request is in flight.
+        var draft = TaskTimeDraft(base)
+        draft.selectedEstimate = 180
+        let first = edit(draft.changes, base: base)
+        draft.selectedEstimate = 240
+        let second = edit(draft.changes, base: base)
+        var confirmed = base
+        confirmed.updatedAt = "2026-10-15T09:04:00Z"
+        confirmed.estimateMinutes = 180
+        confirmed.remainingMinutes = 180
+        let next = TaskEditReconciliation.advance(second, after: first, confirmed: confirmed)
+        try expect("Queued 2h to 3h to 4h edits advance the calculated remainder",
+                   next.baseTask?.remainingMinutes == 180 && readyToSend(next, after: confirmed))
+        try expect("The queued edit keeps its request ID and sends only the new total",
+                   next.id == second.id && TaskEditReconciliation.patch(next) == ["estimateMinutes": .number(240)])
+
+        var work = TaskTimeDraft(base)
+        work.worked = "30"
+        let log = edit(work.changes, base: base)
+        var logged = base
+        logged.updatedAt = confirmed.updatedAt
+        logged.loggedMinutes = 30
+        logged.remainingMinutes = 90
+        let afterLog = TaskEditReconciliation.advance(second, after: log, confirmed: logged)
+        try expect("An estimate queued behind a work log keeps the logged minutes and new remainder",
+                   afterLog.baseTask?.loggedMinutes == 30 && afterLog.baseTask?.remainingMinutes == 90
+                   && readyToSend(afterLog, after: logged))
+        let firstAfterLog = TaskEditReconciliation.advance(first, after: log, confirmed: logged)
+        var revised = logged
+        revised.updatedAt = "2026-10-15T09:05:00Z"
+        revised.estimateMinutes = 180
+        revised.remainingMinutes = 150
+        let third = TaskEditReconciliation.advance(afterLog, after: firstAfterLog, confirmed: revised)
+        try expect("A third queued edit carries the earlier work log through a second acknowledgment",
+                   third.baseTask?.remainingMinutes == 150 && readyToSend(third, after: revised))
+
+        var provisional = base
+        provisional.estimateProvisional = true
+        var shorter = confirmed
+        shorter.estimateMinutes = 60
+        shorter.remainingMinutes = 60
+        shorter.splittable = false
+        let shortened = TaskEditReconciliation.advance(edit(draft.changes, base: provisional),
+            after: edit(["estimateMinutes": .number(60)], base: provisional), confirmed: shorter)
+        try expect("Confirming an estimate across the automatic split threshold advances both flags",
+                   readyToSend(shortened, after: shorter))
+
+        var remote = confirmed
+        remote.remainingMinutes = 150
+        let differentLeft = TaskEditReconciliation.advance(second, after: first, confirmed: remote)
+        try expect("Unexpected remaining time still requires review",
+                   isReview(TaskEditReconciliation.resolve(differentLeft, latest: remote)))
+        remote.loggedMinutes = 30
+        let differentLog = TaskEditReconciliation.advance(second, after: first, confirmed: remote)
+        try expect("Another device's work log cannot be attributed to our estimate",
+                   isReview(TaskEditReconciliation.resolve(differentLog, latest: remote)))
+        remote = confirmed
+        remote.splitPreference = .single
+        remote.splittable = false
+        let differentSplit = TaskEditReconciliation.advance(second, after: first, confirmed: remote)
+        try expect("A remote split preference stays protected after an estimate edit",
+                   isReview(TaskEditReconciliation.resolve(differentSplit, latest: remote)))
+
+        var otherBase = base
+        otherBase.remainingMinutes = 105
+        let pendingSplit = edit(["splitPreference": .string("single")], base: otherBase)
+        let unrelated = TaskEditReconciliation.advance(pendingSplit, after: first, confirmed: confirmed)
+        try expect("A different starting remainder cannot be replaced by our calculated one",
+                   unrelated.baseTask?.remainingMinutes == 105
+                   && isReview(TaskEditReconciliation.resolve(unrelated, latest: confirmed)))
+    }
     static func main() throws {
         let base = task()
         let patch: [String: JSONValue] = ["title": .string("Edited title"), "notes": .string(base.notes), "projectId": .null, "expectedUpdatedAt": .string(base.updatedAt)]
@@ -94,6 +178,7 @@ import Foundation
         latest.estimateMinutes = 60
         latest.remainingMinutes = 60
         try expect("Logging against a different total requires review", isReview(TaskEditReconciliation.resolve(logged, latest: latest)))
+        try verifyQueuedDurations()
 
         var parked = operation
         parked.needsTaskReview = true

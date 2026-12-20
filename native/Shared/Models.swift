@@ -196,10 +196,11 @@ struct TaskTimeDraft {
 
     var logged: Int { savedLogged + (minutes(worked) ?? 0) }
     var unconfirmed: Bool { savedRemaining != max(0, savedEstimate - savedLogged) }
-    var projected: Int? {
-        if selectedEstimate == savedEstimate { return savedRemaining - (logged - savedLogged) }
-        return unconfirmed ? nil : selectedEstimate - logged
+    func projectedRemaining(estimate: Int, logged: Int) -> Int? {
+        if estimate == savedEstimate { return savedRemaining - (logged - savedLogged) }
+        return unconfirmed ? nil : estimate - logged
     }
+    var projected: Int? { projectedRemaining(estimate: selectedEstimate, logged: logged) }
     var estimate: Int {
         if !unconfirmed, let remaining = minutes(left) { return logged + remaining }
         return selectedEstimate
@@ -522,6 +523,10 @@ enum TaskSearch {
 /// Compare only the fields a person actually changed. A newer timestamp alone
 /// is not a conflict when another device changed a different field.
 enum TaskEditReconciliation {
+    private static let durationFields = [
+        "estimateMinutes", "remainingMinutes", "loggedMinutes", "estimateProvisional", "splitPreference", "splittable"
+    ]
+
     enum Resolution {
         case retry(PendingMutation)
         case alreadyApplied
@@ -561,6 +566,28 @@ enum TaskEditReconciliation {
         return Self.patch(latest) == patch
     }
 
+    /// Reproduce the server's side effects from our edit. A retry can return
+    /// a newer snapshot, so never adopt an unexplained change from it.
+    private static func advanceDerivedDurations(_ advanced: inout FTTask, from base: FTTask,
+                                                patch: [String: JSONValue], confirmed: FTTask) {
+        if patch["remainingMinutes"] == nil,
+           let left = TaskTimeDraft(base).projectedRemaining(estimate: advanced.estimateMinutes,
+                                                             logged: advanced.loggedMinutes ?? 0),
+           confirmed.remainingMinutes == max(0, left) {
+            advanced.remainingMinutes = confirmed.remainingMinutes
+        }
+        if patch["estimateMinutes"] != nil, patch["estimateProvisional"] == nil,
+           confirmed.estimateProvisional == false {
+            advanced.estimateProvisional = false
+        }
+        // Older tasks infer their preference from the pre-edit estimate.
+        let preference = advanced.splitPreference ?? base.savedSplitPreference
+        if confirmed.splitPreference == preference { advanced.splitPreference = preference }
+        if confirmed.splittable == preference.allowsSplitting(estimate: advanced.estimateMinutes) {
+            advanced.splittable = confirmed.splittable
+        }
+    }
+
     /// Later edits from this device may have been queued before the first
     /// save returned. Advance only values proven to be our acknowledged write;
     /// unrelated remote fields must still be checked against the older base.
@@ -571,11 +598,17 @@ enum TaskEditReconciliation {
               let sentPatch = patch(sent), patch(next) != nil else { return next }
         var baseline = fields(nextBase)
         let original = fields(sentBase), current = fields(confirmed)
+        let acknowledgedDuration = durationFields.contains { sentPatch[$0] != nil } && durationFields.allSatisfy { key in
+            baseline[key] == original[key] && (sentPatch[key] == nil || sentPatch[key] == current[key])
+        }
         for (key, value) in sentPatch where (baseline[key] ?? .null) == (original[key] ?? .null) && (current[key] ?? .null) == value {
             baseline[key] = value
         }
         guard let data = try? JSONEncoder().encode(JSONValue.object(baseline)),
-              let advanced = try? JSONDecoder().decode(FTTask.self, from: data) else { return next }
+              var advanced = try? JSONDecoder().decode(FTTask.self, from: data) else { return next }
+        if acknowledgedDuration {
+            advanceDerivedDurations(&advanced, from: sentBase, patch: sentPatch, confirmed: confirmed)
+        }
         var next = next
         next.baseTask = advanced
         // Use the acknowledged version immediately if the same merge check
@@ -599,7 +632,7 @@ enum TaskEditReconciliation {
         guard latest.status == base.status || patch["status"] == .string(latest.status) else { return .review }
         // These fields affect one another during validation and scheduling.
         let relatedFields = [
-            ["estimateMinutes", "remainingMinutes", "loggedMinutes", "estimateProvisional", "splitPreference", "splittable"],
+            durationFields,
             ["dueDate", "notBefore"],
             ["status", "blockers"]
         ]
