@@ -45,7 +45,21 @@ import Foundation
         var unrelated = completion; unrelated.endpoint = "api/another-route"
         try expect("Other endpoints cannot change completion presentation", TaskCompletionPresentation.task(original, operations: [unrelated], blocked: nil) == original)
         var details = completion; details.body["task"] = .object(["notes": .string("Waiting notes")])
-        try expect("Unrelated pending fields do not imply completion", TaskCompletionPresentation.task(original, operations: [details], blocked: nil) == original)
+        let withNotes = TaskCompletionPresentation.task(original, operations: [details], blocked: nil)
+        try expect("Pending details are visible without implying completion", withNotes.notes == "Waiting notes" && withNotes.status == original.status && withNotes.completedAt == nil)
+        let withBoth = TaskCompletionPresentation.task(original, operations: [details, completion], blocked: nil)
+        try expect("Completing after an edit preserves the edit", withBoth.notes == withNotes.notes && withBoth.status == "done")
+        try expect("A completion conflict also protects the server's task details", TaskCompletionPresentation.task(original, operations: [details, completion], blocked: completion) == original)
+        var savedNotes = withNotes
+        savedNotes.updatedAt = "2026-10-15T10:01:00Z"
+        try expect("Handoff uses the acknowledged version", withNotes.matchingVersion(in: workspace([savedNotes])) == savedNotes)
+        try expect("A different remote edit cannot be mistaken for an acknowledgment", original.matchingVersion(in: workspace([savedNotes])) == nil)
+        var prerequisite = task("first"), indirect = task("second"), dependent = original
+        dependent.blockers = [prerequisite.id]
+        prerequisite.blockers = [indirect.id]
+        try expect("A valid prerequisite chain can autosave", !workspace([original, prerequisite, indirect]).wouldCreateCycle(dependent))
+        indirect.blockers = [original.id]
+        try expect("An indirect circular dependency is caught before saving", workspace([original, prerequisite, indirect]).wouldCreateCycle(dependent))
         var acknowledged = queued; acknowledged.completedAt = "2026-10-15T10:30:00Z"
         try expect("Already-acknowledged completion retains its server time", TaskCompletionPresentation.task(acknowledged, operations: [completion], blocked: nil).completedAt == acknowledged.completedAt)
         let block = FTBlock(id: "block", taskId: original.id, start: "2026-10-15T15:00:00Z", end: "2026-10-15T15:30:00Z")

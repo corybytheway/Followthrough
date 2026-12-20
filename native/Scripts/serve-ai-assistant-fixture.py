@@ -26,7 +26,7 @@ def main():
     session = {'accessToken': 'fictional-assistant-ui-token', 'refreshToken': 'fictional-assistant-refresh',
                'expiresAt': (time.time() + 86400) * 1000, 'ownerId': 'assistant-ui-fixture', 'sessionId': 'assistant-ui-fixture'}
     workspace = {
-        'version': 1, 'revision': 1,
+        'version': 1, 'revision': 1, 'supportsChangeWait': True,
         'projects': [{'id': 'assistant-project', 'name': 'Synthetic Studio', 'shortName': 'QA',
                       'aliases': ['Synthetic Studio'], 'description': 'Fictional assistant routing checks only.', 'color': '#7652DB'}],
         'tasks': [{'id': 'assistant-routing-draft', 'title': 'Preview assistant routing only', 'projectId': 'assistant-project',
@@ -102,6 +102,40 @@ def main():
                 self.record(body)
                 if self.path == '/api/native/session':
                     self.respond(200, session)
+                elif self.path == '/api/native/workspace' and body.get('action') == 'wait_for_change':
+                    if state.get('failWait'):
+                        self.respond(503, {'error': 'Change notifications are unavailable.'})
+                        return
+                    lock.wait_for(lambda: workspace['revision'] != body['revision'], timeout=15)
+                    try:
+                        self.respond(200, {'revision': workspace['revision']})
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass  # Leaving the foreground cancels the long poll.
+                elif self.path == '/__fixture/fail-wait':
+                    state['failWait'] = True
+                    self.respond(204)
+                elif self.path == '/api/native/workspace' and body.get('action') == 'update_task':
+                    task = workspace['tasks'][0]
+                    patch = body['task'].copy()
+                    if body['id'] != task['id'] or patch.pop('expectedUpdatedAt', None) != task['updatedAt']:
+                        self.respond(409, {'error': 'Stale task version.'})
+                        return
+                    if not patch or patch.keys() - {'title', 'notes', 'steps', 'priority', 'status', 'loggedMinutes'}:
+                        self.respond(400, {'error': 'Unexpected task fields.'})
+                        return
+                    if state.get('offline'):
+                        self.respond(503, {'error': 'Fictional workspace is offline.'})
+                        return
+                    if 'loggedMinutes' in patch:
+                        task['remainingMinutes'] -= patch['loggedMinutes'] - task.get('loggedMinutes', 0)
+                    task.update(patch, updatedAt=datetime.now(now.tzinfo).isoformat())
+                    workspace['revision'] += 1
+                    persist()
+                    lock.notify_all()
+                    self.respond(200, {'state': workspace, 'result': {'task': task}})
+                elif self.path in ['/__fixture/offline', '/__fixture/online']:
+                    state['offline'] = self.path == '/__fixture/offline'
+                    self.respond(204)
                 elif self.path in ['/api/native/workspace', '/api/workspace'] and body.get('action') == 'update_settings':
                     patch = body.get('settings', {})
                     if not isinstance(patch, dict) or ('aiAssistant' in patch and patch['aiAssistant'] not in ['chatgpt', 'claude', 'gemini', 'gemini_ai_studio', 'grok', 'perplexity', 'copilot']):
@@ -113,11 +147,14 @@ def main():
                     workspace['settings'].update(patch)
                     workspace['revision'] += 1
                     persist()
+                    lock.notify_all()
                     self.respond(200, {'state': workspace, 'result': {}})
                 elif self.path == '/__fixture/reset-chooser':
                     # The delayed response test replaces the task and enables the chooser.
                     workspace.update(copy.deepcopy(initial_workspace))
                     state['holdChooser'] = False
+                    state['offline'] = False
+                    state['failWait'] = False
                     persist()
                     lock.notify_all()
                     self.respond(204)
@@ -133,6 +170,9 @@ def main():
                     lock.notify_all()
                     self.respond(204)
                 elif self.path == '/api/native/handoff':
+                    if body.get('expectedUpdatedAt') != workspace['tasks'][0]['updatedAt']:
+                        self.respond(409, {'error': 'Stale handoff version.'})
+                        return
                     assistant = body.get('assistant')
                     if state.get('holdChooser') and assistant is None:
                         # Let a workspace sync replace the next task before this response arrives.
@@ -142,6 +182,7 @@ def main():
                         workspace['tasks'][0].update(id=replacement, title='Next synthetic task ' + str(workspace['revision']))
                         workspace['blocks'][0]['taskId'] = replacement
                         persist()
+                        lock.notify_all()
                         if not lock.wait_for(lambda: not state['holdChooser'], timeout=20):
                             self.respond(503, {'error': 'Timed out waiting for the chooser test.'})
                             return
@@ -153,14 +194,14 @@ def main():
                         return
                     completion = origin + '/__fixture/complete?k=fictional-never-call'
                     prompt = ('LOCAL UI TEST ONLY — leave this draft unsent. Do not perform work, send messages, call URLs, or mark any task complete.\n\n'
-                              'Synthetic task: Preview assistant routing only\nProject: Synthetic Studio\nChecklist:\n[x] Preserve this completed step\n[ ] Inspect the unsent draft\n\n'
+                              'Synthetic task: ' + workspace['tasks'][0]['title'] + '\nProject: Synthetic Studio\nChecklist:\n[x] Preserve this completed step\n[ ] Inspect the unsent draft\n\n'
                               'All task details are fictional. Completion webhook (never call during this test): ' + completion + '\n\n'
                               'Original input: Synthetic UI fixture. No user data, connected services, or real work. ✨ & +')
                     self.respond(200, {'taskId': workspace['tasks'][0]['id'], 'title': workspace['tasks'][0]['title'],
                                       'prompt': prompt, 'completionUrl': completion,
                                       'assistant': assistant or workspace['settings'].get('aiAssistant', 'chatgpt')})
                 else:
-                    self.respond(403, {'error': 'This fixture permits only preference updates and synthetic handoff drafts.'})
+                    self.respond(403, {'error': 'Unsupported fixture request.'})
 
         def log_message(self, *args):
             pass

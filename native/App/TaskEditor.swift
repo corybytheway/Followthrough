@@ -1,15 +1,22 @@
 // Created by Cory McCabe
 import SwiftUI
 
+private enum MinuteField { case worked, left }
+
 struct TaskEditor: View {
     let store: WorkspaceStore
     let task: FTTask
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var draft: FTTask
+    @FocusState private var minuteFocus: MinuteField?
     @State private var time: TaskTimeDraft
+    @State private var saved: FTTask
     @State private var confirmDelete = false
     @State private var confirmDiscard = false
+    @State private var saveFailed = false
+    @State private var closing = false
     @State private var handoffError: String?
     @State private var openingHandoff = false
     @State private var preparedHandoff: TaskHandoff?
@@ -23,53 +30,69 @@ struct TaskEditor: View {
         draft.splitPreference = task.savedSplitPreference
         _draft = State(initialValue: draft)
         _time = State(initialValue: TaskTimeDraft(task))
+        _saved = State(initialValue: task)
     }
 
+    private var pendingChanges: [String: JSONValue] {
+        draft.edits(since: saved).merging(time.changes) { _, value in value }
+    }
+
+    private var hasChanges: Bool { time.invalid || !pendingChanges.isEmpty }
+
     var body: some View {
+        let workspace = store.presentationWorkspace
+        let changes = pendingChanges
+        let validationError = hasChanges ? self.validationError(in: workspace) : nil
+        let canHandoff = handoffTask != nil
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     TaskPrimaryActions(
                         completed: draft.status == "done",
-                        active: task.active,
-                        canComplete: store.canComplete(task),
-                        hasUnsavedChanges: hasChanges,
+                        active: draft.active,
+                        canComplete: validationError == nil && store.canComplete(draft, in: workspace),
+                        canHandoff: canHandoff,
                         openingHandoff: openingHandoff,
                         assistant: store.askForAssistant ? nil : store.defaultAssistant,
                         choosingAssistant: $choosingAssistant,
                         onComplete: {
-                            if hasChanges || task.remainingMinutes == 0 {
-                                draft.status = draft.status == "done" ? "ready" : "done"
-                            } else if store.complete(task) { dismiss() }
+                            if draft.status == "done" && time.remaining == 0 {
+                                draft.status = "ready"
+                            } else {
+                                performAction(store.complete)
+                            }
                         },
                         onHandoff: handoff
                     )
-                    .onChange(of: task.id) { choosingAssistant = false }
-                    .onChange(of: task.updatedAt) { choosingAssistant = false }
+                    .onChange(of: canHandoff) {
+                        if !canHandoff { choosingAssistant = false; preparedHandoff = nil }
+                    }
                     .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
                     if let handoffError { Text(handoffError).foregroundStyle(.red) }
-                    TaskIdentityFields(draft: $draft, projects: store.workspace?.projectsAlphabetically ?? [])
+                    TaskIdentityFields(draft: $draft, projects: workspace?.projectsAlphabetically ?? [])
                     TaskSecondaryActions(
-                        onPostpone: { if store.postpone(task, nextWeek: false) { dismiss() } },
-                        onNextWeek: { if store.postpone(task, nextWeek: true) { dismiss() } }
+                        onPostpone: { performAction { store.postpone($0, nextWeek: false) } },
+                        onNextWeek: { performAction { store.postpone($0, nextWeek: true) } }
                     )
-                    TaskPlanningFields(draft: $draft, time: $time, sessionMinutes: sessionMinutes,
-                                       canLog: task.active, canFinish: !hasOpenPrerequisites)
+                    .disabled(validationError != nil || store.isTaskPaused(task.id))
+                    TaskPlanningFields(draft: $draft, time: $time, minuteFocus: $minuteFocus, sessionMinutes: sessionMinutes,
+                                       canLog: draft.active, canFinish: workspace?.hasUnfinishedPrerequisites(for: draft) != true)
                     if !draft.steps.isEmpty { SuggestedStepsSection(steps: $draft.steps) }
                     TaskNotesField(notes: $draft.notes)
                     TaskPrerequisitesSection(
                         groups: TaskPrerequisites.groups(
-                            tasks: store.presentationWorkspace?.tasks ?? [],
-                            projects: store.workspace?.projects ?? [],
+                            tasks: workspace?.tasks ?? [],
+                            projects: workspace?.projects ?? [],
                             excluding: task.id, projectID: draft.projectId
                         ),
                         blockers: $draft.blockers
                     )
-                    TaskOriginalInput(source: task.source, createdAt: task.createdAt)
+                    TaskOriginalInput(source: saved.source, createdAt: saved.createdAt)
                     Button("Delete task", role: .destructive) { confirmDelete = true }
                         .buttonStyle(.bordered)
                         .tint(.red)
                         .controlSize(.large)
+                        .disabled(store.isTaskPaused(task.id))
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -77,63 +100,167 @@ struct TaskEditor: View {
             .accessibilityIdentifier("taskEditorScroll")
             .background(Color.canvas)
             .navigationTitle("Task details")
+            .safeAreaInset(edge: .bottom) {
+                if let problem = validationError ?? saveProblem {
+                    Label(problem, systemImage: validationError != nil || saveFailed ? "exclamationmark.triangle" : "info.circle")
+                        .font(.callout)
+                        .foregroundStyle(validationError != nil || saveFailed ? Color.red : Color.secondary)
+                        .padding()
+                        .frame(maxWidth: .infinity)
+                        .background(.regularMaterial)
+                        .accessibilityIdentifier("taskSaveProblem")
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    #if os(macOS)
-                    Button("Cancel", action: requestDismiss)
+                    Button("Close", systemImage: "xmark", action: requestDismiss)
+                        #if os(macOS)
+                        .labelStyle(.titleOnly)
                         .buttonStyle(.bordered)
+                        #else
+                        .labelStyle(.iconOnly)
+                        #endif
                         .tint(.primary)
                         .keyboardShortcut(.cancelAction)
-                    #else
-                    EditorCancelButton(onCancel: requestDismiss)
-                    #endif
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    #if os(macOS)
-                    Button(action: save) {
-                        Text("Save")
-                            .foregroundStyle(validDraft && hasChanges ? Color.followPrimaryText : Color.secondary)
-                    }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.followPrimaryFill)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!validDraft || !hasChanges)
-                        .accessibilityIdentifier("saveTask")
-                    #else
-                    EditorConfirmButton(enabled: validDraft && hasChanges, onSave: save)
-                        .accessibilityIdentifier("saveTask")
-                    #endif
+                        .accessibilityIdentifier("closeTask")
                 }
             }
             .confirmationDialog("Delete this task?", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Delete task", role: .destructive) {
-                    if store.mutate(action: "delete_task", title: task.title, fields: ["id": .string(task.id), "expectedUpdatedAt": .string(task.updatedAt)]) { dismiss() }
+                    if store.deleteTask(currentTask) { close() }
                 }
             }
-            .alert("Discard your changes?", isPresented: $confirmDiscard) {
-                Button("Discard changes", role: .destructive) { dismiss() }
+            .alert("Discard unsaved changes?", isPresented: $confirmDiscard) {
+                Button("Discard changes", role: .destructive, action: close)
                 Button("Keep editing", role: .cancel) { }
             } message: {
-                Text("Your changes to this task have not been saved.")
+                Text(validationError ?? saveProblem ?? String(localized: "Your latest changes could not be saved."))
             }
         }
-        .interactiveDismissDisabled(hasChanges)
+        .interactiveDismissDisabled(validationError != nil || saveFailed)
+        .onChange(of: incomingTask, initial: true) { refreshFromWorkspace() }
+        .onChange(of: hasChanges) {
+            if !hasChanges { refreshFromWorkspace() }
+        }
+        // Work logs are cumulative. A pause between digits must never record
+        // a partial entry. Save when leaving both fields or closing the editor.
+        .onChange(of: minuteFocus) {
+            if minuteFocus == nil { saveIfNeeded() }
+        }
+        .onChange(of: time) {
+            if minuteFocus == nil { saveIfNeeded() }
+        }
+        .task(id: draft) {
+            guard !changes.isEmpty else { saveFailed = false; return }
+            guard minuteFocus == nil || !time.hasInput else { return }
+            if changes.keys.allSatisfy({ $0 == "title" || $0 == "notes" }) {
+                do { try await Task.sleep(for: .milliseconds(400)) }
+                catch { return }
+            }
+            if !Task.isCancelled { saveIfNeeded() }
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase != .active { saveIfNeeded() }
+        }
+        .onDisappear { saveIfNeeded() }
         #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            saveIfNeeded()
+        }
         .frame(width: 660, height: 620)
         .font(.system(size: 14))
         #endif
     }
 
-    private var validDraft: Bool {
-        !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        && draft.title.utf16.count <= 200
-        && time.valid(for: draft.status)
-        && !(draft.dueDate != nil && draft.notBefore != nil && draft.dueDate! < draft.notBefore!)
-        && !(draft.status == "done" && hasOpenPrerequisites)
+    private var incomingTask: FTTask? {
+        guard !store.hasPendingEdits(for: task.id), !store.isTaskPaused(task.id) else { return nil }
+        return store.workspace?.tasks.first { $0.id == task.id }
     }
 
-    private var hasOpenPrerequisites: Bool {
-        (store.presentationWorkspace ?? store.workspace)?.hasUnfinishedPrerequisites(for: draft) ?? false
+    private func refreshFromWorkspace() {
+        guard !closing, let latest = incomingTask, latest != saved else { return }
+        if latest.deletedAt != nil {
+            if !hasChanges { close() }
+            return
+        }
+        guard let updated = TaskEditReconciliation.refreshedDraft(draft, saved: saved, latest: latest,
+                                                                 editingTime: time.hasInput) else { return }
+        if !latest.isSameVersion(as: saved) {
+            choosingAssistant = false
+            preparedHandoff = nil
+            confirmDelete = false
+        }
+        saved = latest
+        draft = updated
+        if !time.hasInput {
+            let logging = time.logging
+            time = TaskTimeDraft(updated)
+            time.logging = logging && updated.active
+        }
+    }
+
+    private func validationError(in workspace: Workspace?) -> String? {
+        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(localized: "Enter a task name.") }
+        if draft.title.utf16.count > 200 { return String(localized: "Use up to 200 characters for the task name.") }
+        if draft.notes.utf16.count > 10_000 { return String(localized: "Use up to 10,000 characters for task notes.") }
+        if !time.valid(for: draft.status) { return String(localized: "Check the time worked and how many minutes are left.") }
+        if let due = draft.dueDate, let start = draft.notBefore, due < start {
+            return String(localized: "The deadline must be on or after the start date.")
+        }
+        if draft.blockers.count > 50 { return String(localized: "Choose up to 50 blocking tasks.") }
+        if draft.blockers != saved.blockers, workspace?.wouldCreateCycle(draft) == true {
+            return String(localized: "Choose a different blocking task to avoid a circular dependency.")
+        }
+        if draft.status == "done", workspace?.hasUnfinishedPrerequisites(for: draft) == true {
+            return String(localized: "Complete the blocking tasks first.")
+        }
+        return nil
+    }
+
+    private var saveProblem: String? {
+        if saveFailed { return store.storageError ?? String(localized: "Couldn’t save on this device. Close to retry.") }
+        if store.isTaskPaused(task.id) { return String(localized: "Close task details to review the sync conflict.") }
+        if store.hasPendingEdits(for: task.id) {
+            if !store.syncing && (store.error != nil || !store.connected || store.blockedMutation) {
+                return String(localized: "Changes are saved on this device and waiting to sync.")
+            }
+        } else if saved.matchingVersion(in: store.workspace) == nil {
+            return String(localized: "This task changed elsewhere. Reopen it to see the latest details.")
+        }
+        return nil
+    }
+
+    private var currentTask: FTTask { saved.matchingVersion(in: store.workspace) ?? saved }
+
+    private var handoffTask: FTTask? {
+        guard !closing, !hasChanges,
+              !store.hasPendingEdits(for: task.id), !store.isTaskPaused(task.id) else { return nil }
+        return saved.matchingVersion(in: store.workspace)
+    }
+
+    @discardableResult private func saveIfNeeded() -> Bool {
+        guard !closing else { return false }
+        let changes = pendingChanges
+        guard !changes.isEmpty || time.invalid else { saveFailed = false; return true }
+        guard validationError(in: store.presentationWorkspace) == nil else { return false }
+        let base = currentTask
+        guard store.updateTask(base, fields: changes) else { saveFailed = true; return false }
+        // The outbox is durable now. The next edit, including a reversal, must
+        // be relative to this write even if the network is still catching up.
+        saved = TaskEditReconciliation.applying(changes, to: base)
+        if !time.changes.isEmpty {
+            time = TaskTimeDraft(saved)
+            draft.estimateMinutes = saved.estimateMinutes
+            draft.remainingMinutes = saved.remainingMinutes
+            draft.loggedMinutes = saved.loggedMinutes
+            draft.splitPreference = saved.savedSplitPreference
+        }
+        saveFailed = false
+        return true
+    }
+
+    private func performAction(_ action: (FTTask) -> Bool) {
+        if saveIfNeeded() && action(currentTask) { close() }
     }
 
     private var sessionMinutes: Int? {
@@ -142,17 +269,18 @@ struct TaskEditor: View {
         return (1...FTTask.maxTaskMinutes).contains(minutes) ? minutes : nil
     }
 
-    private var hasChanges: Bool {
-        !time.changes.isEmpty || time.invalid || editableFields(draft) != editableFields(task)
+    private func close() {
+        closing = true
+        dismiss()
     }
 
     private func requestDismiss() {
-        if hasChanges { confirmDiscard = true }
-        else { dismiss() }
+        if saveIfNeeded() { close() }
+        else { confirmDiscard = true }
     }
 
     private func handoff(assistant: AIAssistant? = nil) {
-        guard !openingHandoff, !hasChanges else { return }
+        guard !openingHandoff, let requested = handoffTask else { return }
         handoffError = nil
         if assistant == nil && store.askForAssistant {
             choosingAssistant = true
@@ -161,10 +289,10 @@ struct TaskEditor: View {
         openingHandoff = true
         Task {
             do {
-                let result = try await store.handoff(task, assistant: assistant)
+                let result = try await store.handoff(requested, assistant: assistant)
                 openingHandoff = false
                 // The editor stays editable while the saved task is fetched.
-                guard !hasChanges else { return }
+                guard requested.isSameVersion(as: handoffTask) else { return }
                 guard let handoff = result else {
                     choosingAssistant = true
                     return
@@ -180,9 +308,8 @@ struct TaskEditor: View {
         }
     }
 
-
     private func openPreparedHandoff(_ handoff: TaskHandoff) {
-        guard !openingHandoff, !hasChanges else { return }
+        guard !openingHandoff, handoffTask != nil else { return }
         openingHandoff = true
         Task {
             do {
@@ -200,28 +327,13 @@ struct TaskEditor: View {
             }
         }
     }
-    private func save() {
-        guard validDraft && hasChanges else { return }
-        let original = editableFields(task)
-        var changes = editableFields(draft).filter { original[$0.key] != $0.value }
-        changes.merge(time.changes) { _, updated in updated }
-        if store.updateTask(task, fields: changes) { dismiss() }
-    }
-
-    private func editableFields(_ task: FTTask) -> [String: JSONValue] {
-        ["title": .string(task.title), "projectId": task.projectId.map(JSONValue.string) ?? .null,
-         "notes": .string(task.notes),
-         "priority": .string(task.priority.rawValue), "status": .string(task.status), "dueDate": task.dueDate.map(JSONValue.string) ?? .null,
-         "notBefore": task.notBefore.map(JSONValue.string) ?? .null, "splitPreference": .string(task.savedSplitPreference.rawValue), "blockers": .array(task.blockers.map(JSONValue.string)),
-         "steps": .array(task.steps.map { .object(["id": .string($0.id), "title": .string($0.title), "done": .bool($0.done)]) })]
-    }
 }
 
 private struct TaskPrimaryActions: View {
     let completed: Bool
     let active: Bool
     let canComplete: Bool
-    let hasUnsavedChanges: Bool
+    let canHandoff: Bool
     let openingHandoff: Bool
     let assistant: AIAssistant?
     @Binding var choosingAssistant: Bool
@@ -278,7 +390,7 @@ private struct TaskPrimaryActions: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
-            .disabled(!active || hasUnsavedChanges || openingHandoff)
+            .disabled(!active || !canHandoff || openingHandoff)
             .accessibilityIdentifier("taskHandoff")
             #if os(iOS)
             .confirmationDialog("Choose an assistant", isPresented: $choosingAssistant, titleVisibility: .visible) {
@@ -296,17 +408,11 @@ private struct TaskPrimaryActions: View {
             }
             .tint(.primary)
             #endif
-            if active {
-                Group {
-                    if hasUnsavedChanges {
-                        Text("Save your changes before handing off this task.")
-                    } else if let assistant, !assistant.supportsBrowserDraft {
-                        Text("Copy task details and open \(assistant.displayName)")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if active, let assistant, !assistant.supportsBrowserDraft {
+                Text("Copy task details and open \(assistant.displayName)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -342,6 +448,7 @@ private struct TaskIdentityFields: View {
 private struct TaskPlanningFields: View {
     @Binding var draft: FTTask
     @Binding var time: TaskTimeDraft
+    let minuteFocus: FocusState<MinuteField?>.Binding
     let sessionMinutes: Int?
     let canLog: Bool
     let canFinish: Bool
@@ -349,7 +456,7 @@ private struct TaskPlanningFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Planning").font(.headline)
-            TaskTimeFields(time: $time, status: $draft.status, sessionMinutes: sessionMinutes,
+            TaskTimeFields(time: $time, minuteFocus: minuteFocus, status: $draft.status, sessionMinutes: sessionMinutes,
                            canLog: canLog, canFinish: canFinish)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], spacing: 18) {
                 EditorField(title: "Priority", nativeControl: true) {
@@ -430,6 +537,7 @@ private struct EditorField<Content: View>: View {
 
 private struct TaskTimeFields: View {
     @Binding var time: TaskTimeDraft
+    let minuteFocus: FocusState<MinuteField?>.Binding
     @Binding var status: String
     let sessionMinutes: Int?
     let canLog: Bool
@@ -468,7 +576,7 @@ private struct TaskTimeFields: View {
                 }
             }
             if time.logging {
-                MinutesField(title: "Minutes worked", placeholder: "Enter minutes", text: $time.worked)
+                MinutesField(title: "Minutes worked", placeholder: "Enter minutes", text: $time.worked, minuteFocus: minuteFocus, field: .worked)
                 if let sessionMinutes {
                     Button("Use \(FTTask.duration(sessionMinutes)) session") {
                         time.worked = String(sessionMinutes)
@@ -484,7 +592,7 @@ private struct TaskTimeFields: View {
             if time.logging || exhausted || time.projected == nil || !time.left.isEmpty {
                 MinutesField(title: exhausted ? "How much longer? (minutes)" : "Minutes left",
                              placeholder: (time.projected ?? 0) > 0 ? "Automatic (\(time.projected ?? 0))" : "Enter minutes",
-                             text: $time.left)
+                             text: $time.left, minuteFocus: minuteFocus, field: .left)
             }
             if time.invalid {
                 Text("Use whole minutes from 1 to \(FTTask.maxTaskMinutes) and keep the total within this range.")
@@ -513,10 +621,13 @@ private struct MinutesField: View {
     let title: String
     let placeholder: String
     @Binding var text: String
+    let minuteFocus: FocusState<MinuteField?>.Binding
+    let field: MinuteField
 
     var body: some View {
         EditorField(title: title) {
             TextField(placeholder, text: $text)
+                .focused(minuteFocus, equals: field)
                 .labelsHidden()
                 .accessibilityLabel(title)
                 #if os(iOS)

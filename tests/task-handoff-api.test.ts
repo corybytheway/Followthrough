@@ -193,7 +193,7 @@ function fixture() {
   );
   const nativeWorkspaceAPI = load<WorkspaceRoute>(
     '../app/api/native/workspace/route.ts',
-    { '../../workspace/route': workspaceAPI },
+    { ...dependencies, 'cloudflare:workers': { env } },
   );
   const calendarRoute = load<Route>('../app/api/calendars/action/route.ts', {
     ...dependencies,

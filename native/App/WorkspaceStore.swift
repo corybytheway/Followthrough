@@ -73,8 +73,11 @@ import Security
         blockedOperation ?? pending.first { $0.taskIDNeedingReview != nil }
     }
     var hasChangesToSend: Bool { !blockedMutation && pending.nextSendableMutation != nil }
-    private func isTaskPaused(_ id: String) -> Bool {
+    func isTaskPaused(_ id: String) -> Bool {
         TaskCompletionPresentation.blockedTaskID(blockedOperation) == id || pending.taskIDsNeedingReview.contains(id)
+    }
+    func hasPendingEdits(for id: String) -> Bool {
+        pending.contains { $0.body["id"] == .string(id) && TaskEditReconciliation.patch($0) != nil }
     }
     var presentationWorkspace: Workspace? {
         workspace.map { TaskCompletionPresentation.workspace($0, operations: pending, blocked: blockedOperation, feedback: completionFeedback) }
@@ -147,6 +150,9 @@ import Security
         updateWidget()
     }
     private var identity: String { server + ":" + (session?.ownerId ?? "") }
+    var liveWorkspaceID: String? {
+        connected && !authorizing && workspace != nil ? identity : nil
+    }
     var watchWorkspaceID: String? {
         guard session != nil else { return nil }
         return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -394,6 +400,57 @@ import Security
             }
         }
         throw APIError.response(503, "Your workspace is busy. Your change is saved on this device.")
+    }
+
+    private struct WorkspaceRevision: Decodable, Sendable {
+        let revision: Int
+    }
+
+    // A waiting request must never occupy the mutation queue. Only a newer
+    // revision wakes the normal sync path, which owns all workspace writes.
+    func observeWorkspaceChanges(in workspaceID: String) async {
+        var retryDelay = 2
+        var fallbackUntil: ContinuousClock.Instant?
+        while !Task.isCancelled, liveWorkspaceID == workspaceID {
+            if let syncTask { await syncTask.value }
+            guard !Task.isCancelled, liveWorkspaceID == workspaceID, let workspace else { return }
+            let canWait = workspace.supportsChangeWait == true && (fallbackUntil.map { $0 <= .now } ?? true)
+            do {
+                let notice: WorkspaceRevision
+                if canWait {
+                    notice = try await authorized("api/native/workspace", method: "POST", body: [
+                        "action": .string("wait_for_change"), "revision": .number(Double(workspace.revision))
+                    ])
+                } else {
+                    // Older servers only support snapshots. Keep this read quiet
+                    // so unchanged results don't reload widgets or suggestions.
+                    try await Task.sleep(for: .seconds(4))
+                    guard liveWorkspaceID == workspaceID, syncTask == nil else { continue }
+                    notice = try await authorized("api/native/workspace")
+                }
+                try Task.checkCancellation()
+                // Our own save may already have delivered this revision.
+                if let syncTask { await syncTask.value }
+                guard !Task.isCancelled, liveWorkspaceID == workspaceID, let current = self.workspace else { return }
+                if notice.revision > current.revision {
+                    await sync(afterExternalChange: true)
+                    if let revision = self.workspace?.revision, revision < notice.revision {
+                        // A failed sync must not keep waking on the same notice.
+                        try await Task.sleep(for: .seconds(retryDelay))
+                        retryDelay = min(60, retryDelay * 2)
+                        continue
+                    }
+                }
+                retryDelay = 2
+                if canWait { try await Task.sleep(for: .milliseconds(250)) }
+            } catch {
+                guard !Task.isCancelled, liveWorkspaceID == workspaceID else { return }
+                if canWait { fallbackUntil = .now.advanced(by: .seconds(60)) }
+                do { try await Task.sleep(for: .seconds(retryDelay)) }
+                catch { return }
+                retryDelay = min(60, retryDelay * 2)
+            }
+        }
     }
 
     func syncPeriodically() async {
@@ -862,6 +919,11 @@ import Security
         if TaskEditReconciliation.isLatestQueuedPatch(patch, taskID: task.id, operations: pending) { return true }
         patch["expectedUpdatedAt"] = .string(task.updatedAt)
         return enqueue(.init(endpoint: "api/native/workspace", body: ["action": .string("update_task"), "id": .string(task.id), "task": .object(patch)], title: task.title, baseTask: task))
+    }
+    func deleteTask(_ task: FTTask) -> Bool {
+        enqueue(.init(endpoint: "api/native/workspace",
+                      body: ["action": .string("delete_task"), "id": .string(task.id), "expectedUpdatedAt": .string(task.updatedAt)],
+                      title: task.title, baseTask: task))
     }
     func splitForDeadline(_ task: FTTask) {
         let action = "split_for_deadline"
