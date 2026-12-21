@@ -297,7 +297,7 @@ void test('changing a project short name updates the existing calendar event wit
   const eventId = [...events.keys()][0];
   assert.equal(
     events.get(eventId)?.summary,
-    '⚡️ BTF: Build client outreach automation',
+    '🏃‍➡️ BTF: Build client outreach automation',
   );
   project.shortName = 'Film';
   await sync();
@@ -305,7 +305,7 @@ void test('changing a project short name updates the existing calendar event wit
   assert.equal(events.size, 1);
   assert.equal(
     events.get(eventId)?.summary,
-    '⚡️ Film: Build client outreach automation',
+    '🏃‍➡️ Film: Build client outreach automation',
   );
   assert.deepEqual(methods, ['POST', 'PUT']);
   assert.deepEqual(workspace.tasks[0], taskBefore);

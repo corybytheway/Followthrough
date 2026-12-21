@@ -17,7 +17,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: 'Followthrough',
   metadataBase: new URL(APP_ORIGIN),
-  icons: { icon: '/favicon.svg?v=vivid-mint' },
+  icons: { icon: '/favicon.png?v=sweep2', apple: '/apple-touch-icon.png?v=sweep2' },
   description:
     'Turn what is on your mind into focused tasks and an adaptable plan for your day.',
 };

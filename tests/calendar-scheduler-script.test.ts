@@ -9,6 +9,24 @@ const gateway = 'test-gateway-secret';
 const key = 'test-scheduler-secret';
 type Reply = { status: number; body?: string } | Error;
 
+test('calendar action pages display the mark without fetching an image or changing the POST flow', () => {
+  const context = {
+    HtmlService: { createHtmlOutput: (html: string) => ({ setTitle: () => html }) },
+    ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/example/exec' }) },
+  };
+  const loading = runInNewContext(source + '\ndoGet({ parameter: { k: "a".repeat(65) } });', context);
+  const success = runInNewContext(source + '\nactionPage_("Saved", "Task updated", false);', context);
+  for (const html of [loading, success]) {
+    assert.match(html, /<svg [^>]*fill="#35EAB1"/);
+    assert.doesNotMatch(html, /<img|⚡/);
+  }
+  assert.match(loading, /<form id="task-action" method="post"/);
+  assert.match(loading, /getElementById\("task-action"\)\.submit\(\)/);
+  const invalid = runInNewContext(source + '\ndoGet({});', context);
+  assert.match(invalid, /Link unavailable/);
+  assert.doesNotMatch(invalid, /<svg|<form/);
+});
+
 function scheduler(replies: Reply[], properties: Record<string, string> = { SITES_GATEWAY_TOKEN: gateway, SCHEDULER_KEY: key }) {
   const requests: { url: string; options: Record<string, unknown> }[] = [];
   const sleeps: number[] = [];

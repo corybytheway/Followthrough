@@ -172,7 +172,7 @@ private struct ControlCaptureSettings: View {
         } header: {
             Text("Control Center Capture")
         } footer: {
-            Text("Tap the Followthrough lightning bolt, then press and hold the New Task notification to capture.")
+            Text("Tap the Followthrough Capture Task control, then press and hold the New Task notification to capture.")
                 .task(id: scenePhase) {
                     if scenePhase == .active {
                         authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus

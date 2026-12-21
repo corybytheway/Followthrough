@@ -49,7 +49,7 @@ plist('ExtensionIOSDevice.entitlements',{'com.apple.security.application-groups'
 allfiles=sorted(set([str(p.relative_to(root)) for p in root.glob('*/*.swift')]+['Tests/FollowthroughUITests.swift']))
 refs={f:add('file'+f,'PBXFileReference',lastKnownFileType='sourcecode.swift',path=f,sourceTree='<group>') for f in allfiles}
 refs['Assets.xcassets']=add('assets','PBXFileReference',lastKnownFileType='folder.assetcatalog',path='Assets.xcassets',sourceTree='<group>')
-refs['Notifications/Assets.xcassets']=add('notificationassets','PBXFileReference',lastKnownFileType='folder.assetcatalog',path='Notifications/Assets.xcassets',sourceTree='<group>')
+refs['Shared/Brand.xcassets']=add('brandassets','PBXFileReference',lastKnownFileType='folder.assetcatalog',path='Shared/Brand.xcassets',sourceTree='<group>')
 refs['WatchAssets.xcassets']=add('watchassets','PBXFileReference',lastKnownFileType='folder.assetcatalog',path='WatchAssets.xcassets',sourceTree='<group>')
 refs['Config/PrivacyInfo.xcprivacy']=add('privacy','PBXFileReference',lastKnownFileType='text.xml',path='Config/PrivacyInfo.xcprivacy',sourceTree='<group>')
 productrefs=[]; targets=[]
@@ -62,12 +62,16 @@ def configs(key,settings,release=None):
         if name == 'Release': config.update(release or {})
         ids.append(add(key+name,'XCBuildConfiguration',name=name,buildSettings=config))
     return add(key+'list','XCConfigurationList',buildConfigurations=ids,defaultConfigurationIsVisible=0,defaultConfigurationName='Debug')
+def brand_asset(name):
+    return add(name+'brand','PBXBuildFile',fileRef=refs['Shared/Brand.xcassets'])
 def target(name,platform,kind,files,extensions=[],watch=None,asset_catalog=None):
     ext=kind!='app'; bundle='dev.ethosapps.followthrough.local'+('.'+kind if ext else '')
     product=add(name+'product','PBXFileReference',explicitFileType='wrapper.app-extension' if ext else 'wrapper.application',path=('Followthrough Local' if not ext else name)+('.appex' if ext else '.app'),sourceTree='BUILT_PRODUCTS_DIR')
     productrefs.append(product)
     builds=[add(name+f,'PBXBuildFile',fileRef=refs[f]) for f in files]
     resources=[] if ext else [add(name+'assets','PBXBuildFile',fileRef=refs['Assets.xcassets']),add(name+'privacy','PBXBuildFile',fileRef=refs['Config/PrivacyInfo.xcprivacy'])]
+    if kind in ('app','widgets','capture-notification'):
+        resources.append(brand_asset(name))
     if asset_catalog:
         resources.append(add(name+'assets','PBXBuildFile',fileRef=refs[asset_catalog]))
     phases=[add(name+'sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=builds,runOnlyForDeploymentPostprocessing=0),add(name+'frameworks','PBXFrameworksBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0),add(name+'resources','PBXResourcesBuildPhase',buildActionMask=2147483647,files=resources,runOnlyForDeploymentPostprocessing=0)]
@@ -131,8 +135,7 @@ target('FollowthroughShare','ios','share',share_files)
 target('FollowthroughShareMac','mac','share',share_files,asset_catalog='Assets.xcassets')
 target('FollowthroughCaptureNotification','ios','capture-notification',
        ['Shared/Models.swift',capture_notification,'Shared/ControlCaptureReceipt.swift',
-        'Notifications/CaptureNotificationViewController.swift','Notifications/CaptureReceiptView.swift'],
-       asset_catalog='Notifications/Assets.xcassets')
+        'Notifications/CaptureNotificationViewController.swift','Notifications/CaptureReceiptView.swift'])
 app=[f for f in allfiles if f.startswith('App/') or f.startswith('Shared/')]
 watchname='FollowthroughWatch'
 watchproduct=add(watchname+'product','PBXFileReference',explicitFileType='wrapper.application',path='Followthrough Watch.app',sourceTree='BUILT_PRODUCTS_DIR')
@@ -149,9 +152,9 @@ productrefs.append(watchwidgetproduct)
 watchwidgetfiles=['WatchWidgets/FollowthroughWatchWidgets.swift','Shared/WatchPlan.swift','Shared/UpNext.swift','Shared/WatchCapture.swift','Shared/WatchCaptureComplicationView.swift']
 watchwidgetsettings={**watchsettings,'PRODUCT_NAME':watchwidget,'PRODUCT_MODULE_NAME':watchwidget,'PRODUCT_BUNDLE_IDENTIFIER':'dev.ethosapps.followthrough.local.watchkitapp.widgets','PRODUCT_BUNDLE_IDENTIFIER[sdk=watchos*]':'com.ethos.followthrough.watchkitapp.widgets','INFOPLIST_FILE':'Config/WatchWidget.plist','APPLICATION_EXTENSION_API_ONLY':'YES'}
 watchwidgetsettings.pop('ASSETCATALOG_COMPILER_APPICON_NAME',None)
-watchwidgetphases=[add(watchwidget+'sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=[add(watchwidget+f,'PBXBuildFile',fileRef=refs[f]) for f in watchwidgetfiles],runOnlyForDeploymentPostprocessing=0),add(watchwidget+'frameworks','PBXFrameworksBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0),add(watchwidget+'resources','PBXResourcesBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0)]
+watchwidgetphases=[add(watchwidget+'sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=[add(watchwidget+f,'PBXBuildFile',fileRef=refs[f]) for f in watchwidgetfiles],runOnlyForDeploymentPostprocessing=0),add(watchwidget+'frameworks','PBXFrameworksBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0),add(watchwidget+'resources','PBXResourcesBuildPhase',buildActionMask=2147483647,files=[brand_asset(watchwidget)],runOnlyForDeploymentPostprocessing=0)]
 targets.append(add(watchwidget,'PBXNativeTarget',name=watchwidget,productName=watchwidget,productReference=watchwidgetproduct,productType='com.apple.product-type.app-extension',buildConfigurationList=configs(watchwidget,watchwidgetsettings,{'PRODUCT_BUNDLE_IDENTIFIER':'com.ethos.followthrough.watchkitapp.widgets','FOLLOWTHROUGH_APP_GROUP':'group.com.ethos.followthrough'}),buildPhases=watchwidgetphases,buildRules=[],dependencies=[]))
-watchphases=[add(watchname+'sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=watchbuilds,runOnlyForDeploymentPostprocessing=0),add(watchname+'frameworks','PBXFrameworksBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0),add(watchname+'resources','PBXResourcesBuildPhase',buildActionMask=2147483647,files=[add(watchname+'assets','PBXBuildFile',fileRef=refs['WatchAssets.xcassets'])],runOnlyForDeploymentPostprocessing=0)]
+watchphases=[add(watchname+'sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=watchbuilds,runOnlyForDeploymentPostprocessing=0),add(watchname+'frameworks','PBXFrameworksBuildPhase',buildActionMask=2147483647,files=[],runOnlyForDeploymentPostprocessing=0),add(watchname+'resources','PBXResourcesBuildPhase',buildActionMask=2147483647,files=[add(watchname+'assets','PBXBuildFile',fileRef=refs['WatchAssets.xcassets']),brand_asset(watchname)],runOnlyForDeploymentPostprocessing=0)]
 watchwidgetproxy=add(watchname+'proxy'+watchwidget,'PBXContainerItemProxy',containerPortal=project_id,proxyType=1,remoteGlobalIDString=ident(watchwidget),remoteInfo=watchwidget)
 watchwidgetdep=add(watchname+'dep'+watchwidget,'PBXTargetDependency',target=ident(watchwidget),targetProxy=watchwidgetproxy)
 watchphases.append(add(watchname+'embedwidgets','PBXCopyFilesBuildPhase',buildActionMask=2147483647,dstPath='',dstSubfolderSpec=13,files=[add(watchname+'embed'+watchwidget,'PBXBuildFile',fileRef=watchwidgetproduct,settings={'ATTRIBUTES':['RemoveHeadersOnCopy']})],name='Embed Watch Complications',runOnlyForDeploymentPostprocessing=0))

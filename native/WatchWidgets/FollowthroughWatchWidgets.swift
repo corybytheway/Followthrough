@@ -29,7 +29,7 @@ private struct UpNextComplicationView: View {
         let block = entry.snapshot?.next(at: entry.date)
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Label("Up next", systemImage: "bolt.fill")
+                Label("Up next", image: "FollowthroughMark")
                     .foregroundStyle(Color(red: 53 / 255, green: 234 / 255, blue: 177 / 255))
                     .widgetAccentable()
                 Spacer(minLength: 2)
@@ -69,7 +69,7 @@ private struct WatchCaptureComplication: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "FollowthroughWatchCapture", provider: WatchPlanProvider()) { _ in WatchCaptureComplicationView() }
             .configurationDisplayName("Capture a task")
-            .description("Tap the bolt to talk or type a task.")
+            .description("Tap the Followthrough logo to dictate or type a task.")
             .supportedFamilies([.accessoryCircular, .accessoryCorner])
     }
 }

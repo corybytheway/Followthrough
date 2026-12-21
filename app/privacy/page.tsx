@@ -1,5 +1,6 @@
 // Created by Cory McCabe
 import Link from 'next/link';
+import { BrandMark } from '@/components/brand-mark';
 import { requireChatGPTUser } from '../chatgpt-auth';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +12,8 @@ export default async function PrivacyPage() {
     <main className="app-shell">
       <header className="app-header">
         <Link href="/today" className="brand">
-          ⚡️ Followthrough
+          <BrandMark />
+          Followthrough
         </Link>
       </header>
       <article className="settings-card beta-data-notice">

@@ -24,7 +24,8 @@ struct VerifyTaskTitleDisplay {
         }
         guard task == original else { throw Failure(message: "Rendering changed the task") }
         print("PASS: repeated scoped/unscoped rendering preserves task data")
-        for title in ["Update workbook", "BM: Update workbook", "blanc media: Update workbook", "Shawn Blanc: Update workbook", "⚡️ BM: Blanc Media: Shawn Blanc: Update workbook"] {
+        for title in ["Update workbook", "BM: Update workbook", "blanc media: Update workbook", "Shawn Blanc: Update workbook",
+                      "⚡️ BM: Blanc Media: Shawn Blanc: Update workbook", "🏃‍➡️ BM: Update workbook", "⚡ 🏃‍➡ BM: Update workbook"] {
             task.title = title
             let saved = task
             try expect(task.displayTitle(project: project, scopedProjectID: project.id), "Update workbook")

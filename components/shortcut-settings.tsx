@@ -83,7 +83,7 @@ export default function ShortcutSettings() {
         signed into your iPhone.
       </p>
       <p>
-        Add the Capture a task bolt or Up next complication to your watch face.
+        Add the Capture a task or Up next complication to your watch face.
         Up next shows your current or next scheduled task and opens its actions.
       </p>
       <p>

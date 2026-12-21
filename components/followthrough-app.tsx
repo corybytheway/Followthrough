@@ -23,6 +23,7 @@ import {
 } from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
+import { BrandMark } from '@/components/brand-mark';
 import {
   ArrowUpRight,
   CalendarDays,
@@ -881,17 +882,7 @@ export default function FollowthroughApp({
     <main className="app-shell">
       <header className="app-header">
         <Link href="/today" className="brand">
-          <span className="brand-mark">
-            <svg
-              width="27"
-              height="27"
-              viewBox="0 0 64 64"
-              fill="currentColor"
-              aria-hidden="true"
-            >
-              <path d="M37 7 13 36h16l-3 21 25-31H35z" />
-            </svg>
-          </span>
+          <BrandMark />
           Followthrough
         </Link>
         <span className="private-label">
@@ -2015,8 +2006,8 @@ function ProjectForm({
         />
         {name.trim() && (
           <small>
-            Task preview: ⚡️ {shortName.trim() || suggestProjectShortName(name)}
-            : Task title
+            Task preview:{' '}
+            {taskLabel('Task title', shortName.trim() || suggestProjectShortName(name))}
           </small>
         )}
       </Field>

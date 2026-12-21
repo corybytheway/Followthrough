@@ -185,13 +185,8 @@ body {
   gap: 11px;
 }
 .brand-mark {
-  background: var(--ink);
-  color: var(--mint);
-  width: 37px;
-  height: 37px;
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
+  display: block;
+  flex: none;
 }
 .private-label,
 .date-label {

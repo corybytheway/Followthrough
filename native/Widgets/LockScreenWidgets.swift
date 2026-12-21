@@ -73,7 +73,7 @@ private struct NextUpView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Label("Up Next", systemImage: "bolt.fill")
+            Label("Up Next", image: "FollowthroughMark")
                 .font(.caption2)
                 .widgetAccentable()
             Group {
@@ -106,7 +106,7 @@ struct CaptureTaskControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.ethos.followthrough.capture-task") {
             ControlWidgetButton(action: ControlCaptureIntent()) {
-                Label("Capture Task", systemImage: "bolt.fill")
+                Label("Capture Task", image: "FollowthroughMark")
             }
         }
         .displayName("Capture Task")
