@@ -1,0 +1,40 @@
+<!-- Created by Cory McCabe -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="3300" height="2200">
+  <g id="Notes">
+    <text id="template-version">Template v.1.0</text>
+  </g>
+  <g id="Guides">
+    <line id="Baseline-S" x1="263" x2="3036" y1="696" y2="696"/>
+    <line id="Capline-S" x1="263" x2="3036" y1="625.54" y2="625.54"/>
+    <line id="Baseline-L" x1="263" x2="3036" y1="1556" y2="1556"/>
+    <line id="Capline-L" x1="263" x2="3036" y1="1485.54" y2="1485.54"/>
+    <line id="Baseline-M" x1="263" x2="3036" y1="1126" y2="1126"/>
+    <line id="Capline-M" x1="263" x2="3036" y1="1055.54" y2="1055.54"/>
+    <line id="left-margin-Regular-S" x1="1400" x2="1400" y1="570" y2="770"/>
+    <line id="right-margin-Regular-S" x1="1480" x2="1480" y1="570" y2="770"/>
+    <line id="left-margin-Regular-M" x1="1400" x2="1400" y1="1000" y2="1200"/>
+    <line id="right-margin-Regular-M" x1="1500" x2="1500" y1="1000" y2="1200"/>
+    <line id="left-margin-Regular-L" x1="1400" x2="1400" y1="1430" y2="1630"/>
+    <line id="right-margin-Regular-L" x1="1525" x2="1525" y1="1430" y2="1630"/>
+  </g>
+  <g id="Symbols">
+    <g id="Regular-S" transform="translate(1400 696)">
+      <g transform="translate(40 -35.23) scale(0.512) translate(-99 -94.875)">
+        <path d="M33 95C45 54.84 114 79.155 170 37C165 73.215 140 85.215 97.53 88.425L88.53 111.05Q128 108.365 148 94C143 126 121.1 136.3 77.199 137.402Q61.423 167.035 28 168L62.26 92Z"/>
+        <path d="M72.25 37.5a15.75 15.75 0 1 1 31.5 0a15.75 15.75 0 1 1 -31.5 0Z"/>
+      </g>
+    </g>
+    <g id="Regular-M" transform="translate(1400 1126)">
+      <g transform="translate(50 -35.23) scale(0.64) translate(-99 -94.875)">
+        <path d="M33 95C45 54.84 114 79.155 170 37C165 73.215 140 85.215 97.53 88.425L88.53 111.05Q128 108.365 148 94C143 126 121.1 136.3 77.199 137.402Q61.423 167.035 28 168L62.26 92Z"/>
+        <path d="M72.25 37.5a15.75 15.75 0 1 1 31.5 0a15.75 15.75 0 1 1 -31.5 0Z"/>
+      </g>
+    </g>
+    <g id="Regular-L" transform="translate(1400 1556)">
+      <g transform="translate(62.5 -35.23) scale(0.8) translate(-99 -94.875)">
+        <path d="M33 95C45 54.84 114 79.155 170 37C165 73.215 140 85.215 97.53 88.425L88.53 111.05Q128 108.365 148 94C143 126 121.1 136.3 77.199 137.402Q61.423 167.035 28 168L62.26 92Z"/>
+        <path d="M72.25 37.5a15.75 15.75 0 1 1 31.5 0a15.75 15.75 0 1 1 -31.5 0Z"/>
+      </g>
+    </g>
+  </g>
+</svg>

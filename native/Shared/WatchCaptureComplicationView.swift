@@ -30,8 +30,10 @@ struct WatchCaptureComplicationArtwork: View {
                     AccessoryWidgetBackground()
                 }
             }
-            Image(systemName: "bolt.fill")
-                .font(.title.bold())
+            Image("FollowthroughMark")
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(circular ? 0.64 : 0.9)
                 .foregroundStyle(Color(red: 53 / 255, green: 234 / 255, blue: 177 / 255))
                 .widgetAccentable()
         }

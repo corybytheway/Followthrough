@@ -124,7 +124,7 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
         }
         // Older imports can include project labels in the saved title. Hide
         // only this project's leading labels, without changing the task.
-        var name = title.replacingOccurrences(of: "^(?:\\s*⚡[\\uFE0E\\uFE0F]?\\s*)+", with: "", options: .regularExpression)
+        var name = title.replacingOccurrences(of: #"^(?:\s*(?:⚡|🏃\u200D➡)[\uFE0E\uFE0F]?\s*)+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "^\\s+", with: "", options: .regularExpression)
         let labels = [project.label, project.name] + project.aliases
         while let range = labels.compactMap({ name.range(of: $0 + ": ", options: [.anchored, .caseInsensitive]) }).first {

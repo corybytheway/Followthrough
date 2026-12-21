@@ -15,19 +15,12 @@ final class CaptureNotificationViewController: UIViewController, UNNotificationC
         view.backgroundColor = UIColor(red: 21 / 255, green: 36 / 255, blue: 59 / 255, alpha: 1)
         let secondary = UIColor(red: 204 / 255, green: 214 / 255, blue: 226 / 255, alpha: 1)
 
-        let bolt = UIImageView(image: UIImage(named: "CaptureBolt"))
-        bolt.contentMode = .scaleAspectFit
-        bolt.isAccessibilityElement = false
-        bolt.translatesAutoresizingMaskIntoConstraints = false
-        let logo = UIView()
-        logo.addSubview(bolt)
-        NSLayoutConstraint.activate([
-            logo.heightAnchor.constraint(equalToConstant: 52),
-            bolt.centerXAnchor.constraint(equalTo: logo.centerXAnchor),
-            bolt.topAnchor.constraint(equalTo: logo.topAnchor),
-            bolt.bottomAnchor.constraint(equalTo: logo.bottomAnchor),
-            bolt.widthAnchor.constraint(equalToConstant: 40)
-        ])
+        let logo = UIImageView(image: UIImage(resource: .followthroughMark))
+        logo.preferredSymbolConfiguration = .init(pointSize: 48)
+        logo.tintColor = UIColor(red: 53 / 255, green: 234 / 255, blue: 177 / 255, alpha: 1)
+        logo.contentMode = .scaleAspectFit
+        logo.isAccessibilityElement = false
+        logo.heightAnchor.constraint(equalToConstant: 52).isActive = true
 
         let title = UILabel()
         title.text = String(localized: "New Task")

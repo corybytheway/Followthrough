@@ -187,8 +187,9 @@ struct ConnectionView: View {
     private var connectionContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Image(systemName:"bolt.fill").font(.system(size:32, weight:.bold)).foregroundStyle(Color.followMint)
+                Image("FollowthroughMark").font(.system(size: 46)).foregroundStyle(Color.followMint)
                     .frame(width:64,height:64).background(Color.followNavy,in:RoundedRectangle(cornerRadius:18))
+                    .accessibilityHidden(true)
                 Text("Access Followthrough").font(.system(size:40,weight:.bold,design:.rounded))
                 Text("Create an account or sign in to your workspace.").foregroundStyle(.secondary)
                 #if os(macOS)
@@ -216,22 +217,42 @@ struct ConnectionView: View {
 #if os(macOS)
 struct SidebarView: View {
     @Bindable var store: WorkspaceStore
-    private let sections = [("today", "Today", "bolt.fill"), ("tasks", "Tasks", "checklist"), ("projects", "Projects", "folder")]
+    private let sections = [
+        ("today", "Today", Image(.followthroughMark)),
+        ("tasks", "Tasks", Image(systemName: "checklist")),
+        ("projects", "Projects", Image(systemName: "folder"))
+    ]
+
+    // The list owns focus, keyboard navigation and selection drawing. Keep the
+    // buttons so clicking the current destination can still scroll it to the top.
+    private var selection: Binding<String?> {
+        Binding {
+            let section = store.selectedSection
+            if store.workspace?.project(section) != nil { return "projects" }
+            return sections.contains { $0.0 == section } ? section : nil
+        } set: { section in
+            if let section, store.selectedSection != section {
+                store.selectSection(section)
+            }
+        }
+    }
 
     var body: some View {
-        List {
+        List(selection: selection) {
             ForEach(sections, id: \.0) { section in
                 Button { store.selectSection(section.0) } label: {
-                    Label(section.1, systemImage: section.2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 7)
-                        .contentShape(Rectangle())
+                    Label { Text(section.1) } icon: {
+                        section.2.foregroundStyle(Color.followAccent)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .listRowBackground(isSelected(section.0) ? Color.followBlue.opacity(0.12) : Color.clear)
+                .tag(section.0)
                 .accessibilityIdentifier("sidebar_\(section.0)")
             }
         }
+        .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, alignment: .leading) {
             HStack {
                 SidebarSettingsButton(selected: store.selectedSection == "settings") { store.selectSection("settings") }
@@ -241,13 +262,6 @@ struct SidebarView: View {
             .padding(.vertical, 12)
         }
         .navigationSplitViewColumnWidth(min: 160, ideal: 170, max: 180)
-    }
-
-    private func isSelected(_ section: String) -> Bool {
-        if section == "projects" {
-            return store.selectedSection == "projects" || store.workspace?.project(store.selectedSection) != nil
-        }
-        return store.selectedSection == section
     }
 }
 
@@ -1961,7 +1975,8 @@ private struct ProjectKeywordsEditor: View {
 enum MenuBarIconAppearance {
     static let monochromeDefaultsKey = "followthrough.menuBar.monochrome"
     static let monochromeImage: NSImage = {
-        let image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil) ?? NSImage()
+        let mark = NSImage(resource: .followthroughMark)
+        let image = mark.withSymbolConfiguration(.init(pointSize: 16, weight: .regular, scale: .medium)) ?? mark
         image.isTemplate = true
         return image
     }()

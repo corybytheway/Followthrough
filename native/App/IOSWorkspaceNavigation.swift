@@ -24,7 +24,7 @@ struct IOSWorkspaceNavigation: View {
             Tab("Tasks", systemImage: "checklist", value: "tasks") {
                 IOSWorkspaceTab(store: store, section: "tasks")
             }
-            Tab("Today", systemImage: "bolt.fill", value: "today") {
+            Tab("Today", image: "FollowthroughMark", value: "today") {
                 IOSWorkspaceTab(store: store, section: "today")
             }
             if #available(iOS 27.1, *) {
@@ -320,8 +320,8 @@ private struct IOSNavigationItems: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            IOSNavigationItem(title: "Today", symbol: "bolt.fill", selected: selection == "today") { onSelect("today") }
-            IOSNavigationItem(title: "Tasks", symbol: "checklist", selected: selection == "tasks") { onSelect("tasks") }
+            IOSNavigationItem(title: "Today", icon: Image("FollowthroughMark"), selected: selection == "today") { onSelect("today") }
+            IOSNavigationItem(title: "Tasks", icon: Image(systemName: "checklist"), selected: selection == "tasks") { onSelect("tasks") }
             Button(action: onCapture) {
                 Image(systemName: "plus")
                     .font(.system(size: 27, weight: .semibold))
@@ -334,8 +334,8 @@ private struct IOSNavigationItems: View {
             .frame(maxWidth: .infinity)
             .accessibilityLabel("New task")
             .accessibilityIdentifier("newTask")
-            IOSNavigationItem(title: "Projects", symbol: "folder", selectedSymbol: "folder.fill", selected: selection == "projects") { onSelect("projects") }
-            IOSNavigationItem(title: "Settings", symbol: "gearshape", selectedSymbol: "gearshape.fill", selected: selection == "settings") { onSelect("settings") }
+            IOSNavigationItem(title: "Projects", icon: Image(systemName: "folder"), selectedIcon: Image(systemName: "folder.fill"), selected: selection == "projects") { onSelect("projects") }
+            IOSNavigationItem(title: "Settings", icon: Image(systemName: "gearshape"), selectedIcon: Image(systemName: "gearshape.fill"), selected: selection == "settings") { onSelect("settings") }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 7)
@@ -344,15 +344,15 @@ private struct IOSNavigationItems: View {
 
 private struct IOSNavigationItem: View {
     let title: LocalizedStringResource
-    let symbol: String
-    var selectedSymbol: String? = nil
+    let icon: Image
+    var selectedIcon: Image? = nil
     let selected: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: selected ? selectedSymbol ?? symbol : symbol)
+                (selected ? selectedIcon ?? icon : icon)
                     .font(.system(size: 21, weight: selected ? .semibold : .regular))
                 Text(title).font(.caption2.weight(selected ? .semibold : .medium)).lineLimit(1)
             }

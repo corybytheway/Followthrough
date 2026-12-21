@@ -221,7 +221,7 @@ function doGet(event) {
   return HtmlService.createHtmlOutput(
     '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>Followthrough</title></head><body>' +
-      '<main><div class="bolt">⚡️</div><h1>Updating Followthrough…</h1>' +
+      '<main>' + actionMark_() + '<h1>Updating Followthrough…</h1>' +
       '<p>This task action will finish automatically.</p>' +
       '<form id="task-action" method="post" action="' +
       escapeHtml_(endpoint) +
@@ -377,13 +377,22 @@ function calendarActionInput_(parameters) {
   return input;
 }
 
+// Keep the logo inline so signed task links never make an image request.
+function actionMark_() {
+  return (
+    '<svg aria-hidden="true" width="44" height="44" viewBox="24 20 150 150" fill="#35EAB1">' +
+    '<path d="M33 95C45 54.84 114 79.155 170 37C165 73.215 140 85.215 97.53 88.425L88.53 111.05Q128 108.365 148 94C143 126 121.1 136.3 77.199 137.402Q61.423 167.035 28 168L62.26 92Z"/>' +
+    '<circle cx="88" cy="37.5" r="15.75"/>' +
+    '</svg>'
+  );
+}
+
 function actionPage_(title, message, isError) {
   return HtmlService.createHtmlOutput(
     '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>Followthrough</title></head><body><main>' +
-      '<div class="bolt">' +
-      (isError ? '!' : '⚡️') +
-      '</div><h1>' +
+      (isError ? '<div class="error">!</div>' : actionMark_()) +
+      '<h1>' +
       escapeHtml_(title) +
       '</h1>' +
       '<p>' +
@@ -399,7 +408,7 @@ function actionStyle_() {
     '<style>html{color-scheme:light}body{margin:0;background:#f7f9fc;color:#15243b;' +
     'font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{box-sizing:border-box;' +
     'max-width:520px;margin:12vh auto;padding:32px;text-align:center;background:white;border:1px solid #dbe3ef;' +
-    'border-radius:18px;box-shadow:0 18px 55px rgba(21,36,59,.1)}.bolt{font-size:38px}h1{font-size:28px;' +
+    'border-radius:18px;box-shadow:0 18px 55px rgba(21,36,59,.1)}.error{font-size:38px}h1{font-size:28px;' +
     'margin:14px 0 10px}p{color:#60718a;line-height:1.55;margin:8px 0}</style>'
   );
 }

@@ -36,7 +36,10 @@ export function taskLabel(
       : project
         ? [shortName!, project.name, ...project.aliases]
         : ['Task'];
-  let name = title.replace(/^(?:\s*⚡[\uFE0E\uFE0F]?\s*)+/, '').trimStart();
+  // Accept older calendar titles and runners copied without the emoji selector.
+  let name = title
+    .replace(/^(?:\s*(?:⚡|🏃\u200D➡)[\uFE0E\uFE0F]?\s*)+/u, '')
+    .trimStart();
   // Titles from older imports may already contain the full name or an alias.
   let prefix: string | undefined;
   while (
@@ -45,9 +48,7 @@ export function taskLabel(
     ))
   )
     name = name.slice(prefix.length + 2);
-  return (
-    '⚡️ ' + (showProjectPrefix && shortName ? shortName + ': ' : '') + name
-  );
+  return showProjectPrefix && shortName ? shortName + ': ' + name : name;
 }
 export type Step = { id: string; title: string; done: boolean };
 export type Project = {

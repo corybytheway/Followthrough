@@ -19,7 +19,7 @@ Use the cached preview and task link as starting points. The existing “Your ne
 
 ## Capture Task
 
-Use a button labeled “Capture Task” with the Followthrough lightning bolt. After the user allows capture notifications in Followthrough Settings, the control posts a New Task notification. Press and hold the banner to see the branded preview. Select Capture Task to type or dictate details with the system keyboard. On a locked device, require authentication before performing an action. The workflow keeps Followthrough in the background and requires no separate shortcut.
+Use a button labeled “Capture Task” with the Followthrough mark. After the user allows capture notifications in Followthrough Settings, the control posts a New Task notification. Press and hold the banner to see the branded preview. Select Capture Task to type or dictate details with the system keyboard. On a locked device, require authentication before performing an action. The workflow keeps Followthrough in the background and requires no separate shortcut.
 
 Save Task submits the reply through the same capture queue used by the existing “Capture a task” shortcut. The capture syncs quietly and shows “Task added” with “Press and hold for details” once confirmed. The expanded receipt shows the saved task’s details in a scrollable view with a single Open task action. If a capture creates multiple tasks, group their individual receipts so each opens the task it previews. Keep task details out of the banners.
 

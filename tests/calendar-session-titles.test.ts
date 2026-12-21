@@ -70,12 +70,18 @@ for (const provider of ['google', 'icloud'] as const) {
         };
       });
     const titleAt = (block: Block) => published().find((event) => event.start === Date.parse(block.start))!.title;
-    const label = '⚡️ BTF: Write proposal';
+    const label = '🏃‍➡️ BTF: Write proposal';
     const blocks = [third, otherSecond, first, otherFirst, second];
     const originalBlocks = structuredClone(blocks);
     assert.equal(await publish(blocks), 5);
     assert.deepEqual([first, second, third].map(titleAt), [1, 2, 3].map((i) => `${label} (${i}/3)`));
     assert.deepEqual([otherFirst, otherSecond].map(titleAt), [`${label} (1/2)`, `${label} (2/2)`]);
+    // A sync upgrades existing titles in place and doesn't rewrite them again.
+    const expected = published();
+    for (const event of events.values()) event.summary = event.summary.replace('🏃‍➡️', '⚡️');
+    for (const object of objects) object.data = String(object.data).replace('🏃‍➡️', '⚡️');
+    assert.equal(await publish(blocks), expected.length);
+    assert.deepEqual(published(), expected);
     assert.equal(await publish([...blocks].reverse()), 0);
     assert.deepEqual(tasks, originalTasks);
     assert.deepEqual(blocks, originalBlocks);
