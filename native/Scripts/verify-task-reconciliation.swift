@@ -167,6 +167,99 @@ import Foundation
     }
     static func main() throws {
         let base = task()
+        var draft = base
+        draft.splitPreference = base.savedSplitPreference
+        try expect("Opening a legacy task is read only", draft.edits(since: base).isEmpty)
+        draft.title += "   "
+        try expect("Trailing spaces do not create a save", draft.edits(since: base).isEmpty)
+        draft.title = "  First revision  "
+        let titlePatch = draft.edits(since: base)
+        try expect("Autosave sends just the normalized title", titlePatch == ["title": .string("First revision")])
+        let firstSave = TaskEditReconciliation.applying(titlePatch, to: base)
+        try expect("An acknowledgment does not disturb ongoing typing", draft.edits(since: firstSave).isEmpty && draft.title.hasSuffix("  "))
+        var incoming = base
+        incoming.updatedAt = "2026-10-15T09:00:02Z"
+        incoming.notes = "From the other device"
+        incoming.estimateMinutes = 97
+        incoming.steps = [.init(id: "a", title: "Shared step", done: true)]
+        let idle = TaskEditReconciliation.refreshedDraft(base, saved: base, latest: incoming)
+        try expect("A live update to a clean editor does not echo a new save", idle?.edits(since: incoming).isEmpty == true)
+        try expect("Incoming details include the exact duration and checklist", idle?.estimateMinutes == 97 && idle?.steps.first?.done == true)
+        try expect("An incoming estimate preserves a work log in progress",
+                   TaskEditReconciliation.refreshedDraft(base, saved: base, latest: incoming, editingTime: true) == nil)
+        var workLog = TaskTimeDraft(base)
+        workLog.worked = "10"
+        let afterLog = TaskEditReconciliation.applying(workLog.changes.merging(titlePatch) { _, edit in edit }, to: base)
+        try expect("Autosaving a name and work together deducts minutes exactly once",
+                   afterLog.title == firstSave.title && afterLog.loggedMinutes == 10 && afterLog.remainingMinutes == 20)
+        try expect("Reapplying the cumulative work log is idempotent",
+                   TaskEditReconciliation.applying(workLog.changes, to: afterLog) == afterLog)
+        var remoteNotes = base
+        remoteNotes.notes = "New details"
+        try expect("Unrelated remote notes appear while entering work",
+                   TaskEditReconciliation.refreshedDraft(base, saved: base, latest: remoteNotes, editingTime: true)?.notes == remoteNotes.notes)
+        let combined = TaskEditReconciliation.refreshedDraft(draft, saved: base, latest: incoming)
+        try expect("Incoming notes preserve text still being typed", combined?.title == draft.title && combined?.notes == incoming.notes)
+        try expect("A local edit after refresh only patches the typed field", combined?.edits(since: incoming) == titlePatch && combined?.updatedAt == incoming.updatedAt)
+        var typing = draft
+        typing.title = ""
+        try expect("An invalid local draft survives a remote change", TaskEditReconciliation.refreshedDraft(typing, saved: base, latest: incoming)?.title == "")
+        typing = base
+        typing.notes += " "
+        incoming.notes = base.notes
+        try expect("Space before the next word survives unrelated updates", TaskEditReconciliation.refreshedDraft(typing, saved: base, latest: incoming)?.notes == typing.notes)
+        typing = base
+        typing.remainingMinutes = 12
+        try expect("Remote estimates protect an unfinished duration edit", TaskEditReconciliation.refreshedDraft(typing, saved: base, latest: incoming) == nil)
+        incoming.title = "Remote title"
+        try expect("Competing titles keep the original conflict baseline", TaskEditReconciliation.refreshedDraft(draft, saved: base, latest: incoming) == nil)
+        incoming.title = firstSave.title
+        try expect("The same title on both devices retains the local cursor text", TaskEditReconciliation.refreshedDraft(draft, saved: base, latest: incoming)?.title == draft.title)
+        incoming.deletedAt = incoming.updatedAt
+        try expect("A deleted task cannot replace the draft", TaskEditReconciliation.refreshedDraft(draft, saved: base, latest: incoming) == nil)
+        draft.title = base.title
+        let undoPatch = draft.edits(since: firstSave)
+        try expect("Restoring the opening title is a real second edit", undoPatch == ["title": .string(base.title)])
+        let titleEdit = edit(titlePatch, base: base)
+        let undoEdit = edit(undoPatch, base: firstSave)
+        var acknowledged = firstSave
+        acknowledged.updatedAt = "2026-10-15T09:00:01Z"
+        let undo = TaskEditReconciliation.advance(undoEdit, after: titleEdit, confirmed: acknowledged)
+        if case .object(let fields) = undo.body["task"] {
+            try expect("An in-flight reversal uses the first acknowledgment", fields["expectedUpdatedAt"] == .string(acknowledged.updatedAt))
+        } else { throw Failure(message: "Missing reversal") }
+        let deletion = PendingMutation(endpoint: "api/native/workspace",
+            body: ["action": .string("delete_task"), "id": .string(base.id), "expectedUpdatedAt": .string(base.updatedAt)],
+            title: firstSave.title, baseTask: firstSave)
+        let advancedDelete = TaskEditReconciliation.advance(deletion, after: titleEdit, confirmed: acknowledged)
+        try expect("Deleting after autosave uses the confirmed version", advancedDelete.body["expectedUpdatedAt"] == .string(acknowledged.updatedAt))
+        var remote = acknowledged
+        remote.notes = "Edited elsewhere"
+        try expect("Deleting never advances past unseen edits", TaskEditReconciliation.advance(deletion, after: titleEdit, confirmed: remote).body == deletion.body)
+
+        draft = firstSave
+        draft.notes = "Added notes"
+        draft.steps = [FTStep(id: "step", title: "Check this", done: true)]
+        draft.priority = .high
+        draft.projectId = "project"
+        draft.notBefore = "2026-11-01"
+        draft.dueDate = "2026-11-10"
+        draft.blockers = ["other"]
+        draft.estimateMinutes = 75
+        draft.remainingMinutes = 17
+        draft.allowsSplitting = true
+        let details = edit(draft.edits(since: firstSave), base: firstSave)
+        let pending = try JSONDecoder().decode([PendingMutation].self, from: JSONEncoder().encode([titleEdit, details]))
+        let projected = TaskCompletionPresentation.task(base, operations: pending, blocked: nil)
+        try expect("Offline reopening restores all queued task details", projected.editableFields == draft.editableFields)
+        try expect("Original input and server timestamp survive offline edits", projected.source == base.source && projected.updatedAt == base.updatedAt)
+        draft.projectId = nil
+        draft.dueDate = nil
+        draft.notBefore = nil
+        let clear = draft.edits(since: projected)
+        try expect("Clearing a project and dates sends explicit nulls", clear == ["projectId": .null, "dueDate": .null, "notBefore": .null])
+        try expect("Cleared values stay cleared when reopening offline", TaskEditReconciliation.applying(clear, to: projected).editableFields == draft.editableFields)
+
         let patch: [String: JSONValue] = ["title": .string("Edited title"), "notes": .string(base.notes), "projectId": .null, "expectedUpdatedAt": .string(base.updatedAt)]
         try expect("Editor sends only changed fields", TaskEditReconciliation.changedFields(patch, from: base) == ["title": .string("Edited title")])
         var latest = base; latest.notes = "Notes from another device"; latest.updatedAt = "2026-10-15T09:01:00Z"

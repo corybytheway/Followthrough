@@ -7,8 +7,7 @@ final class FollowthroughUITests: XCTestCase {
 
     // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
     // platform's loopback port. All destinations stop at paste instructions.
-    @MainActor func testAskEveryTimeAssistant() async throws {
-        continueAfterFailure = false
+    private func launchAssistantFixture() async throws -> String {
         let server = "http://127.0.0.1:4547"
         guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/state")!),
               let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -16,6 +15,10 @@ final class FollowthroughUITests: XCTestCase {
               initial["aiAssistant"] as? String == "perplexity" else {
             throw XCTSkip("Start serve-ai-assistant-fixture.py --default-assistant perplexity --port 4547")
         }
+        var reset = URLRequest(url: URL(string: server + "/__fixture/reset-chooser")!)
+        reset.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: reset)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
         var request = URLRequest(url: URL(string: server + "/api/native/session")!)
         request.httpMethod = "POST"
         let (session, _) = try await URLSession.shared.data(for: request)
@@ -23,6 +26,143 @@ final class FollowthroughUITests: XCTestCase {
         app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = session.base64EncodedString()
         app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
         app.launch()
+        return server
+    }
+
+    func testTaskListAndOpenDetailsReceiveRemoteChanges() async throws {
+        let server = try await launchAssistantFixture()
+        defer { app.terminate() }
+        func row(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(
+                format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", title
+            )).firstMatch
+        }
+        func renameOnMac(_ name: String) async throws {
+            let url = try XCTUnwrap(URL(string: server + "/api/native/workspace"))
+            let (data, _) = try await URLSession.shared.data(from: url)
+            let workspace = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let task = try XCTUnwrap((workspace["tasks"] as? [[String: Any]])?.first)
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "action": "update_task", "id": try XCTUnwrap(task["id"] as? String),
+                "task": ["title": name, "expectedUpdatedAt": try XCTUnwrap(task["updatedAt"] as? String)]
+            ])
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+        XCTAssertTrue(row("Preview assistant routing only").waitForExistence(timeout: 15))
+        try await renameOnMac("Updated on Mac")
+        let updated = row("Updated on Mac")
+        XCTAssertTrue(updated.waitForExistence(timeout: 4))
+        updated.tap()
+        let title = app.textFields["taskTitle"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        try await renameOnMac("Updated again on Mac")
+        let received = NSPredicate { _, _ in title.value as? String == "Updated again on Mac" }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: received, evaluatedWith: nil)], timeout: 4), .completed)
+        XCTAssertTrue(app.buttons["taskHandoff"].isEnabled)
+
+        // Lose the notification connection. A snapshot must still arrive automatically.
+        var fail = URLRequest(url: try XCTUnwrap(URL(string: server + "/__fixture/fail-wait")))
+        fail.httpMethod = "POST"
+        _ = try await URLSession.shared.data(for: fail)
+        try await renameOnMac("Last notification")
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: NSPredicate { _, _ in
+            title.value as? String == "Last notification"
+        }, evaluatedWith: nil)], timeout: 10), .completed)
+        try await renameOnMac("After the connection dropped")
+        let recovered = NSPredicate { _, _ in title.value as? String == "After the connection dropped" }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: recovered, evaluatedWith: nil)], timeout: 10), .completed)
+    }
+
+    func testTaskDetailsAutosaveOfflineAndReopen() async throws {
+        let server = try await launchAssistantFixture()
+        defer { app.terminate() }
+        func setOffline(_ offline: Bool) async throws {
+            var request = URLRequest(url: URL(string: server + "/__fixture/" + (offline ? "offline" : "online"))!)
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func serverTask() async throws -> [String: Any] {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: server + "/api/native/workspace")!)
+            let workspace = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try XCTUnwrap((workspace["tasks"] as? [[String: Any]])?.first)
+        }
+        let title = app.textFields["taskTitle"].firstMatch
+        let close = app.buttons["closeTask"]
+        func open(_ name: String) {
+            let row = app.buttons.matching(NSPredicate(
+                format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", name
+            )).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+            XCTAssertEqual(title.value as? String, name)
+        }
+        let initial = try await serverTask()
+        let original = try XCTUnwrap(initial["title"] as? String)
+        open(original)
+        XCTAssertFalse(app.buttons["saveTask"].exists)
+        try await setOffline(true)
+        title.tap()
+        title.typeText(" offline")
+        let edited = try XCTUnwrap(title.value as? String).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(edited.contains("offline"))
+        XCTAssertTrue(app.descendants(matching: .any)["taskSaveProblem"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["taskHandoff"].isEnabled)
+        let unchanged = try await serverTask()
+        XCTAssertEqual(unchanged["updatedAt"] as? String, initial["updatedAt"] as? String)
+        close.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        open(edited)
+        try await setOffline(false)
+        title.tap()
+        title.typeText(" again")
+        let latest = try XCTUnwrap(title.value as? String).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(latest.contains("again"))
+        XCTAssertTrue(app.buttons["taskHandoff"].wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        let synced = try await serverTask()
+        XCTAssertEqual(synced["title"] as? String, latest)
+        XCTAssertEqual(synced["source"] as? String, initial["source"] as? String)
+        XCTAssertTrue(title.exists, "The queued edits must sync while the sheet stays open.")
+        close.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        open(latest)
+
+        let scroll = app.scrollViews["taskEditorScroll"]
+        let step = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Inspect the unsent draft")).firstMatch
+        for _ in 0..<5 where !step.isHittable { scroll.swipeUp() }
+        XCTAssertTrue(step.isHittable)
+        step.tap()
+        let notes = app.descendants(matching: .any)["taskNotes"].firstMatch
+        for _ in 0..<5 where !notes.isHittable { scroll.swipeUp() }
+        notes.tap()
+        notes.typeText("Revised notes ")
+        close.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        open(latest)
+        XCTAssertTrue(app.buttons["taskHandoff"].wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        let details = try await serverTask()
+        let steps = try XCTUnwrap(details["steps"] as? [[String: Any]])
+        XCTAssertEqual(steps.compactMap { $0["done"] as? Bool }, [true, true])
+        XCTAssertTrue((details["notes"] as? String)?.contains("Revised notes") == true)
+        XCTAssertEqual(details["title"] as? String, latest)
+        // On an unfolded Duo a swipe confined to the navigation bar can
+        // stop short of the sheet's dismissal threshold.
+        let bar = app.navigationBars["Task details"]
+        let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
+        start.press(forDuration: 0.08, thenDragTo: end)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+    }
+
+    func testAskEveryTimeAssistant() async throws {
+        let server = try await launchAssistantFixture()
         defer { app.terminate() }
         XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 20))
         func setAsk(_ enabled: Bool) {
@@ -46,14 +186,11 @@ final class FollowthroughUITests: XCTestCase {
         func checkDraftBeforeHandoff() {
             XCTAssertTrue(action.waitForExistence(timeout: 5))
             let title = app.textFields["taskTitle"].firstMatch
-            let saveHint = app.staticTexts["Save your changes before handing off this task."]
             title.tap()
             title.typeText("1")
-            XCTAssertTrue(saveHint.waitForExistence(timeout: 4))
-            XCTAssertFalse(action.isEnabled)
-            XCTAssertTrue(app.buttons["saveTask"].isEnabled)
+            XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 5))
             title.typeText(XCUIKeyboardKey.delete.rawValue)
-            XCTAssertTrue(saveHint.waitForNonExistence(timeout: 4))
+            XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 5))
             XCTAssertEqual(title.value as? String, "Preview assistant routing only")
             XCTAssertTrue(action.isEnabled)
         }
@@ -107,7 +244,7 @@ final class FollowthroughUITests: XCTestCase {
         }
         checkChoice(chooser.buttons["chooseAssistant-copilot"].firstMatch, name: "Copilot")
         checkChoice(gemini, name: "Gemini")
-        app.buttons["Cancel"].firstMatch.tap()
+        app.buttons["closeTask"].tap()
         setAsk(false)
         checkDraftBeforeHandoff()
         action.tap()
@@ -118,7 +255,7 @@ final class FollowthroughUITests: XCTestCase {
 
         // Another device switches the preference off while this chooser is open.
         XCTAssertTrue(open.waitForNonExistence(timeout: 4))
-        app.buttons["Cancel"].firstMatch.tap()
+        app.buttons["closeTask"].tap()
         setAsk(true)
         action.tap()
         XCTAssertTrue(gemini.waitForExistence(timeout: 4))
@@ -584,15 +721,11 @@ final class FollowthroughUITests: XCTestCase {
                 let title = app.descendants(matching: .any)["taskTitle"].firstMatch
                 title.tap()
                 title.typeText(" updated")
-                let save = app.buttons["saveTask"]
-                wait("The synthetic task edit must enable Save.") { save.isEnabled }
-                save.tap()
-            } else {
-                app.buttons["Cancel"].tap()
             }
+            app.buttons["closeTask"].tap()
             XCTAssertTrue(app.navigationBars["Task details"].waitForNonExistence(timeout: 5))
             waitForCaptureDismissal()
-            reopenBlank(saveChanges ? "after task Save" : "after task Cancel")
+            reopenBlank(saveChanges ? "after task edit" : "after viewing task")
             dismissCaptureByTappingOutside()
         }
         app.terminate()
@@ -1306,7 +1439,7 @@ final class FollowthroughUITests: XCTestCase {
             notes.typeText(text)
             let edited = notes.value as? String ?? ""
             XCTAssertTrue(edited.contains(text))
-            app.buttons["saveTask"].tap()
+            app.buttons["closeTask"].tap()
             XCTAssertTrue(row.waitForExistence(timeout: 5))
             return edited.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -1701,7 +1834,7 @@ final class FollowthroughUITests: XCTestCase {
         let editedTitle = (title.value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertTrue(editedTitle.contains("UI edit"))
         record("06 Edited title")
-        app.buttons["saveTask"].tap()
+        app.buttons["closeTask"].tap()
         record("07 Edit saved")
 
         let editedTask = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND NOT label BEGINSWITH 'Complete '", "UI edit")).firstMatch
@@ -1713,7 +1846,7 @@ final class FollowthroughUITests: XCTestCase {
         scrollTo(source)
         XCTAssertEqual(source.label, original, "Task editing must retain the complete original input.")
         record("09 Original input retained")
-        app.buttons["Cancel"].tap()
+        app.buttons["closeTask"].tap()
         record("10 Editor dismissed")
 
         tapTab("Projects")
@@ -2210,8 +2343,7 @@ final class FollowthroughUITests: XCTestCase {
         verifyMenuOrder(names)
         record("Alphabetical projects 04 task assignment order")
         app.buttons[names[2]].tap()
-        XCTAssertFalse(app.buttons["saveTask"].isEnabled, "Re-selecting the same project must preserve the project ID.")
-        app.buttons["Cancel"].tap()
+        app.buttons["closeTask"].tap()
 
         // The selected filter is ID based: a server rename must reorder its label,
         // retain that selection, and keep the existing task assigned to the same ID.
@@ -2239,8 +2371,7 @@ final class FollowthroughUITests: XCTestCase {
         verifyMenuOrder([names[0], renamed, names[1], names[3]])
         record("Alphabetical projects 08 renamed assignment remains selected")
         app.buttons[renamed].tap()
-        XCTAssertFalse(app.buttons["saveTask"].isEnabled)
-        app.buttons["Cancel"].tap()
+        app.buttons["closeTask"].tap()
         let finalState = try await workspace()
         let finalTask = try XCTUnwrap((finalState["tasks"] as? [[String: Any]])?.first { $0["id"] as? String == taskID })
         XCTAssertEqual(finalTask["projectId"] as? String, ids[2])
@@ -2256,11 +2387,11 @@ final class FollowthroughUITests: XCTestCase {
         record("Alphabetical projects 09 fixture cleanup")
     }
 
-    func testEditorsUseSharedConfirmationAndProtectUnsavedDrafts() async throws {
+    func testProjectDraftProtectionAndTaskAutosave() async throws {
         try await verifyEditorControls(includeProjects: true)
     }
 
-    func testTaskEditorSharedConfirmationControls() async throws {
+    func testTaskEditorAutosavesWhileOpen() async throws {
         try await verifyEditorControls(includeProjects: false)
     }
 
@@ -2407,13 +2538,12 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertTrue(taskRow(taskName).waitForExistence(timeout: 20))
         taskRow(taskName).tap()
         let titleField = app.descendants(matching: .any)["taskTitle"].firstMatch
-        let saveTask = app.buttons["saveTask"]
+        let close = app.buttons["closeTask"]
         XCTAssertTrue(titleField.waitForExistence(timeout: 5))
-        XCTAssertFalse(saveTask.isEnabled)
-        record("Editor controls 07 task unchanged check disabled")
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(titleField.waitForNonExistence(timeout: 5), "Viewing task details must allow an unchanged exit without confirmation.")
-        XCTAssertFalse(app.alerts["Discard your changes?"].exists)
+        XCTAssertFalse(app.buttons["saveTask"].exists)
+        record("Editor controls 07 task unchanged")
+        close.tap()
+        XCTAssertTrue(titleField.waitForNonExistence(timeout: 5))
         let viewedTask = try await task()
         XCTAssertTrue(NSDictionary(dictionary: viewedTask).isEqual(to: originalTask), "Viewing details must not write any task fields.")
 
@@ -2421,43 +2551,22 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertTrue(titleField.waitForExistence(timeout: 5))
         titleField.tap()
         titleField.typeText("x")
-        XCTAssertTrue(saveTask.isEnabled)
+        let temporary = try XCTUnwrap(titleField.value as? String)
+        try await waitTaskName(temporary)
+        XCTAssertTrue(titleField.exists)
         titleField.typeText(XCUIKeyboardKey.delete.rawValue)
         XCTAssertEqual(titleField.value as? String, taskName)
-        XCTAssertFalse(saveTask.isEnabled, "Restoring the original value must clear the dirty state.")
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(titleField.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(app.alerts["Discard your changes?"].exists)
-
-        taskRow(taskName).tap()
-        XCTAssertTrue(titleField.waitForExistence(timeout: 5))
-        let draftTitle = append(" unsaved " + marker, to: titleField)
-        XCTAssertTrue(saveTask.isEnabled)
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.alerts["Discard your changes?"].waitForExistence(timeout: 5))
-        app.buttons["Keep editing"].tap()
-        XCTAssertEqual(titleField.value as? String, draftTitle)
-        XCTAssertTrue(saveTask.isEnabled)
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.alerts["Discard your changes?"].waitForExistence(timeout: 5))
-        app.buttons["Discard changes"].tap()
-        XCTAssertTrue(titleField.waitForNonExistence(timeout: 5))
-        let discardedTask = try await task()
-        XCTAssertTrue(NSDictionary(dictionary: discardedTask).isEqual(to: originalTask), "Discarding must preserve the entire original task, including durations and progress.")
-        taskRow(taskName).tap()
-        XCTAssertTrue(titleField.waitForExistence(timeout: 5))
-        XCTAssertFalse(saveTask.isEnabled)
+        try await waitTaskName(taskName)
         let savedTitle = append(" saved " + marker, to: titleField).trimmingCharacters(in: .whitespacesAndNewlines)
-        saveTask.tap()
+        close.tap()
         XCTAssertTrue(titleField.waitForNonExistence(timeout: 5))
         try await waitTaskName(savedTitle)
         XCTAssertTrue(taskRow(savedTitle).waitForExistence(timeout: 5))
         taskRow(savedTitle).tap()
         XCTAssertTrue(titleField.waitForExistence(timeout: 5))
         XCTAssertEqual(titleField.value as? String, savedTitle)
-        XCTAssertFalse(saveTask.isEnabled)
-        record("Editor controls 08 task saved and reopened unchanged")
-        app.buttons["Cancel"].tap()
+        record("Editor controls 08 task autosaved and reopened")
+        close.tap()
         let savedTask = try await task()
         XCTAssertEqual(savedTask["estimateMinutes"] as? Int, estimate, "Saving a title edit must preserve the estimate.")
         XCTAssertEqual(savedTask["remainingMinutes"] as? Int, remaining, "Saving a title edit must preserve logged progress.")
@@ -2601,7 +2710,7 @@ final class FollowthroughUITests: XCTestCase {
         }
     }
 
-    func testFocusedCaptureFiltersInlineSettingsAndTaskConfirmation() throws {
+    func testFocusedCaptureFiltersInlineSettingsAndInvalidTaskEdit() throws {
         try launchAuthenticated()
         let input = app.descendants(matching: .any)["captureInput"].firstMatch
         for attempt in 1...2 {
@@ -2688,26 +2797,21 @@ final class FollowthroughUITests: XCTestCase {
         let task = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Review native Followthrough,'")).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 10), "The isolated local fixture must include its native review task.")
         task.tap()
-        let save = app.buttons["saveTask"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
-        XCTAssertFalse(save.isEnabled, "Opening an unchanged task must not allow an empty update.")
-        record("Task native confirmation unchanged")
+        let close = app.buttons["closeTask"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
         let title = app.descendants(matching: .any)["taskTitle"].firstMatch
         title.tap()
-        title.typeText(" revised")
-        XCTAssertTrue(save.isEnabled, "A valid task edit must enable the native confirmation checkmark.")
-        record("Task native confirmation edited")
-        app.buttons["Cancel"].tap()
-        record("Task unsaved changes confirmation")
+        title.typeText(String(repeating: "x", count: 201))
+        XCTAssertTrue(app.descendants(matching: .any)["taskSaveProblem"].firstMatch.waitForExistence(timeout: 5))
+        close.tap()
         XCTAssertTrue(app.buttons["Keep editing"].waitForExistence(timeout: 5))
         app.buttons["Keep editing"].tap()
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
-        XCTAssertTrue(save.isEnabled)
-        app.buttons["Cancel"].tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
         XCTAssertTrue(app.buttons["Discard changes"].waitForExistence(timeout: 5))
         app.buttons["Discard changes"].tap()
         XCTAssertTrue(app.navigationBars["Task details"].waitForNonExistence(timeout: 5))
-        record("Task unsaved changes safely discarded")
+        record("Invalid task edit safely discarded")
     }
 
     func testWorkHoursHalfHourChoices() async throws {
@@ -3198,7 +3302,7 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Task details"].waitForExistence(timeout: 20))
         XCTAssertEqual(app.descendants(matching: .any)["taskTitle"].firstMatch.value as? String, "Review native Followthrough")
         record("Widget cold task link opened")
-        app.buttons["Cancel"].tap()
+        app.buttons["closeTask"].tap()
         app.terminate()
         XCUIDevice.shared.press(.home)
         record("Widget before medium conversion", application: springboard)

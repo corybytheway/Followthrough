@@ -108,8 +108,72 @@ final class FollowthroughMacUITests: XCTestCase {
         app.buttons["Cancel"].firstMatch.click()
     }
 
-    @MainActor func testEditorHandoffRequiresSavedChanges() async throws {
-        let (app, _) = try await assistantApplication()
+    @MainActor func testOpenEditorReceivesOtherDeviceChanges() async throws {
+        let (app, server) = try await assistantApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        openMenuBar(in: app)
+        app.buttons["menuBarOpenTask"].click()
+        let title = app.textFields["taskTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        let state = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+        let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
+        let task = try XCTUnwrap((workspace["tasks"] as? [[String: Any]])?.first)
+        var request = URLRequest(url: try XCTUnwrap(URL(string: server + "/api/native/workspace")))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let name = "Renamed on iPhone"
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "action": "update_task", "id": try XCTUnwrap(task["id"] as? String),
+            "task": ["title": name, "expectedUpdatedAt": try XCTUnwrap(task["updatedAt"] as? String)]
+        ])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let updated = NSPredicate { _, _ in title.value as? String == name }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: updated, evaluatedWith: nil)], timeout: 4), .completed)
+        XCTAssertTrue(app.buttons["taskHandoff"].isEnabled)
+        app.buttons["closeTask"].click()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        let end = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+        let requests = try XCTUnwrap(end["requests"] as? [[String: Any]])
+        let actions = requests.dropFirst((state["requests"] as? [Any])?.count ?? 0)
+            .compactMap { ($0["body"] as? [String: Any])?["action"] as? String }
+        XCTAssertEqual(actions.filter { $0 == "update_task" }.count, 1, "Incoming edits must never echo back.")
+    }
+
+    @MainActor func testWorkLogAutosavesOnlyAfterLeavingMinutes() async throws {
+        let (app, server) = try await assistantApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
+        openMenuBar(in: app)
+        app.buttons["menuBarOpenTask"].click()
+        let log = app.buttons["Log work"]
+        XCTAssertTrue(log.waitForExistence(timeout: 6))
+        log.click()
+        let worked = app.textFields["Minutes worked"]
+        XCTAssertTrue(worked.waitForExistence(timeout: 5))
+        func serverTask() async throws -> [String: Any] {
+            let state = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+            let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
+            return try XCTUnwrap((workspace["tasks"] as? [[String: Any]])?.first)
+        }
+        worked.click()
+        worked.typeText("1")
+        try await Task.sleep(for: .milliseconds(650))
+        let intermediate = try await serverTask()
+        XCTAssertNil(intermediate["loggedMinutes"])
+        worked.typeText("0")
+        app.textFields["taskTitle"].click()
+        XCTAssertTrue(app.buttons["taskHandoff"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        let saved = try await serverTask()
+        XCTAssertEqual(saved["loggedMinutes"] as? Int, 10)
+        XCTAssertEqual(saved["remainingMinutes"] as? Int, 5)
+    }
+
+    @MainActor func testEditorAutosavesBeforeHandoff() async throws {
+        let (app, server) = try await assistantApplication()
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.textFields["captureInput"].waitForExistence(timeout: 20))
@@ -121,21 +185,31 @@ final class FollowthroughMacUITests: XCTestCase {
         app.buttons["menuBarOpenTask"].click()
         let title = app.textFields["taskTitle"]
         let action = app.buttons["taskHandoff"]
-        let saveHint = app.staticTexts["Save your changes before handing off this task."]
         XCTAssertTrue(title.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["saveTask"].exists)
         title.click()
         title.typeKey("a", modifierFlags: .command)
-        title.typeText("Review the revised draft")
-        XCTAssertTrue(saveHint.waitForExistence(timeout: 4))
+        title.typeKey(.delete, modifierFlags: [])
+        XCTAssertTrue(app.descendants(matching: .any)["taskSaveProblem"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertFalse(action.isEnabled)
-        XCTAssertTrue(app.buttons["saveTask"].isEnabled)
-        title.typeKey("a", modifierFlags: .command)
-        title.typeText("Preview assistant routing only")
-        XCTAssertTrue(saveHint.waitForNonExistence(timeout: 4))
-        XCTAssertTrue(action.isEnabled)
+        app.buttons["closeTask"].click()
+        app.buttons["Keep editing"].click()
+        for name in ["Review the revised draft", "Preview assistant routing only"] {
+            title.click()
+            title.typeKey("a", modifierFlags: .command)
+            title.typeText(name)
+            XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            let state = try await menuBarFixtureRequest(server, path: "/__fixture/state")
+            let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
+            let tasks = try XCTUnwrap(workspace["tasks"] as? [[String: Any]])
+            XCTAssertEqual(tasks.first?["title"] as? String, name)
+            XCTAssertTrue(title.exists, "Autosave must leave the editor open.")
+        }
         action.click()
         XCTAssertTrue(app.buttons["chooseAssistant-gemini"].waitForExistence(timeout: 5))
-        app.buttons["cancelAssistantChoice"].click()
+        app.buttons["chooseAssistant-gemini"].click()
+        XCTAssertTrue(app.buttons["Open Gemini"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].firstMatch.click()
     }
 
     @MainActor func testLateAssistantChooserAfterNextTaskChanges() async throws {
@@ -173,7 +247,7 @@ final class FollowthroughMacUITests: XCTestCase {
         app.buttons["cancelAssistantChoice"].click()
     }
 
-    @MainActor func testMenuBarCapturePreservesOpenTaskDraft() async throws {
+    @MainActor func testMenuBarCapturePreservesAutosavedTask() async throws {
         continueAfterFailure = false
         let (app, server) = try await menuBarCaptureApplication()
         app.launch()
@@ -185,7 +259,7 @@ final class FollowthroughMacUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
         title.click()
         title.typeKey("a", modifierFlags: .command)
-        title.typeText("Unsaved original task draft")
+        title.typeText("Edited original task")
 
         for source in ["First menu bar capture", "Second menu bar capture"] {
             openMenuBar(in: app)
@@ -194,8 +268,8 @@ final class FollowthroughMacUITests: XCTestCase {
             input.typeText(source)
             app.buttons["menuBarCaptureSubmit"].click()
             XCTAssertTrue(app.staticTexts["1 task added"].waitForExistence(timeout: 10), app.debugDescription)
-            XCTAssertEqual(title.value as? String, "Unsaved original task draft")
-            recordMenuBar("Menu bar capture saved while task draft stays open")
+            XCTAssertEqual(title.value as? String, "Edited original task")
+            recordMenuBar("Menu bar capture saved while task details stay open")
             app.buttons["menuBarCaptureAnother"].click()
             XCTAssertTrue(input.waitForExistence(timeout: 5))
             XCTAssertEqual(input.value as? String, "")
@@ -207,21 +281,11 @@ final class FollowthroughMacUITests: XCTestCase {
         let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
         let tasks = try XCTUnwrap(workspace["tasks"] as? [[String: Any]])
         XCTAssertEqual(tasks.count, 3, "Each request must create exactly one task.")
-        XCTAssertEqual(tasks.first?["title"] as? String, "Original menu bar task", "Capture must not save the editor's draft.")
+        XCTAssertEqual(tasks.first?["title"] as? String, "Edited original task", "The title should autosave independently of capture.")
         app.activate()
-        XCTAssertEqual(title.value as? String, "Unsaved original task draft")
-        app.buttons["saveTask"].click()
-        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "The original editor must still be saveable.")
-        var savedTitle: String?
-        for _ in 0..<25 {
-            let saved = try await menuBarFixtureRequest(server, path: "/__fixture/state")
-            let savedWorkspace = try XCTUnwrap(saved["workspace"] as? [String: Any])
-            let savedTasks = try XCTUnwrap(savedWorkspace["tasks"] as? [[String: Any]])
-            savedTitle = savedTasks.first?["title"] as? String
-            if savedTitle == "Unsaved original task draft" { break }
-            try await Task.sleep(for: .milliseconds(200))
-        }
-        XCTAssertEqual(savedTitle, "Unsaved original task draft")
+        XCTAssertEqual(title.value as? String, "Edited original task")
+        app.buttons["closeTask"].click()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
     }
 
     @MainActor func testMenuBarCaptureRetryAndCorrectionPreserveOpenEditor() async throws {

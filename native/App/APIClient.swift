@@ -54,12 +54,14 @@ struct APIClient: Sendable {
         let data: Data, rawResponse: URLResponse
         do { (data, rawResponse) = try await Self.session.data(for: request) }
         catch {
+            if Task.isCancelled { throw CancellationError() }
             NativeSyncLog.record("transport_failed", path: path, method: method, status: (error as NSError).code)
             throw error
         }
         let response = rawResponse
         guard let response = response as? HTTPURLResponse else { throw APIError.response(0, "The server did not return a response.") }
-        if method != "GET" || !(200..<300).contains(response.statusCode) {
+        let waiting = body?["action"] == .string("wait_for_change")
+        if (method != "GET" && !waiting) || !(200..<300).contains(response.statusCode) {
             NativeSyncLog.record("response", path: path, method: method, status: response.statusCode)
         }
         guard (200..<300).contains(response.statusCode) else {

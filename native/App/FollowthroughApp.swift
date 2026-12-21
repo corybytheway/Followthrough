@@ -84,9 +84,13 @@ private struct WorkspaceWindowContent: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
+        let watching = phase == .active ? store.liveWorkspaceID : nil
         RootView(store: store)
             .tint(.followAccent)
             .onOpenURL { store.open($0) }
+            .task(id: watching) {
+                if let watching { await store.observeWorkspaceChanges(in: watching) }
+            }
             .task(id: phase) {
                 guard phase == .active else { return }
                 #if DEBUG && os(iOS)

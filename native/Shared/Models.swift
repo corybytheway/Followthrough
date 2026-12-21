@@ -172,7 +172,7 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
     }
 }
 /// Mirrors previewTaskTime. Only a deliberate work entry increases logged time.
-struct TaskTimeDraft {
+struct TaskTimeDraft: Equatable {
     let savedEstimate: Int
     let savedRemaining: Int
     let savedLogged: Int
@@ -194,6 +194,7 @@ struct TaskTimeDraft {
         return value
     }
 
+    var hasInput: Bool { !worked.isEmpty || !left.isEmpty || selectedEstimate != savedEstimate }
     var logged: Int { savedLogged + (minutes(worked) ?? 0) }
     var unconfirmed: Bool { savedRemaining != max(0, savedEstimate - savedLogged) }
     func projectedRemaining(estimate: Int, logged: Int) -> Int? {
@@ -268,10 +269,22 @@ struct FTSettings: Codable, Hashable, Sendable {
 struct Workspace: Codable, Equatable, Sendable {
     var projects: [FTProject]; var tasks: [FTTask]; var busy: [FTBusy]; var blocks: [FTBlock]
     var settings: FTSettings; var plannedAt: String?; var currentDate: String; var revision: Int; var warnings: [FTWarning]
+    var supportsChangeWait: Bool? = nil
     var projectsAlphabetically: [FTProject] { projects.sorted(by: FTProject.alphabetically) }
     func project(_ id: String?) -> FTProject? { projects.first { $0.id == id } }
     func hasUnfinishedPrerequisites(for task: FTTask) -> Bool {
         task.blockers.contains { id in tasks.first(where: { $0.id == id })?.status != "done" }
+    }
+    func wouldCreateCycle(_ task: FTTask) -> Bool {
+        var remaining = task.blockers
+        var visited = Set<String>()
+        while let id = remaining.popLast() {
+            if id == task.id { return true }
+            if visited.insert(id).inserted, let prerequisite = tasks.first(where: { $0.id == id }) {
+                remaining += prerequisite.blockers
+            }
+        }
+        return false
     }
     func label(_ task: FTTask) -> String { project(task.projectId).map { "\($0.label): \(task.title)" } ?? task.title }
     var availableTasks: [FTTask] { tasks.filter(\.active).sorted { a,b in
@@ -519,6 +532,34 @@ enum TaskSearch {
     }
 }
 
+extension FTTask {
+    // Match taskInput's trimming without rewriting a field while the user types.
+    var editableFields: [String: JSONValue] {
+        ["title": .string(title.trimmingCharacters(in: .whitespacesAndNewlines)),
+         "projectId": projectId.map(JSONValue.string) ?? .null,
+         "notes": .string(notes.trimmingCharacters(in: .whitespacesAndNewlines)),
+         "estimateMinutes": .number(Double(estimateMinutes)), "remainingMinutes": .number(Double(remainingMinutes)),
+         "loggedMinutes": .number(Double(loggedMinutes ?? 0)),
+         "priority": .string(priority.rawValue), "status": .string(status),
+         "dueDate": dueDate.map(JSONValue.string) ?? .null, "notBefore": notBefore.map(JSONValue.string) ?? .null,
+         "splitPreference": .string(savedSplitPreference.rawValue), "blockers": .array(blockers.map(JSONValue.string)),
+         "steps": .array(steps.map { .object(["id": .string($0.id), "title": .string($0.title), "done": .bool($0.done)]) })]
+    }
+
+    func edits(since saved: FTTask) -> [String: JSONValue] {
+        guard self != saved else { return [:] }
+        let original = saved.editableFields
+        return editableFields.filter { original[$0.key] != $0.value }
+    }
+
+    // Adopt an acknowledgment only when it describes the values the editor saw.
+    // A different remote edit must still go through conflict reconciliation.
+    func matchingVersion(in workspace: Workspace?) -> FTTask? {
+        guard let current = workspace?.tasks.first(where: { $0.id == id }),
+              current.deletedAt == nil, current.source == source, current.edits(since: self).isEmpty else { return nil }
+        return current
+    }
+}
 
 /// Compare only the fields a person actually changed. A newer timestamp alone
 /// is not a conflict when another device changed a different field.
@@ -555,6 +596,20 @@ enum TaskEditReconciliation {
         guard operation.endpoint == "api/native/workspace", operation.body["action"] == .string("update_task"),
               case .object(let fields) = operation.body["task"] else { return nil }
         return fields.filter { $0.key != "expectedUpdatedAt" }
+    }
+
+    /// Apply the same durable patch to the open editor and the offline task list.
+    /// Keep the server timestamp until the request is acknowledged.
+    static func applying(_ patch: [String: JSONValue], to task: FTTask) -> FTTask {
+        let projected = projectingDurations(patch, onto: task)
+        let editable = task.editableFields
+        let details = patch.filter { editable[$0.key] != nil && !durationFields.contains($0.key) }
+        guard !details.isEmpty else { return projected }
+        var values = fields(projected)
+        values.merge(details) { _, edited in edited }
+        guard let data = try? JSONEncoder().encode(JSONValue.object(values)),
+              let edited = try? JSONDecoder().decode(FTTask.self, from: data) else { return task }
+        return edited
     }
 
     /// Only the most recent edit can be a duplicate. An older matching
@@ -610,7 +665,24 @@ enum TaskEditReconciliation {
         guard next.body["id"] == .string(confirmed.id), sent.body["id"] == .string(confirmed.id),
               let nextBase = next.baseTask, let sentBase = sent.baseTask,
               nextBase.id == confirmed.id, sentBase.id == confirmed.id,
-              let sentPatch = patch(sent), patch(next) != nil else { return next }
+              let sentPatch = patch(sent) else { return next }
+        // A follow-up action can be queued against the projected autosave.
+        // Only advance a deletion if the user saw every field in this version.
+        if confirmed.deletedAt == nil, nextBase.source == confirmed.source,
+           nextBase.edits(since: confirmed).isEmpty {
+            var next = next
+            if next.body["action"] == .string("delete_task") {
+                next.body["expectedUpdatedAt"] = .string(confirmed.updatedAt)
+                return next
+            }
+            if var fields = patch(next) {
+                fields["expectedUpdatedAt"] = .string(confirmed.updatedAt)
+                next.body["task"] = .object(fields)
+                next.baseTask = confirmed
+                return next
+            }
+        }
+        guard patch(next) != nil else { return next }
         var baseline = fields(nextBase)
         let original = fields(sentBase), current = fields(confirmed)
         let acknowledgedDuration = durationFields.contains { sentPatch[$0] != nil } && durationFields.allSatisfy { key in
@@ -645,10 +717,42 @@ enum TaskEditReconciliation {
         // for explicit review instead of guessing which version should win.
         guard let base = operation.baseTask, base.id == latest.id,
               base.deletedAt == nil, base.status != "archived" else { return .review }
-        let original = fields(base)
+        guard canMerge(patch, from: base, into: latest) else { return .review }
+        var retry = operation
+        var fields = patch
+        fields["expectedUpdatedAt"] = .string(latest.updatedAt)
+        retry.body["task"] = .object(fields)
+        retry.baseTask = latest
+        return .retry(retry)
+    }
+
+    // Apply the same conflict rules before and after a local edit reaches the
+    // outbox. Never advance the baseline beneath an overlapping unsaved edit.
+    static func refreshedDraft(_ draft: FTTask, saved: FTTask, latest: FTTask, editingTime: Bool = false) -> FTTask? {
+        guard draft.id == saved.id, latest.id == saved.id, latest.deletedAt == nil else { return nil }
+        if editingTime {
+            let original = fields(saved), current = fields(latest)
+            guard latest.status == saved.status, durationFields.allSatisfy({ original[$0] == current[$0] }) else { return nil }
+        }
+        let changes = draft.edits(since: saved)
+        if !changes.isEmpty {
+            guard latest.status != "archived", saved.status != "archived",
+                  canMerge(changes, from: saved, into: latest) else { return nil }
+        }
+        var result = changes.isEmpty ? latest : applying(changes, to: latest)
+        result.splitPreference = result.savedSplitPreference
+        // Keep untrimmed input (including a space before the next word) while
+        // accepting an acknowledgment or a change to another field.
+        if changes["title"] != nil || latest.title == saved.title { result.title = draft.title }
+        if changes["notes"] != nil || latest.notes == saved.notes { result.notes = draft.notes }
+        return result
+    }
+
+    private static func canMerge(_ patch: [String: JSONValue], from base: FTTask, into latest: FTTask) -> Bool {
+        let original = fields(base), current = fields(latest)
         // Do not change the lifecycle of a task that was completed/reopened on
         // another device while a different edit was waiting locally.
-        guard latest.status == base.status || patch["status"] == .string(latest.status) else { return .review }
+        guard latest.status == base.status || patch["status"] == .string(latest.status) else { return false }
         // These fields affect one another during validation and scheduling.
         let relatedFields = [
             durationFields,
@@ -657,16 +761,10 @@ enum TaskEditReconciliation {
         ]
         var compared = Set(patch.keys)
         for group in relatedFields where !compared.isDisjoint(with: group) { compared.formUnion(group) }
-        guard compared.allSatisfy({ key in
+        return compared.allSatisfy { key in
             let now = current[key] ?? .null
             return now == (original[key] ?? .null) || now == patch[key]
-        }) else { return .review }
-        var retry = operation
-        var fields = patch
-        fields["expectedUpdatedAt"] = .string(latest.updatedAt)
-        retry.body["task"] = .object(fields)
-        retry.baseTask = latest
-        return .retry(retry)
+        }
     }
 }
 
@@ -700,9 +798,10 @@ enum TaskCompletionPresentation {
         guard task.deletedAt == nil, task.status != "archived", !blockedIDs.contains(task.id) else { return task }
         var result = task
         for operation in operations where operation.endpoint == "api/native/workspace" && operation.body["action"] == .string("update_task") && operation.body["id"] == .string(task.id) {
-            guard let fields = TaskEditReconciliation.patch(operation) else { continue }
-            result = TaskEditReconciliation.projectingDurations(fields, onto: result)
-            guard case .string(let status) = fields["status"], ["ready", "waiting", "done"].contains(status) else { continue }
+            guard var fields = TaskEditReconciliation.patch(operation) else { continue }
+            let pendingStatus = fields.removeValue(forKey: "status")
+            if !fields.isEmpty { result = TaskEditReconciliation.applying(fields, to: result) }
+            guard case .string(let status) = pendingStatus, ["ready", "waiting", "done", "archived"].contains(status) else { continue }
             if status == "done" && result.status != "done" {
                 let format = ISO8601DateFormatter(); format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                 result.completedAt = format.string(from: operation.createdAt)
