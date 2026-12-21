@@ -48,9 +48,7 @@ export function taskLabel(
     ))
   )
     name = name.slice(prefix.length + 2);
-  return (
-    '🏃‍➡️ ' + (showProjectPrefix && shortName ? shortName + ': ' : '') + name
-  );
+  return showProjectPrefix && shortName ? shortName + ': ' + name : name;
 }
 export type Step = { id: string; title: string; done: boolean };
 export type Project = {

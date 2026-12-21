@@ -7,7 +7,7 @@ export function calendarEventTitle(
   blocks: readonly Block[],
   project?: Project,
 ): string {
-  const title = taskLabel(task.title, project);
+  const title = '🏃‍➡️ ' + taskLabel(task.title, project);
   if (!task.splittable) return title;
   const sessions = blocks
     .filter((session) => session.taskId === task.id)

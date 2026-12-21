@@ -26,7 +26,7 @@ void test('new projects generate a separate short name and accept a custom calen
   assert.equal(project.shortName, 'Rodeo');
   assert.equal(
     taskLabel('Request camera booking', project),
-    '🏃‍➡️ Rodeo: Request camera booking',
+    'Rodeo: Request camera booking',
   );
   assert.throws(() =>
     projectInput({ name: 'Test', shortName: null }, workspace),
@@ -70,7 +70,7 @@ void test('project edits preserve legacy labels and task details until the label
   }).workspace;
   assert.equal(
     taskLabel(edited.tasks[0].title, edited.projects[0]),
-    '🏃‍➡️ Film: Build client outreach automation',
+    'Film: Build client outreach automation',
   );
   assert.equal(edited.projects[0].name, 'Behind The Film');
   assert.deepEqual(edited.tasks, taskWorkspace.tasks);
@@ -98,12 +98,12 @@ void test('full names, short names, and aliases share project context during cap
     );
     assert.equal(
       taskLabel(`⚡️ ${name}: Update workbook`, project),
-      '🏃‍➡️ BM: Update workbook',
+      'BM: Update workbook',
     );
   }
   assert.equal(
     taskLabel('Blanc Media: BM: Update workbook', project),
-    '🏃‍➡️ BM: Update workbook',
+    'BM: Update workbook',
   );
   const cz = {
     name: 'Carmichael and Zarnubius',
