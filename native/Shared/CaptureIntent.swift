@@ -1,37 +1,46 @@
 // Created by Cory McCabe
 import AppIntents
 import Foundation
-#if os(iOS)
-import OSLog
-import UIKit
-import UserNotifications
-#endif
 
 struct CaptureTaskIntent: AppIntent {
     static let title: LocalizedStringResource = "Capture a task"
+    #if os(iOS)
+    static let description = IntentDescription("Open the task editor, or supply task text to save in the background.")
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
+    @Parameter(title: "What do you need to do?") var request: String?
+    #else
     static let description = IntentDescription("Save a request to your signed-in Followthrough workspace without opening the app.")
     static let openAppWhenRun = false
     @available(iOS 26.0, macOS 26.0, watchOS 26.0, *)
     static var supportedModes: IntentModes { .background }
     @Parameter(title: "What do you need to do?", requestValueDialog: "What do you need to do?") var request: String
+    #endif
     init() {}
     init(request: String) { self.request = request }
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        #if os(watchOS)
+        #if os(iOS)
+        return try await captureTask(request)
+        #elseif os(watchOS)
         try await WatchCaptureRelay.shared.capture(request)
         return .result(dialog: "Saved on your Watch. It will sync through your iPhone.")
         #else
-        let count = try await WorkspaceStore.shared.captureFromShortcut(request)
-        if let count {
-            let dialog: IntentDialog = count == 1 ? "1 task added to Followthrough." : "\(count) tasks added to Followthrough."
-            return .result(dialog: dialog)
-        }
-        return .result(dialog: "Saved on this device; waiting to sync with Followthrough.")
+        return .result(dialog: try await saveShortcutTask(request))
         #endif
     }
 }
+
+#if !os(watchOS)
+@MainActor
+private func saveShortcutTask(_ request: String) async throws -> IntentDialog {
+    if let count = try await WorkspaceStore.shared.captureFromShortcut(request) {
+        return count == 1 ? "1 task added to Followthrough." : "\(count) tasks added to Followthrough."
+    }
+    return "Saved on this device; waiting to sync with Followthrough."
+}
+#endif
 
 struct FollowthroughShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
@@ -40,6 +49,38 @@ struct FollowthroughShortcuts: AppShortcutsProvider {
 }
 
 #if os(iOS)
+// iOS 18 uses the protocol conformance. On iOS 26 and later the intent
+// can choose foreground execution only for an empty request.
+private extension ForegroundContinuableIntent {
+    @MainActor
+    func captureTask(_ request: String?) async throws -> some IntentResult & ProvidesDialog {
+        if let request, !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .result(dialog: try await saveShortcutTask(request))
+        }
+
+        if #available(iOS 26.0, *) {
+            if systemContext.currentMode != .foreground {
+                try await continueInForeground(alwaysConfirm: false)
+            }
+        } else {
+            try await requestToContinueInForeground()
+        }
+        CaptureLaunch.shared.pending = true
+        // The same result type supports a spoken save confirmation. Leave
+        // the optional dialog unset here so Shortcuts never covers the field.
+        var result: IntentResultContainer<Never, Never, Never, IntentDialog> = .result(dialog: "")
+        result.dialog = nil
+        return result
+    }
+}
+
+extension CaptureTaskIntent: ForegroundContinuableIntent {}
+
+/* Previous notification capture delegate, including the long-press reply.
+import OSLog
+import UIKit
+import UserNotifications
+
 final class FollowthroughIOSAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication,
@@ -129,19 +170,20 @@ final class FollowthroughIOSAppDelegate: NSObject, UIApplicationDelegate, UNUser
     }
 }
 
-// Keep previously saved copies working; input is now supplied by Shortcuts.
-struct TalkOrTypeTaskIntent: AppIntent {
+*/
+
+// Preserve the identifier and request parameter of previously saved shortcuts.
+struct TalkOrTypeTaskIntent: ForegroundContinuableIntent {
     static let title: LocalizedStringResource = "Talk or type a task"
-    static let description = IntentDescription("Enter your task in Shortcuts, then save it to Followthrough in the background.")
+    static let description = CaptureTaskIntent.description
     static let isDiscoverable = false
-    static let openAppWhenRun = false
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
-    @Parameter(title: "What do you need to do?", requestValueDialog: "What do you need to do?") var request: String
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
+    @Parameter(title: "What do you need to do?") var request: String?
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        try await CaptureTaskIntent(request: request).perform()
+        try await captureTask(request)
     }
 }
 #endif

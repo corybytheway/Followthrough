@@ -1,6 +1,9 @@
 // Created by Cory McCabe
 import XCTest
 import UIKit
+#if canImport(AppIntentsTesting)
+import AppIntentsTesting
+#endif
 
 @MainActor
 final class FollowthroughUITests: XCTestCase {
@@ -369,6 +372,184 @@ final class FollowthroughUITests: XCTestCase {
     private func waitForTabContent(_ element: XCUIElement) {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.tabContentIsVisible(element) }, object: app)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 15), .completed)
+    }
+
+    // Use a dedicated simulator and serve-menu-bar-capture-fixture.py --port 4318.
+    // The default loopback server lets system launches restore the test session.
+    private func prepareCaptureLaunch() async throws {
+        let server = "http://127.0.0.1:4318"
+        let url = try XCTUnwrap(URL(string: server + "/__fixture/state"))
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let workspace = state["workspace"] as? [String: Any],
+              let tasks = workspace["tasks"] as? [[String: Any]],
+              tasks.first?["id"] as? String == "menu-bar-original" else {
+            throw XCTSkip("Start serve-menu-bar-capture-fixture.py --port 4318 on a dedicated simulator.")
+        }
+        var request = URLRequest(url: try XCTUnwrap(URL(string: server + "/api/native/session")))
+        request.httpMethod = "POST"
+        let (session, _) = try await URLSession.shared.data(for: request)
+        app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = session.base64EncodedString()
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 20))
+        let original = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Original menu bar task")).firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+    }
+
+    @discardableResult
+    private func switchAwayFromCapture() -> XCUIApplication {
+        let otherApp = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        otherApp.activate()
+        XCTAssertTrue(otherApp.wait(for: .runningForeground, timeout: 15))
+        // A fast intent can finish before iOS has finished switching apps.
+        let background = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.state == .runningBackground || self.app.state == .runningBackgroundSuspended
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [background], timeout: 10), .completed)
+        return otherApp
+    }
+
+    private func assertSingleCapture(_ marker: String) async throws {
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4318/__fixture/state"))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let attempts = try XCTUnwrap(state["attempts"] as? [[String: Any]])
+        XCTAssertEqual(attempts.filter { $0["source"] as? String == marker }.count, 1)
+    }
+
+    func testDirectTaskCaptureLaunch() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let url = try XCTUnwrap(URL(string: "followthrough://capture"))
+        let input = app.descendants(matching: .any)["captureInput"].firstMatch
+        let marker = "Direct capture \(UUID().uuidString.prefix(8))"
+
+        app.terminate()
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        assertCaptureFocused()
+        XCTAssertFalse(app.buttons["captureSubmit"].isEnabled)
+        record("Cold capture launch")
+        dismissCaptureByTappingOutside()
+
+        tapTab("Tasks")
+        XCUIDevice.shared.system.open(url)
+        assertCaptureFocused()
+        input.typeText(marker)
+        XCTAssertEqual(input.value as? String, marker)
+        dismissCaptureByTappingOutside()
+        switchAwayFromCapture()
+        XCUIDevice.shared.system.open(url)
+        assertCaptureFocused()
+        XCTAssertEqual(input.value as? String, marker)
+        record("Background capture restored draft")
+        app.buttons["captureSubmit"].tap()
+        XCTAssertTrue(app.buttons["captureDone"].waitForExistence(timeout: 15))
+        XCUIDevice.shared.system.open(url)
+        assertCaptureFocused()
+        XCTAssertTrue(input.exists)
+        XCTAssertFalse(app.buttons["captureSubmit"].isEnabled)
+        dismissCaptureByTappingOutside()
+        XCTAssertTrue(app.navigationBars["Your tasks"].exists)
+        try await assertSingleCapture(marker)
+    }
+
+    func testDirectCaptureKeepsTaskDetailsOpen() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let row = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", "Original menu bar task"
+        )).firstMatch
+        row.tap()
+        let title = app.textFields["taskTitle"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "followthrough://capture")))
+        let input = app.descendants(matching: .any)["captureInput"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        assertCaptureFocused()
+        input.typeText("A draft over task details")
+        XCTAssertEqual(input.value as? String, "A draft over task details")
+        record("Capture over task details")
+        let card = app.descendants(matching: .any)["captureCard"].firstMatch
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 4, dy: card.frame.midY)).tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, "Original menu bar task")
+    }
+
+    #if canImport(AppIntentsTesting)
+    func testSavedCaptureShortcutLaunch() async throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        // Exercise the actions that saved shortcuts can call from another app.
+        // The assignment and physical Back Tap gesture still need a real iPhone.
+        for identifier in ["CaptureTaskIntent", "TalkOrTypeTaskIntent"] {
+            switchAwayFromCapture()
+            app.terminate()
+            try await definitions.intents[identifier].makeIntent().run()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+            assertCaptureFocused()
+            record("Saved \(identifier) from another app")
+            dismissCaptureByTappingOutside()
+            switchAwayFromCapture()
+            try await definitions.intents[identifier].makeIntent(request: "  ").run()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+            assertCaptureFocused()
+            XCTAssertFalse(app.buttons["captureSubmit"].isEnabled)
+            dismissCaptureByTappingOutside()
+        }
+    }
+
+    func testSuppliedShortcutTextSavesOnceInBackground() async throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let otherApp = switchAwayFromCapture()
+        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        for identifier in ["CaptureTaskIntent", "TalkOrTypeTaskIntent"] {
+            let marker = "Shortcut \(UUID().uuidString.prefix(8))"
+            try await definitions.intents[identifier].makeIntent(request: marker).run()
+            XCTAssertEqual(otherApp.state, .runningForeground)
+            XCTAssertNotEqual(app.state, .runningForeground)
+            try await assertSingleCapture(marker)
+        }
+    }
+    #endif
+
+    func testSystemCaptureShortcut() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
+        shortcuts.launch()
+        if shortcuts.buttons["Continue"].waitForExistence(timeout: 3) {
+            shortcuts.buttons["Continue"].tap()
+        }
+        if shortcuts.buttons["BackButton"].exists { shortcuts.buttons["BackButton"].tap() }
+        let library = shortcuts.buttons["Followthrough Local"]
+        XCTAssertTrue(library.waitForExistence(timeout: 15))
+        library.tap()
+        let action = shortcuts.otherElements["Capture task"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 10))
+
+        // Run the published App Shortcut itself, with no URL or supplied text.
+        func runCapture(_ name: String) {
+            action.tap()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+            XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
+            assertCaptureFocused()
+            record(name)
+            let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            XCTAssertFalse(system.staticTexts["Opening task capture."].exists)
+        }
+        app.terminate()
+        runCapture("Shortcut cold launch")
+        dismissCaptureByTappingOutside()
+        tapTab("Tasks")
+        shortcuts.activate()
+        runCapture("Shortcut background launch")
+        dismissCaptureByTappingOutside()
+        XCTAssertTrue(app.navigationBars["Your tasks"].exists)
     }
 
     func testSingleCaptureCardAndKeyboardPreserveCurrentPage() throws {

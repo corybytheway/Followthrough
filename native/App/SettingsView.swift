@@ -2,7 +2,7 @@
 import SwiftUI
 import EventKit
 #if os(iOS)
-import UserNotifications
+// import UserNotifications  // Notification capture is disabled.
 #endif
 
 struct SettingsView: View {
@@ -18,7 +18,7 @@ struct SettingsView: View {
             WorkHoursSettings(store: store, settings: settings)
             AIAssistantSettings(store: store)
             #if os(iOS)
-            ControlCaptureSettings()
+            // ControlCaptureSettings()
             #endif
             if store.suggestions?.status.available == true {
                 Section("Task suggestions") {
@@ -142,6 +142,7 @@ struct SettingsView: View {
     }
 }
 
+/* Previous notification capture settings.
 #if os(iOS)
 private struct ControlCaptureSettings: View {
     @Environment(\.openURL) private var openURL
@@ -195,6 +196,7 @@ private struct ControlCaptureSettings: View {
     }
 }
 #endif
+*/
 
 private struct AIAssistantSettings: View {
     let store: WorkspaceStore

@@ -1,6 +1,45 @@
 // Created by Cory McCabe
 #if os(iOS)
 import AppIntents
+import Observation
+
+// An OpenIntent runs in the main app. Keep a cold launch pending until the
+// signed-in scene can present the same editor as the New task button.
+@MainActor @Observable final class CaptureLaunch {
+    static let shared = CaptureLaunch()
+    var pending = false
+}
+
+enum CaptureDestination: String, AppEnum {
+    case newTask
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Destination"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.newTask: "New task"]
+}
+
+struct ControlCaptureIntent: OpenIntent {
+    static let title: LocalizedStringResource = "Capture Task"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let isDiscoverable = false
+    static let openAppWhenRun = true
+
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+
+    @Parameter(title: "Destination", default: .newTask) var target: CaptureDestination
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        CaptureLaunch.shared.pending = true
+        return .result()
+    }
+}
+
+/* Previous notification and long-press implementation. To restore, replace
+   the OpenIntent above and re-enable the matching delegate and settings.
+import AppIntents
 import UserNotifications
 
 struct ControlCaptureIntent: AppIntent {
@@ -47,4 +86,5 @@ struct ControlCaptureIntent: AppIntent {
         return .result(dialog: "Press and hold the Followthrough notification to enter a task.")
     }
 }
+*/
 #endif

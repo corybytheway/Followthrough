@@ -14,7 +14,7 @@ import ServiceManagement
         #endif
     }
     #if os(iOS)
-    @UIApplicationDelegateAdaptor(FollowthroughIOSAppDelegate.self) private var appDelegate
+    // @UIApplicationDelegateAdaptor(FollowthroughIOSAppDelegate.self) private var appDelegate
     #elseif os(macOS)
     @NSApplicationDelegateAdaptor(FollowthroughMacAppDelegate.self) private var appDelegate
     @State private var captureShortcut = MacCaptureShortcut()
@@ -88,6 +88,13 @@ private struct WorkspaceWindowContent: View {
         RootView(store: store)
             .tint(.followAccent)
             .onOpenURL { store.open($0) }
+            #if os(iOS)
+            .onChange(of: phase == .active && store.connected && CaptureLaunch.shared.pending, initial: true) { _, ready in
+                guard ready else { return }
+                CaptureLaunch.shared.pending = false
+                store.openTaskCapture()
+            }
+            #endif
             .task(id: watching) {
                 if let watching { await store.observeWorkspaceChanges(in: watching) }
             }
@@ -134,8 +141,18 @@ struct RootView: View {
             }
         }
         .modifier(CapturePresentation(store: store))
-        .sheet(item: $store.selectedTask) { TaskEditor(store: store, task: $0) }
-        .sheet(isPresented: $store.photoReviewPresented) { PhotoCaptureReviewView(store: store) }
+        .sheet(item: $store.selectedTask) { task in
+            TaskEditor(store: store, task: task)
+                #if os(iOS)
+                .modifier(CapturePresentation(store: store, inSheet: true))
+                #endif
+        }
+        .sheet(isPresented: $store.photoReviewPresented) {
+            PhotoCaptureReviewView(store: store)
+                #if os(iOS)
+                .modifier(CapturePresentation(store: store, inSheet: true))
+                #endif
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.hasRejectedPhotoDrafts || !store.photoCaptures.isEmpty {
                 HStack {

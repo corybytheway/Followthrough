@@ -19,11 +19,11 @@ Use the cached preview and task link as starting points. The existing “Your ne
 
 ## Capture Task
 
-Use a button labeled “Capture Task” with the Followthrough mark. After the user allows capture notifications in Followthrough Settings, the control posts a New Task notification. Press and hold the banner to see the branded preview. Select Capture Task to type or dictate details with the system keyboard. On a locked device, require authentication before performing an action. The workflow keeps Followthrough in the background and requires no separate shortcut.
+The **Capture Task** control opens Followthrough with the same editor and keyboard as the New task button. Unlock the device if required. No capture notification permission or extra shortcut is needed. A pending launch waits for sign-in. Opening capture preserves the current page and any unfinished draft. Only submitting the editor adds a task.
 
-Save Task submits the reply through the same capture queue used by the existing “Capture a task” shortcut. The capture syncs quietly and shows “Task added” with “Press and hold for details” once confirmed. The expanded receipt shows the saved task’s details in a scrollable view with a single Open task action. If a capture creates multiple tasks, group their individual receipts so each opens the task it previews. Keep task details out of the banners.
+The built-in **Capture a task** shortcut opens this editor when its input is blank. For Back Tap, assign a shortcut containing this action with the text field empty. Remove any **Go to Home Screen** action from previously customized copies. Workflows that pass typed or dictated text still save it directly in the background.
 
-When the expanded capture prompt can show an eligible Up Next task, offer Mark Complete and Postpone to Next Workday as applicable. Check the displayed task’s identity and revision before accepting either action. Postponing follows the Watch workday and deadline rules. [Capture control](../native/Shared/ControlCaptureIntent.swift) · [Capture queue and task actions](../native/App/WorkspaceStore.swift) · [Notification text input](https://developer.apple.com/documentation/usernotifications/untextinputnotificationaction)
+The old long-press prompt, delegate, receipt delivery and settings are commented out in [the control](../native/Shared/ControlCaptureIntent.swift), [shortcut and delegate code](../native/Shared/CaptureIntent.swift), [app](../native/App/FollowthroughApp.swift), [store](../native/App/WorkspaceStore.swift), and [settings](../native/App/SettingsView.swift). The notification extension and its supporting types remain in the project for restoration.
 
 ## Deferred
 
@@ -33,6 +33,6 @@ Circular and inline accessories, Live Activities, and new Mac and Apple Watch su
 
 - On a physical iPhone and iPad, add both entries from their respective galleries. Confirm direct Lock Screen control placement on supported configurations and launch from Control Center with the device already unlocked.
 - Verify that Up Next shows the task name and opens the correct task after unlocking. Check the empty workspace, no usable snapshot, offline snapshot, and a task removed since the last sync. When iOS hides private widget content, check that the display and VoiceOver use generic status.
-- Tap Capture Task from Control Center and the Lock Screen. Verify that the New Task preview opens the keyboard, accepts a typed or dictated reply, and keeps Followthrough in the background. Test canceling authentication or dismissing the prompt, and confirm that only Save Task submits the capture.
-- Expand the Task added receipt. Scroll through the task details, then verify that Open task opens the displayed task. Check that a delayed capture stays quiet until it syncs and that a capture that creates multiple tasks shows the grouped receipts.
-- Use a test workspace to check the Up Next actions against the task displayed on the card. Change the task before selecting an action to check stale previews. Check the capture-only state with an empty plan and hidden previews.
+- Launch **Capture Task** from Control Center and the Lock Screen with Followthrough open, in the background and terminated. Check the keyboard and editable field after unlock. Cancel authentication and confirm no task is submitted.
+- Repeat with **Capture a task** from Shortcuts and the same shortcut assigned to Back Tap. Start from another app and check for a direct transition without a Home Screen action, notification prompt or banner. Check that a supplied text value still saves once in the background.
+- In a test workspace, verify draft preservation, cancellation, a single save and reopening after the success receipt. Check that capture still works with notifications disabled.

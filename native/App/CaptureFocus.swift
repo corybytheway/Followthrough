@@ -334,7 +334,8 @@ struct InlineCaptureCard: View {
     @Bindable var store: WorkspaceStore
 
     var body: some View {
-        CaptureCard(store: store, focusedPresentation: store.captureFocused && store.selectedSection == "today")
+        CaptureCard(store: store, focusedPresentation: store.captureFocused && !store.captureOverSheet
+                    && store.selectedSection == "today")
             .id("todayCapture")
             .anchorPreference(key: CaptureFocusBounds.self, value: .bounds) {
                 CaptureFocusAnchors(card: $0)
@@ -356,15 +357,18 @@ struct CapturePresentation: ViewModifier {
     @Bindable var store: WorkspaceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var focusesToday: Bool { store.selectedSection == "today" && store.workspace != nil }
+    // Present a single card on the visible surface without replacing unsaved edits.
+    var inSheet = false
+    private var presenting: Bool { store.captureFocused && inSheet == store.captureOverSheet }
+    private var focusesToday: Bool { !inSheet && store.selectedSection == "today" && store.workspace != nil }
 
     func body(content: Content) -> some View {
         content
-            .blur(radius: store.captureFocused && !focusesToday ? 8 : 0)
-            .allowsHitTesting(!store.captureFocused || focusesToday)
-            .accessibilityHidden(store.captureFocused && !focusesToday)
+            .blur(radius: presenting && !focusesToday ? 8 : 0)
+            .allowsHitTesting(!presenting || focusesToday)
+            .accessibilityHidden(presenting && !focusesToday)
             .overlayPreferenceValue(CaptureFocusBounds.self) { anchors in
-                if store.captureFocused {
+                if presenting {
                     if focusesToday {
                         if let card = anchors.card {
                             CaptureTodaySpotlight(store: store, card: card, viewport: anchors.viewport)
@@ -376,7 +380,7 @@ struct CapturePresentation: ViewModifier {
                     }
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: store.captureFocused)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: presenting)
     }
 }
 
@@ -473,6 +477,7 @@ struct CaptureCard: View {
                 CaptureReceiptContent(
                     receipt: receipt,
                     connected: store.connected,
+                    canOpenTask: !store.captureOverSheet,
                     onRetry: { if store.connected { store.retry() } else { store.connect() } },
                     onEdit: store.editBlockedCapture,
                     onDone: { store.finishCapture() },
@@ -541,11 +546,9 @@ struct CaptureCard: View {
         .onChange(of: focusedPresentation, initial: true) { _, focused in
             inputFocused = focused && store.captureReceipt == nil
         }
-        #if os(macOS)
         .onChange(of: store.captureFocusRequestID) {
             if focusedPresentation && store.captureReceipt == nil { inputFocused = true }
         }
-        #endif
         .onChange(of: store.captureReceipt?.id) { _, id in
             inputFocused = focusedPresentation && id == nil
         }
@@ -568,6 +571,7 @@ struct CaptureCard: View {
 private struct CaptureReceiptContent: View {
     let receipt: CaptureReceipt
     let connected: Bool
+    let canOpenTask: Bool
     let onRetry: () -> Void
     let onEdit: () -> Void
     let onDone: () -> Void
@@ -606,14 +610,16 @@ private struct CaptureReceiptContent: View {
             CaptureRequestPreview(source: receipt.source)
             switch receipt.phase {
             case .saved(let tasks):
-                Button(reviewing ? "Hide tasks" : (tasks.count == 1 ? "View task" : "Review all \(tasks.count) tasks")) {
-                    reviewing.toggle()
+                if canOpenTask {
+                    Button(reviewing ? "Hide tasks" : (tasks.count == 1 ? "View task" : "Review all \(tasks.count) tasks")) {
+                        reviewing.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.followMint)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("captureReview")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.followMint)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("captureReview")
-                if reviewing {
+                if canOpenTask && reviewing {
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(tasks) { task in

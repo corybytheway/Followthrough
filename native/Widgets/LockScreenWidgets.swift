@@ -110,6 +110,6 @@ struct CaptureTaskControl: ControlWidget {
             }
         }
         .displayName("Capture Task")
-        .description("Type or dictate a new task from a Followthrough notification.")
+        .description("Open Followthrough to type or dictate a new task.")
     }
 }

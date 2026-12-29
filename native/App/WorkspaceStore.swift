@@ -529,9 +529,11 @@ import Security
         while !blockedMutation, let operation = pending.nextSendableMutation {
             if captureReceipt?.id == operation.id { captureReceipt?.phase = .sending }
             if photoSaveReceipt?.id == operation.id { photoSaveReceipt?.phase = .sending }
+            /* Previous notification receipt delivery.
             #if os(iOS)
             let receiptWorkspaceID = operation.sendsCaptureReceipt == true ? watchWorkspaceID : nil
             #endif
+            */
             do {
                 let result = try await sendQueued(operation, workspaceIdentity: workspaceIdentity)
                 guard identity == workspaceIdentity else { throw CancellationError() }
@@ -550,6 +552,7 @@ import Security
                     }
                     captured = confirmed
                 }
+                /* Previous notification receipt delivery.
                 #if os(iOS)
                 if let captured, let receiptWorkspaceID {
                     await ControlCaptureNotifications.showSavedReceipt(
@@ -557,6 +560,7 @@ import Security
                     )
                 }
                 #endif
+                */
                 guard identity == workspaceIdentity,
                       let index = pending.firstIndex(where: { $0.id == operation.id }) else { throw CancellationError() }
                 let beforeAcknowledgment = pending
@@ -603,11 +607,13 @@ import Security
                 if failure.status == 409 || failure.status == 400 || (failure.status == 413 && operation.body["action"] == .string("capture_tasks")) {
                     blockingMutationID = operation.id
                 }
+                /* Previous notification receipt delivery.
                 #if os(iOS)
                 if blockingMutationID == operation.id, let receiptWorkspaceID, watchWorkspaceID == receiptWorkspaceID {
                     ControlCaptureNotifications.showCaptureProblem(requestID: operation.id)
                 }
                 #endif
+                */
                 throw failure
             }
         }
@@ -657,8 +663,26 @@ import Security
         }
     }
 
+    var captureOverSheet: Bool {
+        #if os(iOS)
+        selectedTask != nil || photoReviewPresented
+        #else
+        false
+        #endif
+    }
+
+    #if os(iOS)
+    func openTaskCapture() {
+        pendingTaskID = nil
+        if case .saved = captureReceipt?.phase { finishCapture(another: true) }
+        focusCapture()
+    }
+    #endif
+
     func focusCapture() {
+        #if os(macOS)
         guard selectedTask == nil else { return }
+        #endif
         captureFocused = true
         captureFocusRequestID = UUID()
     }
@@ -743,6 +767,7 @@ import Security
     }
 
     #if os(iOS)
+    /* Previous long-press capture and receipt handling.
     func captureFromControl(_ source: String) async throws {
         var operation = try externalCaptureOperation(source)
         operation.sendsCaptureReceipt = true
@@ -771,6 +796,7 @@ import Security
             ControlCaptureNotifications.logger.notice("Capture receipt opened task details")
         }
     }
+    */
     #endif
 
     /// A Watch acknowledgment transfers responsibility only after a durable save.
@@ -855,6 +881,7 @@ import Security
     }
 
     #if os(iOS)
+    /* Previous notification preview and actions.
     func applyControlCaptureAction(_ action: ControlCaptureTaskAction, target: ControlCaptureTarget, requestID: String) async throws -> Bool {
         loadStoredWorkspace()
         guard target.workspaceID == watchWorkspaceID else { throw WatchCaptureError.accountChanged }
@@ -890,6 +917,7 @@ import Security
             title: task.title, projectLabel: workspace.project(task.projectId)?.label, actions: actions
         )
     }
+    */
     #endif
 
     private func nextWorkday(for task: FTTask, in workspace: Workspace, nextWeek: Bool = false) throws -> String {
@@ -1234,7 +1262,7 @@ import Security
             WidgetPlan(workspace: $0, now: now, updatedAt: lastSynced ?? Date.iso($0.plannedAt ?? "") ?? now)
         })
         #if os(iOS)
-        ControlCapturePreview.publish(controlCapturePreview())
+        // ControlCapturePreview.publish(controlCapturePreview())
         #endif
         WidgetCenter.shared.reloadAllTimelines()
         publishWatchWorkspace()
@@ -1311,7 +1339,14 @@ import Security
     }
     func open(_ url: URL) {
         if url.host == "auth" { Task { await completeSignIn(url) }; return }
-        if url.host == "capture" { focusCapture() }
+        if url.host == "capture" {
+            #if os(iOS)
+            CaptureLaunch.shared.pending = true
+            #else
+            focusCapture()
+            #endif
+            return
+        }
         let id = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name == "task"})?.value ?? (url.host == "task" ? url.lastPathComponent : nil)
         if url.host == "next-up" {
             openLockScreenNextUp(taskID: id)
