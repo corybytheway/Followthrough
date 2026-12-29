@@ -94,76 +94,77 @@ void test('each assistant preserves Unicode in supported prompt links and keeps 
   }
 });
 
-function launcher({ fail = false } = {}) {
+function launcher(
+  assistant: (typeof AI_ASSISTANTS)[number]['id'],
+  platform: 'macos' | 'ios' | 'web' = 'macos',
+  active = true,
+  fail = false,
+) {
+  const destination = assistantDestination('Review ⚡ & café + test', assistant);
   const opened: string[] = [];
-  const listeners = new Map<string, () => void>();
-  let timer: (() => void) | undefined;
-  let cancelled = false;
-  const stop = launchAssistant(
-    {
-      appUrl: 'claude://claude.ai/new?q=brief',
-      browserUrl: 'https://claude.ai/new?q=brief',
+  const result = launchAssistant(destination, {
+    platform, active,
+    open: (url) => {
+      opened.push(url);
+      if (fail) throw new Error('No handler');
     },
-    {
-      open: (url) => {
-        opened.push(url);
-        if (fail && url.startsWith('claude:'))
-          throw new Error('No installed handler');
-      },
-      listen: (event, callback) => {
-        listeners.set(event, callback);
-        return () => {
-          listeners.delete(event);
-        };
-      },
-      schedule: (callback) => {
-        timer = callback;
-        return () => {
-          cancelled = true;
-        };
-      },
-    },
-  );
-  return {
-    opened,
-    listeners,
-    tick: () => {
-      if (!cancelled) timer?.();
-    },
-    stop,
-  };
+  });
+  return { result, opened, destination };
 }
-void test('web handoff attempts the app before browser fallback, exactly once', () => {
-  const f = launcher();
-  assert.deepEqual(f.opened, ['claude://claude.ai/new?q=brief']);
-  f.tick();
-  f.tick();
-  assert.deepEqual(f.opened, [
-    'claude://claude.ai/new?q=brief',
-    'https://claude.ai/new?q=brief',
-  ]);
+
+void test('Mac launches only the selected app and leaves browser fallback to the user', () => {
+  for (const assistant of ['chatgpt', 'claude', 'grok'] as const) {
+    const { result, opened, destination } = launcher(assistant);
+    assert.equal(result, 'attempted');
+    assert.deepEqual(opened, [destination.appUrl]);
+    assert.ok(!opened.includes(destination.browserUrl));
+  }
+  assert.match(launcher('chatgpt').opened[0], /^codex:\/\/new\?/);
+  assert.match(launcher('claude').opened[0], /^claude:\/\/claude\.ai\/new\?/);
 });
-void test('app focus or page hiding prevents a second AI browser destination from opening', () => {
-  for (const event of ['blur', 'hidden']) {
-    const f = launcher();
-    f.listeners.get(event)!();
-    f.tick();
-    assert.deepEqual(f.opened, ['claude://claude.ai/new?q=brief']);
-    assert.equal(f.listeners.size, 0);
+
+void test('an expired gesture waits for a direct click and a blocked protocol can be retried', () => {
+  const slow = launcher('claude', 'macos', false);
+  assert.equal(slow.result, 'ready');
+  assert.deepEqual(slow.opened, []);
+  const denied = launcher('claude', 'macos', true, true);
+  assert.equal(denied.result, 'blocked');
+  assert.deepEqual(denied.opened, [slow.destination.appUrl]);
+  const retry = launcher('claude');
+  assert.deepEqual(retry.opened, [slow.destination.appUrl]);
+  assert.equal(retry.result, 'attempted');
+});
+
+void test('Mac paste destinations use associated app paths without submitting the task', () => {
+  for (const [assistant, url] of [
+    ['gemini', 'https://gemini.google.com/chat'],
+    ['perplexity', 'https://www.perplexity.ai/search/'],
+    ['copilot', 'https://copilot.microsoft.com/tasks'],
+  ] as const) {
+    const { result, opened, destination } = launcher(assistant);
+    assert.equal(destination.requiresPaste, true);
+    assert.equal(result, 'attempted');
+    assert.deepEqual(opened, [url]);
+    assert.notEqual(url, destination.browserUrl);
   }
 });
-void test('missing handlers fall back once and cancelled/unmounted handoffs do not navigate later', () => {
-  const missing = launcher({ fail: true });
-  missing.tick();
-  assert.deepEqual(missing.opened, [
-    'claude://claude.ai/new?q=brief',
-    'https://claude.ai/new?q=brief',
-  ]);
-  const cancelled = launcher();
-  cancelled.stop();
-  cancelled.tick();
-  assert.deepEqual(cancelled.opened, ['claude://claude.ai/new?q=brief']);
+
+void test('other desktops retain provider links and iOS keeps its universal links', () => {
+  for (const { id } of AI_ASSISTANTS) {
+    const desktop = launcher(id, 'web');
+    assert.deepEqual(desktop.opened, [desktop.destination.appUrl ?? desktop.destination.browserUrl]);
+    const mobile = launcher(id, 'ios', false);
+    assert.equal(mobile.result, 'navigated');
+    assert.deepEqual(mobile.opened, [mobile.destination.mobileAppUrl]);
+  }
 });
+
+void test('AI Studio remains browser-only, even after a slow response', () => {
+  const { result, opened, destination } = launcher('gemini_ai_studio', 'macos', false);
+  assert.equal(result, 'navigated');
+  assert.deepEqual(opened, [destination.browserUrl]);
+});
+
 
 void test('all seven choices are accepted and update only the shared preference', () => {
   const original = initialWorkspace().settings;
@@ -171,31 +172,4 @@ void test('all seven choices are accepted and update only the shared preference'
   for (const { id } of AI_ASSISTANTS) {
     assert.deepEqual(settingsInput({ aiAssistant: id }, original), { ...original, aiAssistant: id });
   }
-});
-void test('universal app links navigate once and leave OS fallback to the same provider', () => {
-  for (const id of ['copilot'] as const) {
-    const destination = assistantDestination('Full task + webhook', id);
-    const opened: string[] = [];
-    const stop = launchAssistant(destination, {
-      open: (url) => opened.push(url),
-      listen: () => { throw new Error('Universal links must not install fallback listeners'); },
-      schedule: () => { throw new Error('Universal links must not schedule duplicate navigation'); },
-    });
-    stop();
-    assert.deepEqual(opened, [destination.appUrl]);
-  }
-});
-
-void test('AI Studio opens only its prefilled browser destination without an app attempt', () => {
-  const destination = assistantDestination('Full task + café\nExact brief', 'gemini_ai_studio');
-  const opened: string[] = [];
-  const stop = launchAssistant(destination, {
-    open: url => opened.push(url),
-    listen: () => { throw new Error('Browser-only destination must not listen for app focus'); },
-    schedule: () => { throw new Error('Browser-only destination must not schedule app fallback'); },
-  });
-  stop();
-  assert.deepEqual(opened, [destination.browserUrl]);
-  assert.equal(destination.requiresPaste, false);
-  assert.equal(destination.browserPrefillsPrompt, true);
 });
