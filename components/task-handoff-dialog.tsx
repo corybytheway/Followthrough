@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { AI_ASSISTANTS, type AIAssistant } from '@/lib/ai-assistant';
+import type { LaunchTarget } from '@/lib/assistant-launch';
 
 export function AssistantChooser({ onSelect, onCancel }: {
   onSelect: (assistant: AIAssistant) => void;
@@ -30,9 +31,10 @@ export function AssistantChooser({ onSelect, onCancel }: {
   );
 }
 
-export function TaskHandoffDialog({ prompt, open, onOpenChange, destination, onContinue, initiallyCopied }: {
+export function TaskHandoffDialog({ prompt, open, onOpenChange, destination, target, onContinue, initiallyCopied }: {
   prompt: string;
   destination: { name: string; browserPrefillsPrompt?: boolean };
+  target: LaunchTarget;
   onContinue: () => void;
   initiallyCopied: boolean;
   open: boolean;
@@ -82,7 +84,9 @@ export function TaskHandoffDialog({ prompt, open, onOpenChange, destination, onC
         </DialogHeader>
         {!copied && <Textarea ref={brief} aria-label="Full task details" value={prompt} readOnly className="min-h-64 max-h-[50vh] text-xs" />}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" disabled={busy} onClick={() => void continueToAssistant()}>Open {destination.name}</Button>
+          <Button type="button" disabled={busy} onClick={() => void continueToAssistant()}>
+            {target === 'browser' ? 'Open in browser' : `Open ${destination.name}`}
+          </Button>
           {!copied && <Button type="button" disabled={busy} variant="outline" onClick={() => void copy()}>Copy task details</Button>}
         </div>
         <p role="status">{message}</p>

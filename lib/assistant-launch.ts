@@ -32,6 +32,30 @@ export async function readHandoffResponse(
 }
 
 type Destination = ReturnType<typeof assistantDestination>;
+export type LaunchTarget = 'app' | 'browser';
+
+// The first copy needs confirmation. A retry already has a chosen destination,
+// but the user may have copied something else since the previous attempt.
+export async function preparePasteHandoff(
+  prompt: string,
+  action: 'initial' | LaunchTarget,
+  signal: AbortSignal,
+  write = (text: string) => navigator.clipboard.writeText(text),
+) {
+  if (signal.aborted) return null;
+  let copied = false;
+  try {
+    await write(prompt);
+    copied = true;
+  } catch {
+    // The dialog provides the full brief for manual copying.
+  }
+  if (signal.aborted) return null;
+  const target: LaunchTarget = action === 'browser' ? 'browser' : 'app';
+  if (action === 'initial' || !copied) return { kind: 'copy', copied, target } as const;
+  return { kind: 'open', target } as const;
+}
+
 type LaunchEnvironment = {
   platform: ReturnType<typeof assistantPlatform>;
   active: boolean;

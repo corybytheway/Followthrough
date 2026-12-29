@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AI_ASSISTANTS, aiAssistant, assistantDestination, assistantNeedsPaste } from '../lib/ai-assistant';
-import { launchAssistant } from '../lib/assistant-launch';
+import { launchAssistant, preparePasteHandoff } from '../lib/assistant-launch';
 import { initialWorkspace } from '../lib/model';
 import { settingsInput } from '../lib/validation';
 import {
@@ -133,6 +133,43 @@ void test('an expired gesture waits for a direct click and a blocked protocol ca
   const retry = launcher('claude');
   assert.deepEqual(retry.opened, [slow.destination.appUrl]);
   assert.equal(retry.result, 'attempted');
+});
+
+void test('paste handoffs confirm once and restore the entire brief before either retry', async () => {
+  const prompt = 'Fictional task ⚡ + café. '.repeat(400) + 'End of task';
+  const { signal } = new AbortController();
+  let clipboard = '';
+  const write = async (text: string) => { clipboard = text; };
+  assert.deepEqual(await preparePasteHandoff(prompt, 'initial', signal, write), {
+    kind: 'copy', copied: true, target: 'app',
+  });
+  for (const target of ['app', 'browser'] as const) {
+    clipboard = 'unrelated text';
+    const next = await preparePasteHandoff(prompt, target, signal, write);
+    assert.equal(clipboard, prompt);
+    assert.deepEqual(next, { kind: 'open', target });
+  }
+});
+
+void test('clipboard denial keeps the chosen retry destination for manual copying', async () => {
+  const { signal } = new AbortController();
+  const denied = async () => { throw new Error('Clipboard denied'); };
+  for (const target of ['app', 'browser'] as const) {
+    assert.deepEqual(await preparePasteHandoff('Task', target, signal, denied), {
+      kind: 'copy', copied: false, target,
+    });
+  }
+});
+
+void test('dismissing a pending clipboard write cancels the launch and any further copies', async () => {
+  const controller = new AbortController();
+  let writes = 0;
+  const write = async () => { writes++; };
+  const pending = preparePasteHandoff('Task', 'app', controller.signal, write);
+  controller.abort();
+  assert.equal(await pending, null);
+  assert.equal(await preparePasteHandoff('Task', 'browser', controller.signal, write), null);
+  assert.equal(writes, 1);
 });
 
 void test('Mac paste destinations use associated app paths without submitting the task', () => {

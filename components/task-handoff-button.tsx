@@ -9,16 +9,31 @@ import {
 } from '@/components/task-handoff-dialog';
 import { Button } from '@/components/ui/button';
 import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
-import { launchAssistant, readHandoffResponse } from '@/lib/assistant-launch';
+import {
+  launchAssistant,
+  preparePasteHandoff,
+  readHandoffResponse,
+  type LaunchTarget,
+} from '@/lib/assistant-launch';
 
-type Destination = ReturnType<typeof assistantDestination>;
+type PreparedHandoff = {
+  destination: ReturnType<typeof assistantDestination>;
+  prompt: string;
+  signal: AbortSignal;
+};
 type Stage =
   | { kind: 'choose' | 'preparing' }
   | { kind: 'error'; message: string }
-  | { kind: 'copy'; destination: Destination; prompt: string; copied: boolean }
+  | {
+      kind: 'copy';
+      handoff: PreparedHandoff;
+      copied: boolean;
+      target: LaunchTarget;
+    }
   | {
       kind: 'launch';
-      destination: Destination;
+      handoff: PreparedHandoff;
+      refreshing?: boolean;
       result: 'attempted' | 'ready' | 'blocked';
     };
 
@@ -44,11 +59,23 @@ export function TaskHandoffButton({
 
   useEffect(() => () => request.current?.abort(), []);
 
-  function open(destination: Destination) {
+  function dismiss() {
+    request.current?.abort();
+    setStage(null);
+  }
+
+  function open(handoff: PreparedHandoff, target: LaunchTarget) {
+    if (handoff.signal.aborted) return;
+    const { destination } = handoff;
     try {
+      if (target === 'browser') {
+        window.location.assign(destination.browserUrl);
+        setStage(null);
+        return;
+      }
       const result = launchAssistant(destination);
       setStage(
-        result === 'navigated' ? null : { kind: 'launch', destination, result },
+        result === 'navigated' ? null : { kind: 'launch', handoff, result },
       );
     } catch {
       setStage({
@@ -56,6 +83,25 @@ export function TaskHandoffButton({
         message: `Could not open ${destination.name}. Try again.`,
       });
     }
+  }
+
+  async function launch(
+    handoff: PreparedHandoff,
+    action: 'initial' | LaunchTarget,
+  ) {
+    if (!handoff.destination.requiresPaste) {
+      open(handoff, action === 'browser' ? 'browser' : 'app');
+      return;
+    }
+    if (stage?.kind === 'launch') setStage({ ...stage, refreshing: true });
+    const next = await preparePasteHandoff(
+      handoff.prompt,
+      action,
+      handoff.signal,
+    );
+    if (!next) return;
+    if (next.kind === 'copy') setStage({ ...next, handoff });
+    else open(handoff, next.target);
   }
 
   async function prepare(assistant?: AIAssistant) {
@@ -96,19 +142,7 @@ export function TaskHandoffButton({
         handoff.prompt,
         handoff.assistant,
       );
-      if (!destination.requiresPaste) {
-        open(destination);
-        return;
-      }
-      let copied = false;
-      try {
-        await navigator.clipboard.writeText(handoff.prompt);
-        copied = true;
-      } catch {
-        /* The dialog offers manual copying. */
-      }
-      if (!signal.aborted)
-        setStage({ kind: 'copy', destination, prompt: handoff.prompt, copied });
+      await launch({ destination, prompt: handoff.prompt, signal }, 'initial');
     } catch (error) {
       if (!signal.aborted)
         setStage({
@@ -122,7 +156,8 @@ export function TaskHandoffButton({
   }
 
   if (stage?.kind === 'launch') {
-    const { destination, result } = stage;
+    const { handoff, result, refreshing } = stage;
+    const { destination } = handoff;
     return (
       <div className="grid gap-2">
         <div className="flex items-center justify-between gap-2">
@@ -138,7 +173,7 @@ export function TaskHandoffButton({
             variant="ghost"
             size="icon-sm"
             aria-label="Dismiss launch options"
-            onClick={() => setStage(null)}
+            onClick={dismiss}
           >
             <X />
           </Button>
@@ -147,8 +182,8 @@ export function TaskHandoffButton({
           <Button
             type="button"
             className="do-task-button grow"
-            disabled={saving}
-            onClick={() => open(destination)}
+            disabled={saving || refreshing}
+            onClick={() => void launch(handoff, 'app')}
           >
             Open {destination.name}
           </Button>
@@ -156,8 +191,8 @@ export function TaskHandoffButton({
             type="button"
             className="grow"
             variant="outline"
-            disabled={saving}
-            onClick={() => window.location.assign(destination.browserUrl)}
+            disabled={saving || refreshing}
+            onClick={() => void launch(handoff, 'browser')}
           >
             Open in browser
           </Button>
@@ -198,18 +233,14 @@ export function TaskHandoffButton({
       {stage?.kind === 'copy' && (
         <TaskHandoffDialog
           open
-          prompt={stage.prompt}
-          destination={stage.destination}
+          prompt={stage.handoff.prompt}
+          destination={stage.handoff.destination}
+          target={stage.target}
           initiallyCopied={stage.copied}
           onOpenChange={(visible) => {
-            if (!visible) {
-              request.current?.abort();
-              setStage(null);
-            }
+            if (!visible) dismiss();
           }}
-          onContinue={() => {
-            if (!request.current?.signal.aborted) open(stage.destination);
-          }}
+          onContinue={() => open(stage.handoff, stage.target)}
         />
       )}
     </>
