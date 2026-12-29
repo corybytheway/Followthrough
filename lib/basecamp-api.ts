@@ -2,7 +2,21 @@
 import { InputError } from './validation';
 
 export type Account = { id: string; name: string };
-export type Board = { id: string; projectId: string; name: string };
+export type Board = {
+  id: string;
+  projectId: string;
+  name: string;
+  title: string;
+};
+export type PreferredBoard = {
+  accountId: string;
+  boardId: string;
+  projectId: string;
+  name: string;
+  column: string;
+};
+export const isIOSApp = (name: string) =>
+  name.trim().replace(/\s+/g, ' ').toLowerCase() === 'ios app';
 export type Destination = {
   accountId: string;
   projectId: string;
@@ -13,7 +27,11 @@ export type Tokens = {
   refresh: string;
   expires: number;
 };
-export type Credentials = Tokens & { accounts: Account[]; identity: string };
+export type Credentials = Tokens & {
+  accounts: Account[];
+  identity: string;
+  preferred?: PreferredBoard;
+};
 export type App = { clientId: string; clientSecret: string; callback: string };
 type Recording = { id: number; title: string; type: string; status: string };
 export type Card = Recording & {
@@ -226,12 +244,13 @@ export class Basecamp {
         .map((board) => ({
           id: id(board.id),
           projectId: id(p.id),
+          title: board.title,
           name: p.name + ' · ' + board.title,
         })),
     );
   }
 
-  async destination(boardId: string) {
+  async destination(boardId: string, iosTriage = false) {
     const response = await request(
       this.base + 'card_tables/' + id(boardId) + '.json',
       {},
@@ -250,12 +269,23 @@ export class Basecamp {
     const open = table.lists.filter(
       (l) => l.status === 'active' && l.type === 'Kanban::Column',
     );
-    const column =
-      open.find((l) => l.title.trim().toLowerCase() === 'upcoming') ??
-      table.lists.find(
-        (l) => l.status === 'active' && l.type === 'Kanban::Triage',
-      ) ??
-      open[0];
+    const triage = table.lists.find(
+      (l) => l.status === 'active' && l.type === 'Kanban::Triage',
+    );
+    if (iosTriage && !isIOSApp(table.title))
+      throw new InputError('Choose the iOS App Card Table for this workspace.');
+    const namedTriage = open.filter(
+      (l) => l.title.trim().toLowerCase() === 'triage',
+    );
+    const column = iosTriage
+      ? (triage ?? (namedTriage.length === 1 ? namedTriage[0] : undefined))
+      : (open.find((l) => l.title.trim().toLowerCase() === 'upcoming') ??
+        triage ??
+        open[0]);
+    if (iosTriage && !column)
+      throw new InputError(
+        'The iOS App table needs an active Triage column. No card was sent.',
+      );
     if (!column) throw new InputError('The Card Table has no open column.');
     return {
       projectId: id(table.bucket.id),

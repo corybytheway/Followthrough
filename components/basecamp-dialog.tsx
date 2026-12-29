@@ -26,6 +26,8 @@ import type { Task } from '@/lib/model';
 type Preview = Awaited<ReturnType<typeof planCard>>['preview'];
 type Status = {
   configured: boolean;
+  canSetUp?: boolean;
+  iosTriage?: boolean;
   accounts: Account[];
   defaultAccount?: string;
   defaultBoard?: string;
@@ -306,7 +308,18 @@ function BasecampDialog({
         )}
         {status && !status.configured && (
           <p className="text-sm">
-            Basecamp hasn’t been set up on the Followthrough server yet.
+            {status.canSetUp ? (
+              <a
+                href="/settings/basecamp"
+                className="underline"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Set up Basecamp
+              </a>
+            ) : (
+              'Basecamp hasn’t been set up on the Followthrough server yet.'
+            )}
           </p>
         )}
         {status?.configured && !connected && (
@@ -391,8 +404,13 @@ function BasecampDialog({
                 </label>
                 {!boards.length && !busy && !error && (
                   <p className="text-sm">
-                    No enabled Card Tables found for this account.
+                    {status?.iosTriage
+                      ? 'No iOS App Card Table found. Check the account and project access.'
+                      : 'No enabled Card Tables found for this account.'}
                   </p>
+                )}
+                {!!boards.length && status?.iosTriage && (
+                  <p className="text-sm">New cards go to Triage.</p>
                 )}
               </>
             )}

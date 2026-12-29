@@ -60,6 +60,7 @@ function fixture(t: TestContext) {
     CALENDAR_ENCRYPTION_KEY: 'ed'.repeat(32),
     BASECAMP_CLIENT_ID: 'client',
     BASECAMP_CLIENT_SECRET: 'private',
+    CALENDAR_BACKGROUND_OWNER_ID: '',
   };
   const retained: Promise<unknown>[] = [];
   const deps: Record<string, unknown> = {
@@ -243,7 +244,7 @@ function fixture(t: TestContext) {
           id: 10,
           name: 'Demo',
           dock: [
-            { id: 4, title: 'iOS', name: 'kanban_board', enabled: true },
+            { id: 4, title: board.title, name: 'kanban_board', enabled: true },
             { id: 9, name: 'kanban_board', enabled: false },
           ],
         },
@@ -262,6 +263,7 @@ function fixture(t: TestContext) {
     }
     if (
       path === 'card_tables/lists/3/cards.json' ||
+      path === 'card_tables/lists/2/cards.json' ||
       (path === 'card_tables/cards/5.json' && method === 'PUT')
     ) {
       Object.assign(card, payload);
@@ -326,6 +328,7 @@ function fixture(t: TestContext) {
   }
   return {
     db,
+    backend,
     workspace,
     task,
     card,
@@ -342,6 +345,80 @@ function fixture(t: TestContext) {
     env,
   };
 }
+
+void test('only the original workspace can register the encrypted Basecamp client from the signed-in website', async (t) => {
+  const f = fixture(t);
+  f.env.CALENDAR_BACKGROUND_OWNER_ID = owner;
+  f.env.BASECAMP_CLIENT_ID = '';
+  f.env.BASECAMP_CLIENT_SECRET = '';
+  const input = {
+    action: 'register',
+    clientId: 'sample-app-registration',
+    clientSecret: 'fictional-client-secret',
+  };
+  await assert.rejects(f.backend.basecampResponse('other', input, true), {
+    status: 403,
+  });
+  await assert.rejects(f.backend.basecampResponse(owner, input, false));
+  const reply = (await (
+    await f.backend.basecampResponse(owner, input, true)
+  ).json()) as { authorizeUrl: string };
+  assert.equal(
+    new URL(reply.authorizeUrl).searchParams.get('client_id'),
+    input.clientId,
+  );
+  assert.equal(
+    new URL(reply.authorizeUrl).searchParams.get('redirect_uri'),
+    'https://followthrough.link/api/basecamp/callback',
+  );
+  assert.equal(await f.connection.configured('other'), false);
+  assert.equal(await f.connection.configured(owner), true);
+  const result = await (
+    await f.backend.basecampResponse(owner, { action: 'connection' }, true)
+  ).text();
+  const row = f.db
+    .prepare('SELECT registration FROM basecamp_connections')
+    .get();
+  assert.match(String(row?.registration), /^v1\./);
+  assert.doesNotMatch(
+    result + JSON.stringify(row),
+    /sample-app-registration|fictional-client-secret/,
+  );
+  await f.call('disconnect');
+  assert.equal(await f.connection.configured(owner), false);
+});
+
+void test('the original workspace finds iOS App on connect and sends new cards to native Triage even with Upcoming present', async (t) => {
+  const f = fixture(t);
+  f.env.CALENDAR_BACKGROUND_OWNER_ID = owner;
+  f.board.title = 'iOS App';
+  await f.connect();
+  assert.equal((await f.call('status')).defaultBoard, '4');
+  assert.equal((await f.call('preview')).preview.column, 'Triage');
+  assert.ok(f.attempts.every((x) => x.method === 'GET'));
+  await f.send();
+  assert.equal(
+    f.attempts.find((x) => x.method === 'POST')?.path,
+    'card_tables/lists/2/cards.json',
+  );
+  const existing = await f.call('preview', { cardUrl });
+  assert.equal(existing.preview.column, 'Doing');
+});
+
+void test('missing Triage or a different table cannot silently send a new iOS App card to Upcoming', async (t) => {
+  const f = fixture(t);
+  f.env.CALENDAR_BACKGROUND_OWNER_ID = owner;
+  await f.connect();
+  assert.deepEqual((await f.call('boards')).boards, []);
+  await assert.rejects(f.call('preview'), /iOS App/);
+  f.board.title = 'iOS App';
+  f.board.lists[1].status = 'archived';
+  await assert.rejects(f.call('preview'), /Triage/);
+  assert.ok(f.attempts.every((x) => x.method === 'GET'));
+  await f.send({ cardUrl });
+  assert.equal(f.card.parent.title, 'Doing');
+  assert.ok(!f.attempts.some((x) => x.path.includes('/lists/')));
+});
 
 void test('OAuth is single use and owner scoped, stores encrypted refresh tokens, and limits pagination to the account', async (t) => {
   const f = fixture(t);
@@ -372,7 +449,7 @@ void test('OAuth is single use and owner scoped, stores encrypted refresh tokens
   assert.doesNotMatch(String(row.credentials), /secret-access|initial-refresh/);
   f.controls.expires = 3600;
   assert.deepEqual((await f.call('boards')).boards, [
-    { id: '4', name: 'Demo · iOS', projectId: '10' },
+    { id: '4', name: 'Demo · iOS', projectId: '10', title: 'iOS' },
   ]);
   assert.equal(
     (await f.connection.storedCredentials(owner))?.refresh,

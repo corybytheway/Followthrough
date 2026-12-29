@@ -1,15 +1,20 @@
 // Created by Cory McCabe
 import { env } from 'cloudflare:workers';
-import { Basecamp, cardUrl, id } from './basecamp-api';
+import { Basecamp, cardUrl, id, isIOSApp } from './basecamp-api';
 import { linkTarget, planCard, sendCard } from './basecamp-send';
 import {
   access,
+  callbackURL,
   configured,
   conflict,
   disconnectBasecamp,
+  findPreferredBoard,
+  ownerSetupAllowed,
   readLink,
+  registerClient,
   startBasecamp,
   storedCredentials,
+  usesIOSTriage,
   withBasecampLock,
 } from './basecamp-store';
 import { checkCard } from './basecamp-sync';
@@ -28,10 +33,12 @@ async function status(owner: string, taskId: string, project: string | null) {
           .first<{ account_id: string; board_id: string }>()
       : null;
   return {
-    configured: configured(),
+    configured: await configured(owner),
+    canSetUp: ownerSetupAllowed(owner),
+    iosTriage: usesIOSTriage(owner),
     accounts: credentials?.accounts ?? [],
-    defaultAccount: last?.account_id,
-    defaultBoard: last?.board_id,
+    defaultAccount: credentials?.preferred?.accountId ?? last?.account_id,
+    defaultBoard: credentials?.preferred?.boardId ?? last?.board_id,
     link: link
       ? {
           url: link.card_id ? cardUrl(linkTarget(link)) : null,
@@ -58,16 +65,50 @@ async function activeTask(owner: string, taskId: string, stamp: unknown) {
   return task;
 }
 
-async function dispatch(owner: string, input: Record<string, unknown>) {
+async function dispatch(
+  owner: string,
+  input: Record<string, unknown>,
+  web: boolean,
+) {
   const action = input.action;
+  if (web && action === 'connection') {
+    const credentials = await storedCredentials(owner);
+    return {
+      canSetUp: ownerSetupAllowed(owner),
+      configured: await configured(owner),
+      callback: callbackURL(),
+      connected: !!credentials,
+      iosTriage: usesIOSTriage(owner),
+      destination: credentials?.preferred,
+    };
+  }
+  if (web && action === 'register') {
+    await registerClient(owner, input);
+    return { authorizeUrl: await startBasecamp(owner) };
+  }
+  if (web && action === 'verifyBoard') {
+    return {
+      destination: await findPreferredBoard(owner, await access(owner)),
+    };
+  }
   if (action === 'connect') return { authorizeUrl: await startBasecamp(owner) };
   if (action === 'disconnect') {
     await disconnectBasecamp(owner);
-    return { configured: configured(), accounts: [], link: null };
+    return {
+      configured: await configured(owner),
+      canSetUp: ownerSetupAllowed(owner),
+      accounts: [],
+      link: null,
+    };
   }
   if (action === 'boards') {
     const provider = new Basecamp(await access(owner), id(input.accountId));
-    return { boards: await provider.boards() };
+    const boards = await provider.boards();
+    return {
+      boards: usesIOSTriage(owner)
+        ? boards.filter((b) => isIOSApp(b.title))
+        : boards,
+    };
   }
   const taskId = text(input.taskId, 'Task ID', 100, true);
   const { workspace } = await readWorkspace(owner);
@@ -97,7 +138,13 @@ async function dispatch(owner: string, input: Record<string, unknown>) {
   if (action !== 'preview' && action !== 'send')
     throw new InputError('Choose a Basecamp action.');
   const current = await activeTask(owner, taskId, input.expectedUpdatedAt);
-  const plan = await planCard(await access(owner), current, link, input);
+  const plan = await planCard(
+    await access(owner),
+    current,
+    link,
+    input,
+    usesIOSTriage(owner),
+  );
   if (action === 'preview') return { preview: plan.preview };
   if (plan.preview.fingerprint !== input.fingerprint)
     throw conflict('The card changed. Review it again before sending.');
@@ -106,9 +153,15 @@ async function dispatch(owner: string, input: Record<string, unknown>) {
   return latest();
 }
 
-export async function basecampResponse(owner: string, raw: unknown) {
+export async function basecampResponse(
+  owner: string,
+  raw: unknown,
+  web = false,
+) {
   const input = object(raw);
-  const result = await withBasecampLock(owner, () => dispatch(owner, input));
+  const result = await withBasecampLock(owner, () =>
+    dispatch(owner, input, web),
+  );
   return Response.json(result, {
     headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
   });

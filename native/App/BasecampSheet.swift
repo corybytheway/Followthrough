@@ -33,6 +33,7 @@ struct BasecampReply: Decodable, Sendable {
     }
 
     let configured: Bool?
+    let canSetUp, iosTriage: Bool?
     let accounts, boards: [Choice]?
     let defaultAccount, defaultBoard: String?
     let authorizeUrl: URL?
@@ -144,7 +145,12 @@ struct BasecampSheet: View {
                         if let error = draft.error { Text(error).foregroundStyle(.red) }
                         if let message = draft.message { Text(message).foregroundStyle(.secondary) }
                         if draft.status?.configured == false {
-                            Text("Basecamp hasn’t been set up on the Followthrough server yet.")
+                            if draft.status?.canSetUp == true {
+                                Link("Set up Basecamp", destination: URL(string: APIClient.liveServer + "/settings/basecamp")!)
+                                Text("Use the same Followthrough account in your browser. Return here and refresh the connection after approving access.")
+                            } else {
+                                Text("Basecamp hasn’t been set up on the Followthrough server yet.")
+                            }
                         } else if draft.status != nil && !draft.connected {
                             Text("Connect your account to create a card or fill in one your team already started.")
                         }
@@ -225,7 +231,7 @@ struct BasecampSheet: View {
             if scenePhase == .active && draft.connecting { run("status") }
         }
         #if os(macOS)
-        .frame(width: 490, height: 560)
+        .frame(width: 490, height: 600)
         #endif
     }
 
@@ -269,7 +275,9 @@ private struct BasecampDestination: View {
                     ForEach(draft.boards) { Text($0.name).tag($0.id) }
                 }
                 if draft.boards.isEmpty && !draft.busy && draft.error == nil {
-                    Text("No enabled Card Tables found for this account.").foregroundStyle(.secondary)
+                    Text(draft.status?.iosTriage == true ? "No iOS App Card Table found. Check the account and project access." : "No enabled Card Tables found for this account.").foregroundStyle(.secondary)
+                } else if draft.status?.iosTriage == true {
+                    Text("New cards go to Triage.").foregroundStyle(.secondary)
                 }
             }
         }

@@ -4,7 +4,6 @@ import { Basecamp, ProviderError, type Credentials } from './basecamp-api';
 import { linkTarget } from './basecamp-send';
 import {
   access,
-  configured,
   readLink,
   withBasecampLock,
   type Link,
@@ -85,7 +84,6 @@ export async function checkCard(
 // The existing private timer fires even for workspaces without a connected
 // calendar. Bound provider requests and rotate by the oldest due check.
 export async function checkBasecampLinks() {
-  if (!configured()) return;
   const { results } = await env.DB.prepare(
     "SELECT owner_id,task_id FROM basecamp_links WHERE phase='linked' AND next_check<=? ORDER BY next_check,linked_at LIMIT 12",
   )

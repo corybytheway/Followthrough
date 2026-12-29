@@ -14,10 +14,10 @@ export async function GET(request: Request) {
   try {
     const owner = await requireOwner(request);
     await finishBasecamp(owner, new URL(request.url).searchParams);
-    return new Response(
-      'Basecamp connected. Return to Followthrough and refresh the connection.',
-      { headers },
-    );
+    return new Response(null, {
+      status: 303,
+      headers: { ...headers, Location: '/settings/basecamp' },
+    });
   } catch (error) {
     return new Response(
       error instanceof InputError

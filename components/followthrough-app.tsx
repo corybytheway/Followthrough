@@ -2307,6 +2307,7 @@ function SettingsPanel({
         <CalendarSettings />
         <SuggestionSettings />
         <OpenAISettings />
+        {state.integrations.basecampAvailable && <a href="/settings/basecamp" className="underline">Basecamp settings</a>}
         {state.integrations.emailSetupAvailable && <EmailCaptureSettings />}
         <div className="settings-card">
           <MessageSquare />

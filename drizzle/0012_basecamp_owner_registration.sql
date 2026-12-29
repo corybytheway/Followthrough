@@ -1,0 +1,1 @@
+ALTER TABLE `basecamp_connections` ADD `registration` text;

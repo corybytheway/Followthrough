@@ -7,6 +7,7 @@ export async function POST(request: Request) {
     return await basecampResponse(
       await requireOwner(request, true),
       await jsonBody(request),
+      true,
     );
   } catch (error) {
     return fail(error);

@@ -182,6 +182,7 @@ export const codexJobs = sqliteTable(
 // Basecamp credentials never travel with the planning document or task exports.
 export const basecampConnections = sqliteTable('basecamp_connections', {
   ownerId: text('owner_id').primaryKey(),
+  registration: text('registration'),
   credentials: text('credentials'),
   stateHash: text('state_hash'),
   stateExpires: integer('state_expires'),

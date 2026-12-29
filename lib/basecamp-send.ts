@@ -41,6 +41,7 @@ export async function planCard(
   task: Task,
   link: Link | null,
   input: Record<string, unknown>,
+  iosTriage = false,
 ) {
   const existing = input.cardUrl
     ? parseCardUrl(text(input.cardUrl, 'Card URL', 2000, true))
@@ -60,7 +61,17 @@ export async function planCard(
   const provider = new Basecamp(credentials, accountId);
   const account = credentials.accounts.find((a) => a.id === accountId)!.name;
   const boardId = existing ? null : id(input.boardId);
-  const board = boardId ? await provider.destination(boardId) : null;
+  const board = boardId ? await provider.destination(boardId, iosTriage) : null;
+  if (
+    iosTriage &&
+    board &&
+    credentials.preferred?.boardId === boardId &&
+    (accountId !== credentials.preferred.accountId ||
+      board.projectId !== credentials.preferred.projectId)
+  )
+    throw conflict(
+      'The iOS App board moved. Check its project in Basecamp settings.',
+    );
   const card = existing ? (await provider.card(existing))!.card : null;
   if (card?.completed)
     throw new InputError(
