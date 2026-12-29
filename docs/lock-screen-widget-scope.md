@@ -7,7 +7,7 @@ This task defines the first release scope for two Followthrough surfaces on iPho
 | Entry | Type | Placement |
 | --- | --- | --- |
 | **Up Next** | Rectangular WidgetKit accessory (`accessoryRectangular`) | Lock Screen widget gallery on iPhone and iPad |
-| **Capture Task** | WidgetKit control button | Control Center on iPhone and iPad, plus direct Lock Screen placement wherever the system offers it |
+| **Open Task Editor** | WidgetKit control button | Control Center on iPhone and iPad, plus direct Lock Screen placement wherever the system offers it |
 
 The user adds each entry through the corresponding system gallery. Apple supports rectangular Lock Screen widgets and system controls on both device families. [Rectangular widgets](https://developer.apple.com/documentation/widgetkit/widgetfamily/accessoryrectangular) · [Controls](https://developer.apple.com/documentation/widgetkit/controls-collection)
 
@@ -19,9 +19,11 @@ Use the cached preview and task link as starting points. The existing “Your ne
 
 ## Capture Task
 
-The **Capture Task** control opens Followthrough with the same editor and keyboard as the New task button. Unlock the device if required. No capture notification permission or extra shortcut is needed. A pending launch waits for sign-in. Opening capture preserves the current page and any unfinished draft. Only submitting the editor adds a task.
+For text entry over the current app, add Apple’s **Run Shortcut** control to Control Center or the Lock Screen. Tap **Choose** and select **Followthrough → Capture task**, or choose the same saved shortcut used for Back Tap. On an existing setup, replace the Followthrough control in each location. Remove any **Go to Home Screen** action from older saved shortcuts. [Control Center setup](https://support.apple.com/guide/shortcuts/run-shortcuts-from-control-center-apd06a9201d4/ios)
 
-The built-in **Capture a task** shortcut opens this editor when its input is blank. For Back Tap, assign a shortcut containing this action with the text field empty. Remove any **Go to Home Screen** action from previously customized copies. Workflows that pass typed or dictated text still save it directly in the background.
+Shortcuts asks for the required text before running the action. A workflow that supplies text skips the prompt. Followthrough saves through the existing queue without opening a scene. On iOS 27 or later, a confirmed visual save uses the system checkmark. Voice-only sessions retain spoken results. An offline save still reports that it is waiting to sync.
+
+The separate **Open Task Editor** control keeps the original WidgetKit control identifier. It opens Followthrough and waits for the signed-in scene, preserving drafts and the current page. WidgetKit buttons cannot collect a missing parameter like Shortcuts can. [WidgetKit interaction model](https://developer.apple.com/documentation/widgetkit/adding-interactivity-to-widgets-and-live-activities)
 
 The old long-press prompt, delegate, receipt delivery and settings are commented out in [the control](../native/Shared/ControlCaptureIntent.swift), [shortcut and delegate code](../native/Shared/CaptureIntent.swift), [app](../native/App/FollowthroughApp.swift), [store](../native/App/WorkspaceStore.swift), and [settings](../native/App/SettingsView.swift). The notification extension and its supporting types remain in the project for restoration.
 
@@ -33,6 +35,6 @@ Circular and inline accessories, Live Activities, and new Mac and Apple Watch su
 
 - On a physical iPhone and iPad, add both entries from their respective galleries. Confirm direct Lock Screen control placement on supported configurations and launch from Control Center with the device already unlocked.
 - Verify that Up Next shows the task name and opens the correct task after unlocking. Check the empty workspace, no usable snapshot, offline snapshot, and a task removed since the last sync. When iOS hides private widget content, check that the display and VoiceOver use generic status.
-- Launch **Capture Task** from Control Center and the Lock Screen with Followthrough open, in the background and terminated. Check the keyboard and editable field after unlock. Cancel authentication and confirm no task is submitted.
-- Repeat with **Capture a task** from Shortcuts and the same shortcut assigned to Back Tap. Start from another app and check for a direct transition without a Home Screen action, notification prompt or banner. Check that a supplied text value still saves once in the background.
+- Run **Capture task** from Control Center and the Lock Screen via **Run Shortcut**, then from Shortcuts and Back Tap. Start in another app with Followthrough suspended and terminated. Confirm that the text field appears with the keyboard, the host app stays in front, Cancel sends nothing and Done saves once. Verify no Home Screen action, notification, or second confirmation on iOS 27.
+- Verify **Open Task Editor** separately with Followthrough open, in the background and terminated. Check focus after unlock, dismissal back to task details and that canceling authentication submits nothing.
 - In a test workspace, verify draft preservation, cancellation, a single save and reopening after the success receipt. Check that capture still works with notifications disabled.

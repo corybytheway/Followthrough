@@ -106,10 +106,10 @@ struct CaptureTaskControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.ethos.followthrough.capture-task") {
             ControlWidgetButton(action: ControlCaptureIntent()) {
-                Label("Capture Task", image: "FollowthroughMark")
+                Label("Open Task Editor", image: "FollowthroughMark")
             }
         }
-        .displayName("Capture Task")
-        .description("Open Followthrough to type or dictate a new task.")
+        .displayName("Open Task Editor")
+        .description("Open Followthrough. To type without switching apps, use Run Shortcut and choose Followthrough’s Capture task.")
     }
 }

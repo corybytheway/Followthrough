@@ -18,7 +18,7 @@ The Apple apps are written in **Swift and SwiftUI**, with platform-specific navi
 | --- | --- |
 | **iPhone · iOS** | Native tabs for Today, Tasks, Projects, and Settings; quick task capture; search; and project and task editing. |
 | **Mac · macOS** | A native sidebar, project navigation, keyboard shortcuts, and a menu-bar panel for your next task and quick capture. Use **⌘N** to capture and **⌘R** to sync while in the app. |
-| **Apple Shortcuts & Siri** | On iPhone and iPad, **Capture a task** opens the editor when run without text. Workflows like **Talk or Type** can pass text directly to save in the background. |
+| **Apple Shortcuts & Siri** | Use **Capture a task** to type or dictate without switching apps. Workflows like **Talk or Type** can also pass text directly. |
 | **iPhone Action Button** | Assign the **Followthrough Talk or Type** workflow to the Action Button on a supported iPhone. |
 | **Apple Watch** | Capture directly in the Watch app using Apple’s dictation or text entry, with a durable queue that syncs through the paired iPhone’s signed-in workspace. |
 | **Share extension · iOS** | Send text and links to Followthrough from another app's share sheet. |
@@ -41,11 +41,13 @@ Calendar availability integrations include Google Calendar, Apple/iCloud Calenda
 
 ### Native app action
 
-The Swift apps expose **Capture a task** through App Intents. Installing the app makes this action available in Shortcuts, along with Siri phrases such as “Capture a task in Followthrough” and “Add a task to Followthrough.” On iPhone and iPad, leave the task text blank to open Followthrough with the keyboard ready. The **Capture Task** control in Control Center and on the Lock Screen opens the same editor.
+**Capture a task** asks for text in Shortcuts. Type or dictate, then tap **Done**. Followthrough saves the request in the background. Canceling submits nothing. Workflows can also supply text directly. Offline requests stay on the device for retry.
 
-For Back Tap, save a shortcut with just the **Capture a task** action and leave its input blank. Assign it in **Settings → Accessibility → Touch → Back Tap**. If your shortcut already contains **Go to Home Screen**, remove that step.
+- **Control Center** — Add Apple’s **Run Shortcut** control, tap **Choose**, and select **Followthrough → Capture task**. You can also select your existing Back Tap shortcut. [Apple’s setup guide](https://support.apple.com/guide/shortcuts/run-shortcuts-from-control-center-apd06a9201d4/ios)
+- **Lock Screen** — Customize a bottom control, choose **Run Shortcut**, and select the same action. Unlock if prompted.
+- **Back Tap** — Assign a shortcut containing **Capture a task** in **Settings → Accessibility → Touch → Back Tap**. Leave the text field empty. Remove **Go to Home Screen** from older copies.
 
-When the action receives text, it saves to the signed-in workspace in the background and confirms the number of tasks added. Offline requests stay on the device for retry.
+Followthrough’s own **Open Task Editor** control opens the full app. If you previously added the Followthrough **Capture Task** button, replace it with **Run Shortcut** for the small text prompt. Both routes work without capture notifications.
 
 For an explicit Talk / Type choice, add the [**Followthrough Talk or Type** workflow](public/shortcuts/Followthrough%20Talk%20or%20Type.shortcut) once. It uses Apple’s **Choose from Menu**, **Dictate Text**, and **Ask for Input** actions, then passes the result to **Capture a task**. Apple Shortcuts owns the input UI and permissions; Followthrough supplies the background save. The complete menu workflow requires this one-time addition and is not installed automatically with the app. Assign it through **iPhone Settings → Action Button → Shortcut → Followthrough Talk or Type**.
 

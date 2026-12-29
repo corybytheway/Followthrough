@@ -17,7 +17,7 @@ enum CaptureDestination: String, AppEnum {
 }
 
 struct ControlCaptureIntent: OpenIntent {
-    static let title: LocalizedStringResource = "Capture Task"
+    static let title: LocalizedStringResource = "Open Task Editor"
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     static let isDiscoverable = false
     static let openAppWhenRun = true

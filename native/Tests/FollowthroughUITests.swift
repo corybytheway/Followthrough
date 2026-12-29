@@ -409,12 +409,12 @@ final class FollowthroughUITests: XCTestCase {
         return otherApp
     }
 
-    private func assertSingleCapture(_ marker: String) async throws {
+    private func assertCaptureCount(_ expected: Int, for marker: String) async throws {
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4318/__fixture/state"))
         let (data, _) = try await URLSession.shared.data(from: url)
         let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let attempts = try XCTUnwrap(state["attempts"] as? [[String: Any]])
-        XCTAssertEqual(attempts.filter { $0["source"] as? String == marker }.count, 1)
+        XCTAssertEqual(attempts.filter { $0["source"] as? String == marker }.count, expected)
     }
 
     func testDirectTaskCaptureLaunch() async throws {
@@ -451,7 +451,7 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertFalse(app.buttons["captureSubmit"].isEnabled)
         dismissCaptureByTappingOutside()
         XCTAssertTrue(app.navigationBars["Your tasks"].exists)
-        try await assertSingleCapture(marker)
+        try await assertCaptureCount(1, for: marker)
     }
 
     func testDirectCaptureKeepsTaskDetailsOpen() async throws {
@@ -477,30 +477,6 @@ final class FollowthroughUITests: XCTestCase {
     }
 
     #if canImport(AppIntentsTesting)
-    func testSavedCaptureShortcutLaunch() async throws {
-        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
-        try await prepareCaptureLaunch()
-        defer { app.terminate() }
-        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
-        // Exercise the actions that saved shortcuts can call from another app.
-        // The assignment and physical Back Tap gesture still need a real iPhone.
-        for identifier in ["CaptureTaskIntent", "TalkOrTypeTaskIntent"] {
-            switchAwayFromCapture()
-            app.terminate()
-            try await definitions.intents[identifier].makeIntent().run()
-            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
-            assertCaptureFocused()
-            record("Saved \(identifier) from another app")
-            dismissCaptureByTappingOutside()
-            switchAwayFromCapture()
-            try await definitions.intents[identifier].makeIntent(request: "  ").run()
-            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
-            assertCaptureFocused()
-            XCTAssertFalse(app.buttons["captureSubmit"].isEnabled)
-            dismissCaptureByTappingOutside()
-        }
-    }
-
     func testSuppliedShortcutTextSavesOnceInBackground() async throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
         try await prepareCaptureLaunch()
@@ -512,7 +488,7 @@ final class FollowthroughUITests: XCTestCase {
             try await definitions.intents[identifier].makeIntent(request: marker).run()
             XCTAssertEqual(otherApp.state, .runningForeground)
             XCTAssertNotEqual(app.state, .runningForeground)
-            try await assertSingleCapture(marker)
+            try await assertCaptureCount(1, for: marker)
         }
     }
     #endif
@@ -532,24 +508,42 @@ final class FollowthroughUITests: XCTestCase {
         let action = shortcuts.otherElements["Capture task"].firstMatch
         XCTAssertTrue(action.waitForExistence(timeout: 10))
 
-        // Run the published App Shortcut itself, with no URL or supplied text.
-        func runCapture(_ name: String) {
+        // iOS hosts the text field over the current app. Test the published
+        // action without requiring the user to configure Control Center first.
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let input = system.textFields.matching(
+            NSPredicate(format: "placeholderValue == %@", "What do you need to do?")
+        ).firstMatch
+        let done = system.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
+        func showPrompt(_ name: String) {
             action.tap()
-            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
-            XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
-            assertCaptureFocused()
-            record(name)
-            let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            XCTAssertFalse(system.staticTexts["Opening task capture."].exists)
+            XCTAssertTrue(input.waitForExistence(timeout: 30))
+            XCTAssertTrue(system.keyboards.firstMatch.waitForExistence(timeout: 10))
+            XCTAssertNotEqual(app.state, .runningForeground)
+            XCTAssertEqual(shortcuts.state, .runningForeground)
+            record(name, application: system)
         }
+
+        let cancelled = "Cancel shortcut \(UUID().uuidString.prefix(8))"
+        showPrompt("Shortcut over current app")
+        input.typeText(cancelled)
+        system.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(shortcuts.state, .runningForeground)
+
         app.terminate()
-        runCapture("Shortcut cold launch")
-        dismissCaptureByTappingOutside()
-        tapTab("Tasks")
-        shortcuts.activate()
-        runCapture("Shortcut background launch")
-        dismissCaptureByTappingOutside()
-        XCTAssertTrue(app.navigationBars["Your tasks"].exists)
+        let marker = "Save shortcut \(UUID().uuidString.prefix(8))"
+        showPrompt("Shortcut with Followthrough closed")
+        input.typeText(marker)
+        done.tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout: 10))
+        if #available(iOS 27.0, *) {
+            XCTAssertTrue(done.waitForNonExistence(timeout: 15))
+        }
+        XCTAssertEqual(shortcuts.state, .runningForeground)
+        XCTAssertNotEqual(app.state, .runningForeground)
+        try await assertCaptureCount(1, for: marker)
+        try await assertCaptureCount(0, for: cancelled)
     }
 
     func testSingleCaptureCardAndKeyboardPreserveCurrentPage() throws {
