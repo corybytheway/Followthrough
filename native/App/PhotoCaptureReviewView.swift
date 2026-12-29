@@ -51,6 +51,17 @@ struct PhotoCaptureReviewView: View {
                             }
                         }
                         Section("Context & supporting OCR") {
+                            if intake.imageNames?.isEmpty == false, let workspace = store.workspace, !workspace.projects.isEmpty {
+                                Picker("Project", selection: Binding(
+                                    get: { workspace.project(intake.selectedProjectID)?.id },
+                                    set: { id in store.updatePhotoCapture { $0.selectedProjectID = id } }
+                                )) {
+                                    Text("Automatic").tag(String?.none)
+                                    ForEach(workspace.projectsAlphabetically) { Text($0.name).tag(Optional($0.id)) }
+                                }
+                                .pickerStyle(.menu)
+                                .accessibilityIdentifier("photoReviewProject")
+                            }
                             TextEditor(text: Binding(get: { store.reviewingPhotoCapture?.source ?? "" }, set: { value in
                                 store.updatePhotoCapture { $0.source = value; $0.interpretation = nil; $0.interpretationWarnings = nil }
                             }))

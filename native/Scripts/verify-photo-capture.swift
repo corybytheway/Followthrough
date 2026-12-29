@@ -123,6 +123,37 @@ import UniformTypeIdentifiers
         let followthrough = FTProject(id: "ft", name: "⚡️Followthrough", shortName: "FT", aliases: ["Follow through"], description: "", color: "#35EAB1")
         let mercury = FTProject(id: "mercury", name: "Mercury Weather", shortName: "MW", aliases: [], description: "", color: "#36A2FF")
         let catalog = [mercury, followthrough]
+        precondition(PhotoDraftEvidence.projectInNote("For Photo Studio by Friday", among: projects) == projects[0])
+        precondition(PhotoDraftEvidence.projectInNote("FT, due tomorrow", among: [followthrough]) == followthrough)
+        precondition(PhotoDraftEvidence.projectInNote("Do not use Photo Studio", among: projects) == nil)
+        precondition(PhotoDraftEvidence.projectInNote("For FT and Mercury Weather", among: catalog) == nil)
+        let note = "For Followthrough, due January 18, 2027."
+        let noted = PhotoCaptureIntake.source(context: note, supportingText: text)
+        precondition(noted == note + "\n\n" + text)
+        precondition(PhotoCaptureIntake.source(context: "", supportingText: text) == text)
+        precondition(PhotoCaptureIntake.source(context: note, supportingText: "") == note)
+        let dense = PhotoCaptureIntake.source(context: "A", supportingText: String(repeating: "😀", count: 5000))
+        precondition(dense.hasPrefix("A\n\n") && dense.utf16.count == 7999 && !dense.contains("�"))
+        var pending = review
+        pending.selectedProjectID = mercury.id
+        pending.source = noted
+        try PhotoCaptureInbox.save(pending, images: [jpeg], directory: storage)
+        let retained = try PhotoCaptureInbox.load(identity: review.identity, directory: storage)
+        precondition(retained.count == 1 && retained[0].source == noted && retained[0].selectedProjectID == mercury.id)
+        precondition(retained[0].drafts == nil && retained[0].approvedInShareSheet == nil)
+        var inferred = PhotoTaskDraft.basic()
+        inferred.projectId = followthrough.id
+        var resumed = retained[0]
+        resumed.drafts = [inferred, .basic()]
+        let overrides = resumed.drafts(assigning: mercury.id)
+        precondition(overrides.map(\.projectId) == [mercury.id, mercury.id])
+        precondition(resumed.drafts(assigning: nil).map(\.projectId) == [followthrough.id, nil])
+        resumed.applySelectedProject(from: [followthrough])
+        precondition(resumed.drafts?.map(\.projectId) == [followthrough.id, nil])
+        resumed.applySelectedProject(from: catalog)
+        precondition(resumed.drafts == overrides)
+        try PhotoCaptureInbox.remove(pending.id, directory: storage)
+        print("PASS typed context, project override, Automatic, deleted project, and review persistence")
         let shareText = "FT: Build photo share sheet\nWorkspace: Followthrough\n2:26\nWorked for 1m 14s"
         let matches = PhotoDraftEvidence.projects(in: shareText, from: catalog)
         precondition(matches == [followthrough] && PhotoDraftEvidence.repeatedProject(in: shareText, among: matches) == followthrough)
