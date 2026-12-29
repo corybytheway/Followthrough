@@ -3753,8 +3753,9 @@ final class FollowthroughUITests: XCTestCase {
         let unavailable = photos.staticTexts["Suggestions unavailable"]
         let tasks = photos.staticTexts.matching(identifier: "shareSuggestedTask")
         let error = photos.staticTexts["shareError"].firstMatch
+        let ready = photos.buttons.matching(NSPredicate(format: "identifier == 'shareSave' AND enabled == true")).firstMatch
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            error.exists || empty.exists || unavailable.exists || (save.exists && save.isEnabled && tasks.firstMatch.exists)
+            error.exists || empty.exists || unavailable.exists || (tasks.firstMatch.exists && ready.exists)
         }, object: nil)
         let result = XCTWaiter.wait(for: [settled], timeout: 90)
         record(name, application: photos)
@@ -4058,6 +4059,40 @@ final class FollowthroughUITests: XCTestCase {
 
     func testPhotoShareWithBothProjectAndNote() async throws {
         try await verifyPhotoShareContext("both", selectProject: true, note: "For Photo Studio by Friday")
+    }
+
+    func testPhotoShareRegeneratesWhenProjectChanges() async throws {
+        try launchPhotoFixture()
+        _ = try await photoFixture("/__fixture/reset", body: [:])
+        let photos = openPhotoShareExtension("Project refresh")
+        let initial = checkPhotoSharePreview(photos, name: "Initial automatic suggestions")
+        guard !initial.isEmpty else {
+            try await assertEmptyPhotoShareCloses(photos)
+            throw XCTSkip("Requires image suggestions and the synthetic task list.")
+        }
+        let picker = photos.buttons["shareProject"].firstMatch
+        let finding = photos.activityIndicators["shareReading"].firstMatch
+        var sawRefresh = false
+        for choice in ["Editorial", "Photo Studio", "Automatic"] {
+            picker.tap()
+            let item = photos.buttons[choice].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.tap()
+            if finding.exists {
+                sawRefresh = true
+                record(choice + " finding tasks", application: photos)
+            }
+            let results = checkPhotoSharePreview(photos, name: choice + " refreshed", hasContext: choice != "Automatic")
+            XCTAssertFalse(results.isEmpty)
+            XCTAssertTrue(picker.label.contains(choice))
+            if choice == "Automatic" {
+                XCTAssertFalse(photos.staticTexts["Suggested project: Photo Studio"].firstMatch.exists)
+            } else {
+                XCTAssertTrue(photos.staticTexts["Suggested project: " + choice].firstMatch.exists)
+            }
+        }
+        XCTAssertTrue(sawRefresh, "Changing just the project should run image analysis again.")
+        try await assertEmptyPhotoShareCloses(photos)
     }
 
     private func selectEditorialProject(in photos: XCUIApplication, name: String) {

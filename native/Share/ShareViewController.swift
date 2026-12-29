@@ -66,7 +66,11 @@ final class ShareViewController: UIViewController {
         let blankPhotos: Set<URL>
     }
     private var prepared: PreparedPhotos?
-    private var analyzedContext: String?
+    struct AnalysisContext: Equatable {
+        let note: String
+        let projectID: String?
+    }
+    private var analyzedContext: AnalysisContext?
     private var dismissedTitles = Set<String>()
 
     init(directory: URL? = SharedStorage.extensionsAvailable ? SharedStorage.directory : nil) {
@@ -77,11 +81,14 @@ final class ShareViewController: UIViewController {
 
     private var note: String { context.trimmingCharacters(in: .whitespacesAndNewlines) }
     var contextTooLong: Bool { note.utf16.count > 8000 }
-    var analysisContext: String? { prepared == nil || contextTooLong ? nil : note }
+    var analysisContext: AnalysisContext? {
+        guard prepared != nil, !contextTooLong else { return nil }
+        return AnalysisContext(note: note, projectID: selectedProjectID)
+    }
     var loading: Bool { reading || (!contextTooLong && analyzedContext != analysisContext) }
     var drafts: [PhotoTaskDraft] {
         guard !loading, !contextTooLong else { return [] }
-        return photoIntake?.drafts(assigning: selectedProjectID) ?? []
+        return photoIntake?.drafts ?? []
     }
     var canSave: Bool {
         guard !loading && !saved else { return false }
@@ -180,38 +187,41 @@ final class ShareViewController: UIViewController {
                                   hints: photoHints, blankPhotos: blankPhotos)
     }
 
-    // The view cancels this task when the note changes. Reuse the staged images
-    // and original OCR so editing never re-reads providers or stacks old notes.
+    // Reuse the staged images and original OCR. The picker starts a new pass
+    // immediately, while typing waits for a pause. Only the latest pass can save.
     func refreshSuggestions() async {
-        guard let prepared, let note = analysisContext, note != analyzedContext else { return }
-        if analyzedContext != nil || !note.isEmpty {
+        guard let prepared, let input = analysisContext, input != analyzedContext, !Task.isCancelled else { return }
+        let noteChanged = input.note != (analyzedContext?.note ?? "")
+        analyzedContext = nil
+        if noteChanged {
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
         }
-        guard !Task.isCancelled, note == analysisContext else { return }
+        guard !Task.isCancelled, input == analysisContext else { return }
         var intake = prepared.intake
-        intake.source = PhotoCaptureIntake.source(context: note, supportingText: intake.source)
-        let hasContext = !note.isEmpty || !prepared.sharedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        intake.source = PhotoCaptureIntake.source(context: input.note, supportingText: intake.source)
+        let hasContext = !input.note.isEmpty || !prepared.sharedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let indexes = imageFiles.indices.filter { hasContext || !prepared.blankPhotos.contains(imageFiles[$0]) }
         var unavailable = false
         if !indexes.isEmpty {
             do {
-                let result = try await interpret(prepared, indexes: indexes, note: note)
+                let result = try await interpret(prepared, indexes: indexes, input: input)
                 try Task.checkCancellation()
                 try intake.applyImageUnderstanding(result, projects: projects)
-                intake.drafts?.removeAll { dismissedTitles.contains($0.title) }
+                let excluded = Set(dismissedTitles.map(ProjectKeywords.normalized))
+                intake.drafts?.removeAll { excluded.contains(ProjectKeywords.normalized($0.title)) }
                 if intake.drafts?.isEmpty == true { intake.drafts = nil }
             } catch {
                 unavailable = true
             }
         }
-        guard !Task.isCancelled, note == analysisContext else { return }
+        guard !Task.isCancelled, input == analysisContext else { return }
         error = nil
         suggestionsUnavailable = unavailable
         photoIntake = intake
-        analyzedContext = note
+        analyzedContext = input
     }
 
-    private func interpret(_ photos: PreparedPhotos, indexes: [Int], note: String) async throws -> PhotoUnderstandingResult {
+    private func interpret(_ photos: PreparedPhotos, indexes: [Int], input: AnalysisContext) async throws -> PhotoUnderstandingResult {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withFullDate]
         formatter.timeZone = timeZone
@@ -220,7 +230,7 @@ final class ShareViewController: UIViewController {
         return try await PhotoImageUnderstanding.interpret(
             images: indexes.map { imageFiles[$0] }, context: context, projects: projects,
             localDate: formatter.string(from: .now), photoHints: multiplePhotos ? indexes.map { photos.hints[$0] } : [],
-            shareNote: note)
+            shareNote: input.note, selectedProjectID: input.projectID, excludedTitles: dismissedTitles)
     }
 
     func dismiss(_ draftID: UUID) {

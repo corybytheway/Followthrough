@@ -1132,7 +1132,8 @@ import Security
             if intake.imageNames?.isEmpty == false && !textOnly {
                 let result = try await PhotoImageUnderstanding.interpret(
                     images: PhotoCaptureInbox.imageURLs(intake), context: intake.source,
-                    projects: workspace?.projects ?? [], localDate: workspace?.day(.now) ?? "")
+                    projects: workspace?.projects ?? [], localDate: workspace?.day(.now) ?? "",
+                    selectedProjectID: intake.selectedProjectID)
                 try revised.applyImageUnderstanding(result, projects: workspace?.projects ?? [])
             } else {
                 try PhotoCaptureInbox.validateSource(intake.source)
