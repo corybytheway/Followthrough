@@ -15,6 +15,8 @@ base = runpy.run_path(str(Path(__file__).with_name("serve-navigation-fixture.py"
 SESSION = {**base["SESSION"], "ownerId": "photo-share-test", "expiresAt": (time.time() + 86400) * 1000}
 INITIAL = copy.deepcopy(base["WORKSPACE"])
 INITIAL["projects"][0].update(name="Photo Studio", shortName="Photo")
+# The OCR fixture always suggests Photo Studio. A different selection must win.
+INITIAL["projects"].append({**INITIAL["projects"][0], "id": "editorial", "name": "Editorial", "shortName": "Edit"})
 STATE = {"workspace": copy.deepcopy(INITIAL), "mode": "online", "generations": [], "saves": []}
 
 

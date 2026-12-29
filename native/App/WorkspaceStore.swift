@@ -1132,7 +1132,8 @@ import Security
             if intake.imageNames?.isEmpty == false && !textOnly {
                 let result = try await PhotoImageUnderstanding.interpret(
                     images: PhotoCaptureInbox.imageURLs(intake), context: intake.source,
-                    projects: workspace?.projects ?? [], localDate: workspace?.day(.now) ?? "")
+                    projects: workspace?.projects ?? [], localDate: workspace?.day(.now) ?? "",
+                    selectedProjectID: intake.selectedProjectID)
                 try revised.applyImageUnderstanding(result, projects: workspace?.projects ?? [])
             } else {
                 try PhotoCaptureInbox.validateSource(intake.source)
@@ -1143,6 +1144,7 @@ import Security
                 revised.drafts = response.drafts
                 revised.interpretation = nil; revised.interpretationWarnings = nil
             }
+            revised.applySelectedProject(from: workspace?.projects ?? [])
             guard identity == intake.identity, let index = photoCaptures.firstIndex(where: { $0.id == intake.id }),
                   photoCaptures[index].source == intake.source else { return }
             photoCaptures[index] = revised
@@ -1154,7 +1156,11 @@ import Security
         }
     }
     func useBasicPhotoDraft() {
-        updatePhotoCapture { $0.drafts = [.basic()]; $0.draftOrigin = "basic" }
+        updatePhotoCapture {
+            $0.drafts = [.basic()]
+            $0.draftOrigin = "basic"
+            $0.applySelectedProject(from: workspace?.projects ?? [])
+        }
     }
     private func photoCaptureOperation(_ intake: PhotoCaptureIntake) throws -> PendingMutation {
         let drafts = intake.drafts ?? []
