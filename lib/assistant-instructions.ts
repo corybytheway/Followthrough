@@ -16,7 +16,7 @@ export function assistantSettingsInstructions(value: unknown, platform: Assistan
       return (platform === 'ios'
         ? 'On iPhone and iPad, ChatGPT can open a prefilled draft in its app or your browser.'
         : platform === 'macos'
-          ? 'On Mac, the handoff tries the ChatGPT app first, then a prefilled browser draft.'
+          ? 'On Mac, the handoff tries the ChatGPT app first. You can also open a prefilled browser draft.'
           : 'ChatGPT’s browser chat fills in task details for review.') + longBrief;
     case 'claude':
       return (platform === 'ios'
@@ -33,6 +33,7 @@ export function assistantSettingsInstructions(value: unknown, platform: Assistan
     case 'gemini':
       return (platform === 'ios'
         ? 'On iPhone and iPad, the handoff tries the Gemini app first, then your browser.'
+        : platform === 'macos' ? 'On Mac, Gemini can open in its app or your browser.'
         : 'Gemini opens in your browser.') +
         ' This Gemini handoff copies task details for you to paste. Choose Gemini (AI Studio) for browser prefill.';
     case 'perplexity':
