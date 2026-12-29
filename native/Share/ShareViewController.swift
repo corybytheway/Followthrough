@@ -313,6 +313,14 @@ private struct PlatformShareCaptureView: View {
                         model.dismiss(id)
                         if model.drafts.isEmpty { finish() }
                     })
+                    if model.canSaveForReview {
+                        Button {
+                            if model.save(forReview: true) { finish() }
+                        } label: {
+                            Text("Save for Review").frame(maxWidth: .infinity)
+                        }
+                        .accessibilityIdentifier("shareSaveForReview")
+                    }
                 } else if model.loading {
                     ProgressView("Reading shared content…")
                         .accessibilityIdentifier("shareReading")
@@ -354,11 +362,6 @@ private struct PlatformShareCaptureView: View {
                         .tint(.followPrimaryFill)
                         .disabled(!model.canSave)
                         .accessibilityIdentifier("shareSave")
-                    } else if model.canSaveForReview {
-                        Button("Save for Review") {
-                            if model.save(forReview: true) { finish() }
-                        }
-                        .accessibilityIdentifier("shareSaveForReview")
                     } else if model.imageCount == 0 {
                         Button("Save") {
                             if model.save() { finish() }
