@@ -1273,6 +1273,23 @@ import Security
         return workspace?.settings.askForAssistant ?? false
     }
 
+    func basecamp(_ task: FTTask, action: String, fields: [String: JSONValue]) async throws -> BasecampReply {
+        let account = identity
+        if action == "send" || action == "preview" {
+            guard task.matchingVersion(in: workspace) != nil, !hasPendingEdits(for: task.id), !isTaskPaused(task.id) else {
+                throw APIError.response(409, "This task changed. Reopen it to review the latest details.")
+            }
+        }
+        var input = fields
+        input["taskId"] = .string(task.id)
+        input["expectedUpdatedAt"] = .string(task.updatedAt)
+        input["action"] = .string(action)
+        let reply: BasecampReply = try await authorized("api/native/handoff", method: "POST", body: ["basecamp": .object(input)])
+        guard identity == account else { throw CancellationError() }
+        if action == "check", reply.link?.phase == "finished" { await sync(afterExternalChange: true) }
+        return reply
+    }
+
     // A nil result means another device enabled the chooser since our last sync.
     func handoff(_ task: FTTask, assistant: AIAssistant?) async throws -> TaskHandoff? {
         let preferenceWaiting = {

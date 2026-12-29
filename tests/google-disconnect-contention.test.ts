@@ -132,7 +132,9 @@ function fixture(providers: {
   const nativeRoute = load<Route>('../app/api/native/calendars/route.ts', { '../../calendars/route': route });
   const suggestionRoute = load<Route>('../app/api/suggestions/route.ts', dependencies);
   const callback = load<{ GET: (request: Request) => Promise<Response> }>('../app/api/calendars/google/callback/route.ts', dependencies);
-  const eraseRoute = load<{ DELETE: (request: Request) => Promise<Response> }>('../app/api/account/data/route.ts', { ...dependencies, 'cloudflare:workers': workers });
+  const eraseRoute = load<{ DELETE: (request: Request) => Promise<Response> }>('../app/api/account/data/route.ts', { ...dependencies, 'cloudflare:workers': workers,
+    '@/lib/basecamp-store': { withBasecampLock: async (_owner: string, work: () => Promise<unknown>) => work() },
+  });
   return { database, owner, retained, calendar, workspace, suggestions, route, nativeRoute, suggestionRoute, eraseRoute, gmail, sync, callback, config: workers.env,
     observeSuggestionLeaseAttempt: (observe: () => void) => { onSuggestionLeaseAttempt = observe; } };
 }

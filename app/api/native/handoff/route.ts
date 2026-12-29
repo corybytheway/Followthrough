@@ -7,6 +7,12 @@ export async function POST(request: Request) {
   try {
     const owner = await requireOwner(request, true),
       input = object(await jsonBody(request));
+    // Reuse the authenticated handoff route already allowed by the native relay.
+    // Do not generate an assistant brief or a private completion link for Basecamp.
+    if (input.basecamp !== undefined) {
+      const { basecampResponse } = await import('@/lib/basecamp');
+      return await basecampResponse(owner, input.basecamp);
+    }
     const { workspace } = await readWorkspace(owner);
     const task = workspace.tasks.find(
       (task) => task.id === text(input.id, 'Task ID', 100, true),

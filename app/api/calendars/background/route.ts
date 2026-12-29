@@ -1,6 +1,7 @@
 // Created by Cory McCabe
 import { boundedWorkers } from '@/lib/bounded-workers';
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
+import { checkBasecampLinks } from '@/lib/basecamp-sync';
 import { authenticateScheduler } from '@/lib/calendar-background';
 import {
   dueCalendarOwners,
@@ -30,6 +31,11 @@ export async function POST(request: Request) {
         return { ok: false };
       }
     });
+    // Start after calendar publication so completions cannot invalidate its
+    // revision checks. This also runs when there are no enabled calendars.
+    waitUntil(
+      checkBasecampLinks().catch(() => console.error('Basecamp check failed.')),
+    );
     return Response.json(
       {
         ok: results.every((result) => result.ok),

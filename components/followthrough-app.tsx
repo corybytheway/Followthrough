@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
+import { BasecampButton } from '@/components/basecamp-dialog';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
 import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
 import {
@@ -1667,6 +1668,12 @@ function TaskEditor({
             {openingHandoff ? <Loader2 className="spin" /> : <ArrowUpRight />}{' '}
             {openingHandoff ? 'Opening assistant…' : 'Do this for me'}
           </Button>
+          <BasecampButton
+            key={taskVersion}
+            task={initial}
+            refresh={onHandoffConflict}
+            disabled={saving || openingHandoff || hasUnsavedChanges()}
+          />
           {choosingFor === taskVersion && (
             <AssistantChooser
               onCancel={() => setChoosingFor(null)}

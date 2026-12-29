@@ -178,3 +178,45 @@ export const codexJobs = sqliteTable(
     ),
   ],
 );
+
+// Basecamp credentials never travel with the planning document or task exports.
+export const basecampConnections = sqliteTable('basecamp_connections', {
+  ownerId: text('owner_id').primaryKey(),
+  credentials: text('credentials'),
+  stateHash: text('state_hash'),
+  stateExpires: integer('state_expires'),
+});
+
+export const basecampLocks = sqliteTable('basecamp_locks', {
+  ownerId: text('owner_id').primaryKey(),
+  token: text('token').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+});
+
+export const basecampLinks = sqliteTable(
+  'basecamp_links',
+  {
+    ownerId: text('owner_id').notNull(),
+    taskId: text('task_id').notNull(),
+    localProject: text('local_project'),
+    accountId: text('account_id').notNull(),
+    projectId: text('project_id').notNull(),
+    boardId: text('board_id'),
+    cardId: text('card_id'),
+    phase: text('phase').notNull(),
+    pendingCompletion: text('pending_completion'),
+    linkedAt: integer('linked_at').notNull(),
+    nextCheck: integer('next_check').notNull(),
+    etag: text('etag'),
+    problem: text('problem'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ownerId, table.taskId] }),
+    uniqueIndex('basecamp_card').on(
+      table.ownerId,
+      table.accountId,
+      table.cardId,
+    ),
+    index('basecamp_due').on(table.phase, table.nextCheck),
+  ],
+);

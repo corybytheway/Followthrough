@@ -149,7 +149,20 @@ def main():
                     persist()
                     lock.notify_all()
                     self.respond(200, {'state': workspace, 'result': {}})
+                elif self.path == '/__fixture/basecamp':
+                    workspace['tasks'][0].update(
+                        title='Add a legend to the turbulence map', dueDate='2027-01-08',
+                        notes='Label each color on the iPhone map. Keep the flight path visible when the legend is open.',
+                        source='Show what the colors mean on iPhone by Jan 8. Check dark mode too.',
+                        steps=[{'id': 'color', 'title': 'Confirm the color labels', 'done': True},
+                               {'id': 'map', 'title': 'Add a collapsible legend', 'done': False},
+                               {'id': 'test', 'title': 'Check the route in light and dark mode', 'done': False}])
+                    workspace['revision'] += 1
+                    persist()
+                    lock.notify_all()
+                    self.respond(204)
                 elif self.path == '/__fixture/reset-chooser':
+                    state.pop('basecampLink', None)
                     # The delayed response test replaces the task and enables the chooser.
                     workspace.update(copy.deepcopy(initial_workspace))
                     state['holdChooser'] = False
@@ -169,6 +182,41 @@ def main():
                     persist()
                     lock.notify_all()
                     self.respond(204)
+                elif self.path == '/api/native/handoff' and 'basecamp' in body:
+                    request = body['basecamp']
+                    item = workspace['tasks'][0]
+                    if request.get('taskId') != item['id'] or request.get('expectedUpdatedAt') != item['updatedAt']:
+                        self.respond(409, {'error': 'Stale Basecamp task.'})
+                        return
+                    action = request['action']
+                    if action == 'boards':
+                        self.respond(200, {'boards': [{'id': '4', 'name': 'Demo · iOS'}]})
+                        return
+                    if action == 'preview':
+                        existing = bool(request.get('cardUrl'))
+                        self.respond(200, {'preview': {
+                            'account': 'Test account', 'project': 'Demo', 'board': 'iOS',
+                            'column': 'Doing' if existing else 'Upcoming', 'existing': existing,
+                            'title': 'Map legend' if existing else item['title'], 'dueDate': item.get('dueDate'),
+                            'notes': item['notes'], 'source': item['source'] if request.get('includeSource') else '',
+                            'keepsDate': False, 'keepsNotes': False, 'keptSteps': 0,
+                            'steps': item['steps'], 'fingerprint': 'reviewed-demo'
+                        }})
+                        return
+                    if action == 'send':
+                        if request.get('fingerprint') != 'reviewed-demo' or request.get('includeSource'):
+                            self.respond(400, {'error': 'Review this draft without source text.'})
+                            return
+                        state['basecampLink'] = {'phase': 'linked', 'url': 'https://3.basecamp.com/12/buckets/10/card_tables/cards/5'}
+                    if action == 'check' and state.get('basecampLink'):
+                        state['basecampLink']['phase'] = 'finished'
+                        item.update(status='done', completedAt=datetime.now(now.tzinfo).isoformat(), remainingMinutes=0)
+                        workspace['revision'] += 1
+                        workspace['blocks'] = []
+                        persist()
+                        lock.notify_all()
+                    self.respond(200, {'configured': True, 'accounts': [{'id': '12', 'name': 'Test account'}],
+                                       'link': state.get('basecampLink')})
                 elif self.path == '/api/native/handoff':
                     if body.get('expectedUpdatedAt') != workspace['tasks'][0]['updatedAt']:
                         self.respond(409, {'error': 'Stale handoff version.'})

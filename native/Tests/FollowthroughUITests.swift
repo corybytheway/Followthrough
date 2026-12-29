@@ -7,7 +7,7 @@ final class FollowthroughUITests: XCTestCase {
 
     // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
     // platform's loopback port. All destinations stop at paste instructions.
-    private func launchAssistantFixture() async throws -> String {
+    private func launchAssistantFixture(basecamp: Bool = false) async throws -> String {
         let server = "http://127.0.0.1:4547"
         guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/state")!),
               let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -19,6 +19,11 @@ final class FollowthroughUITests: XCTestCase {
         reset.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: reset)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        if basecamp {
+            reset.url = URL(string: server + "/__fixture/basecamp")
+            let (_, loaded) = try await URLSession.shared.data(for: reset)
+            XCTAssertEqual((loaded as? HTTPURLResponse)?.statusCode, 204)
+        }
         var request = URLRequest(url: URL(string: server + "/api/native/session")!)
         request.httpMethod = "POST"
         let (session, _) = try await URLSession.shared.data(for: request)
@@ -27,6 +32,47 @@ final class FollowthroughUITests: XCTestCase {
         app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
         app.launch()
         return server
+    }
+
+    func testBasecampCardReviewAndCompletion() async throws {
+        _ = try await launchAssistantFixture(basecamp: true)
+        defer { app.terminate() }
+        let row = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", "Add a legend to the turbulence map"
+        )).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        let open = app.buttons["sendToBasecamp"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let review = app.buttons["basecampReview"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        XCTAssertTrue(review.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        record("Basecamp destination")
+        review.tap()
+        let confirm = app.buttons["basecampConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.label, "Create and link card")
+        record("Basecamp new card preview")
+        app.buttons["Back"].firstMatch.tap()
+        app.buttons["Existing card"].firstMatch.tap()
+        let field = app.textFields["Basecamp card link"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("https://3.basecamp.com/12/buckets/10/card_tables/cards/5")
+        review.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.label, "Update and link card")
+        record("Basecamp existing card preview")
+        confirm.tap()
+        let check = app.buttons["Check completion"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        record("Basecamp linked card")
+        check.tap()
+        // Completing the task removes the send action and dismisses its sheet.
+        XCTAssertTrue(app.buttons["Reopen task"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["sendToBasecamp"].exists)
+        record("Basecamp completed task")
     }
 
     func testTaskListAndOpenDetailsReceiveRemoteChanges() async throws {

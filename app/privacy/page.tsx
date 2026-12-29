@@ -67,6 +67,14 @@ export default async function PrivacyPage() {
           while the site is closed.
         </p>
         <p>
+          When you connect Basecamp, Followthrough stores encrypted access and
+          refresh tokens. It reads your projects and the cards you select,
+          sends the details you review, and checks linked cards for completion
+          in the background. Original input is optional. Disconnecting removes
+          the credentials and links from Followthrough. Cards and their contents
+          remain in Basecamp.
+        </p>
+        <p>
           When AI planning is available, Followthrough sends your original
           request, relevant project names and descriptions, local date, and time
           zone to OpenAI to draft task titles and steps. These requests use the
