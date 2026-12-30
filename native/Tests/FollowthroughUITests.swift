@@ -755,6 +755,15 @@ final class FollowthroughUITests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(frame.minX, dismiss.frame.minX - 2, field)
                 XCTAssertLessThanOrEqual(frame.maxX, open.frame.maxX + 2, field)
             }
+            // A swipe buffer must not leave a button-sized gap at rest.
+            // Accessibility text can extend under the buttons in the scroll view.
+            let actions = dismiss.frame.union(open.frame)
+            let lastLine = system.staticTexts[marker].firstMatch.frame
+            if lastLine.maxY <= actions.minY {
+                XCTAssertLessThan(actions.minY - lastLine.maxY, actions.height, "Excess space above the actions")
+            }
+            let leading = system.staticTexts["Duration"].firstMatch.frame.minX
+            XCTAssertLessThan(leading - actions.minX, actions.height, "Excess space beside task details")
             dismiss.tap()
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
         }

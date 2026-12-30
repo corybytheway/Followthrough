@@ -131,8 +131,8 @@ struct SavedTasksSnippet: SnippetIntent {
     }
 }
 
-// Shortcuts crops the trailing and bottom edges while the sheet shrinks.
-// Keep the rounded background inside the same swipe insets as the content.
+// Align the navy surface with the system buttons. Keep the text inset
+// inside the card, including when Shortcuts scales down the sheet.
 @available(iOS 26.0, *)
 private struct CaptureSurface: ViewModifier {
     func body(content: Content) -> some View {
@@ -142,9 +142,10 @@ private struct CaptureSurface: ViewModifier {
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .frame(maxWidth: 400, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
                 .background(Color.followNavy, in: .rect(cornerRadius: 22))
                 .environment(\.colorScheme, .dark)
         }
@@ -155,19 +156,16 @@ private struct CaptureSurface: ViewModifier {
 @available(iOS 26.0, *)
 private struct CaptureInsets: Layout {
     private func contentProposal(_ width: CGFloat) -> ProposedViewSize {
-        // Shortcuts can propose 420 points for a 352-point cover sheet.
-        // Allow for the trailing edge to move inward by about 10% on drag.
-        let cardWidth: CGFloat = width > 420 ? 364 : 282
-        return ProposedViewSize(width: max(0, min(width - 28, cardWidth)), height: nil)
+        // The unfolded proposal already excludes the sheet margins. The Duo
+        // cover proposes 420 points even though the action row is only 322.
+        let actionWidth: CGFloat = width > 420 ? 470 : 322
+        return ProposedViewSize(width: max(0, min(width, actionWidth)), height: nil)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 352
         let height = subviews[0].sizeThatFits(contentProposal(width)).height
-        // A partial swipe clips about a sixth of the preview. Reserve space
-        // proportional to the text, capped for long, scrollable checklists.
-        let bottom = min(60, max(15, ceil(height * 0.21)))
-        return CGSize(width: width, height: height + bottom)
+        return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
