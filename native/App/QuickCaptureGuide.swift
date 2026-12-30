@@ -207,51 +207,27 @@ private struct GuideWalkthrough: View {
     let source: CaptureSource
     @State var step: Int
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let steps = source.steps
-        let current = steps[step]
         let last = step == steps.count - 1
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                GuideArtwork(illustration: current.id)
-                if last {
-                    Text(current.summary)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-                HStack {
-                    Text("Step \(step + 1) of \(steps.count)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.followAccent)
-                    Spacer()
-                    HStack(spacing: 5) {
-                        ForEach(steps) { item in
-                            Capsule()
-                                .fill(item.id == current.id ? Color.followAccent : Color.secondary.opacity(0.35))
-                                .frame(width: item.id == current.id ? 18 : 7, height: 7)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
-                Text(current.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text(current.instructions).foregroundStyle(.secondary)
+        TabView(selection: $step) {
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, item in
+                GuideStepPage(item: item, number: index + 1, count: steps.count)
+                    .tag(index)
             }
-            .frame(maxWidth: 520, alignment: .leading)
-            .padding()
-            .frame(maxWidth: .infinity)
         }
-        .id(current.id)
+        .tabViewStyle(.page(indexDisplayMode: .never))
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 12) {
                 if step > 0 {
-                    Button("Back") { step -= 1 }
+                    Button("Back") { move(to: step - 1) }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("quickCapturePrevious")
                 }
                 Button {
-                    if last { dismiss() } else { step += 1 }
+                    if last { dismiss() } else { move(to: step + 1) }
                 } label: {
                     HStack {
                         if last {
@@ -278,6 +254,51 @@ private struct GuideWalkthrough: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle(Text(source.title))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func move(to index: Int) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            step = index
+        }
+    }
+}
+
+private struct GuideStepPage: View {
+    let item: GuideStep
+    let number: Int
+    let count: Int
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GuideArtwork(illustration: item.id)
+                if number == count {
+                    Text(item.summary)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+                HStack {
+                    Text("Step \(number) of \(count)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.followAccent)
+                    Spacer()
+                    HStack(spacing: 5) {
+                        ForEach(1...count, id: \.self) { position in
+                            Capsule()
+                                .fill(position == number ? Color.followAccent : Color.secondary.opacity(0.35))
+                                .frame(width: position == number ? 18 : 7, height: 7)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+                Text(item.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(item.instructions).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: 520, alignment: .leading)
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
     }
 }
 #endif

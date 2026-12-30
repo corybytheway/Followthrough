@@ -446,23 +446,37 @@ final class FollowthroughUITests: XCTestCase {
             record("Quick Capture \(source)")
             first.tap()
             for (index, title) in titles.enumerated() {
-                XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
-                XCTAssertTrue(app.staticTexts["Step \(index + 1) of 4"].exists)
+                XCTAssertTrue(app.staticTexts[title].wait(for: \.isHittable, toEqual: true, timeout: 5))
+                XCTAssertTrue(app.staticTexts["Step \(index + 1) of 4"].isHittable)
                 XCTAssertEqual(next.label, index == 3 ? "Done" : "Next")
                 record("Guide \(source) \(index + 1)")
                 if index == 1 {
-                    previous.tap()
-                    XCTAssertTrue(app.staticTexts[titles[0]].waitForExistence(timeout: 4))
+                    app.swipeRight()
+                    XCTAssertTrue(app.staticTexts[titles[0]].wait(for: \.isHittable, toEqual: true, timeout: 5))
+                    XCTAssertFalse(previous.exists)
                     next.tap()
-                    XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 4))
+                    XCTAssertTrue(app.staticTexts[title].wait(for: \.isHittable, toEqual: true, timeout: 5))
+                    previous.tap()
+                    XCTAssertTrue(app.staticTexts[titles[0]].wait(for: \.isHittable, toEqual: true, timeout: 5))
+                    app.swipeLeft()
+                    XCTAssertTrue(app.staticTexts[title].wait(for: \.isHittable, toEqual: true, timeout: 5))
                 }
-                next.tap()
+                if index == 0 || index == 2 {
+                    app.swipeLeft()
+                } else {
+                    next.tap()
+                }
             }
             XCTAssertTrue(picker.waitForExistence(timeout: 5))
             XCTAssertTrue(picker.buttons[source].isSelected)
         }
         app.buttons["quickCaptureStep3"].tap()
-        XCTAssertTrue(app.staticTexts["Step 3 of 4"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Step 3 of 4"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Step 4 of 4"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.swipeRight()
+        XCTAssertEqual(next.label, "Next")
+        XCTAssertTrue(app.staticTexts["Step 3 of 4"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         app.buttons["quickCapturePreview"].tap()
