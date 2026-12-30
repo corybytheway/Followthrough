@@ -614,10 +614,11 @@ final class FollowthroughUITests: XCTestCase {
 
     func testSystemCaptureShortcut() async throws {
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let open = system.buttons["openSavedShortcutTask"].firstMatch
+        let open = system.buttons.matching(NSPredicate(format: "label == %@", "Open")).firstMatch
+        let dismiss = system.buttons.matching(NSPredicate(format: "label == %@", "Dismiss")).firstMatch
         let done = system.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
         // Shortcuts may retain a result from an earlier run over the host app.
-        if open.exists && done.isHittable { done.tap() }
+        if system.staticTexts["Task saved. Open it?"].firstMatch.exists && dismiss.isHittable { dismiss.tap() }
         try await prepareCaptureLaunch()
         defer { app.terminate() }
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
@@ -654,13 +655,13 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertEqual(shortcuts.state, .runningForeground)
 
         app.terminate()
-        let marker = "Save shortcut \(UUID().uuidString.prefix(8))"
+        let marker = "Prepare the studio for Friday \(UUID().uuidString.prefix(8))"
         showPrompt("Shortcut with Followthrough closed")
         input.typeText(marker)
         done.tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 10))
         if #available(iOS 26.0, *) {
-            let shown = open.waitForExistence(timeout: 20)
+            let shown = system.staticTexts["Prepare the studio"].firstMatch.waitForExistence(timeout: 20)
             record("Shortcut saved result", application: system)
             guard shown else {
                 record("Shortcut host result", application: shortcuts)
@@ -668,10 +669,14 @@ final class FollowthroughUITests: XCTestCase {
                 return
             }
             XCTAssertNotEqual(app.state, .runningForeground)
-            XCTAssertTrue(system.staticTexts[marker].firstMatch.exists)
-            XCTAssertTrue(system.staticTexts["Navigation Studio"].firstMatch.exists)
-            XCTAssertTrue(system.staticTexts["30m"].firstMatch.exists)
-            done.tap()
+            for field in ["Navigation Studio", "Tomorrow", "Today", "30m", "High", "Ready",
+                          "Original input", marker, "Suggested steps", "Charge camera batteries",
+                          "Set up the lights", "Check audio", "Notes", "Use the upstairs studio."] {
+                XCTAssertTrue(system.staticTexts[field].firstMatch.exists, "Missing \(field)")
+            }
+            XCTAssertTrue(open.isHittable && dismiss.isHittable)
+            XCTAssertEqual(open.frame.midY, dismiss.frame.midY, accuracy: 2)
+            dismiss.tap()
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
         }
         XCTAssertEqual(shortcuts.state, .runningForeground)
@@ -685,18 +690,15 @@ final class FollowthroughUITests: XCTestCase {
             done.tap()
             XCTAssertTrue(input.waitForNonExistence(timeout: 10))
             XCTAssertTrue(open.waitForExistence(timeout: 20))
-            // SpringBoard reports the snippet button in card-local coordinates.
-            // Its rendered label has the true position in screen coordinates.
-            let label = open.staticTexts["Open Task"].firstMatch
-            let point = label.exists ? label.frame : open.frame
-            system.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: point.midX, dy: point.midY)).tap()
+            XCTAssertTrue(system.staticTexts[second].firstMatch.waitForExistence(timeout: 10))
+            open.tap()
             guard app.wait(for: .runningForeground, timeout: 15) else {
                 record("Shortcut open task failed", application: system)
                 XCTFail("The task did not open.")
                 return
             }
-            if open.exists && done.isHittable { done.tap() }
+            XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10))
+            XCTAssertFalse(done.exists)
             let title = app.textFields["taskTitle"].firstMatch
             XCTAssertTrue(title.waitForExistence(timeout: 10))
             XCTAssertEqual(title.value as? String, second)

@@ -9,6 +9,7 @@ import runpy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 def main():
@@ -87,6 +88,15 @@ def main():
                 if not captured:
                     captured = [{**task, "id": group, "title": body["source"],
                                  "source": body["source"], "captureGroupId": group, "captureIndex": 0}]
+                    if body["source"].startswith("Prepare the studio for Friday"):
+                        today = datetime.now(ZoneInfo(initial["settings"]["timeZone"])).date()
+                        captured[0].update(
+                            title="Prepare the studio", priority="high", notBefore=today.isoformat(),
+                            dueDate=(today + timedelta(days=1)).isoformat(),
+                            notes="Use the upstairs studio.",
+                            steps=[{"id": str(index), "title": title, "done": False}
+                                   for index, title in enumerate(["Charge camera batteries", "Set up the lights", "Check audio"])],
+                        )
                     workspace["tasks"] += captured
                     workspace["revision"] += 1
                 self.respond(200, {"state": workspace, "result": {"tasks": captured}})

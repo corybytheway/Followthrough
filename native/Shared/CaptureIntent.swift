@@ -16,7 +16,7 @@ struct CaptureTaskIntent: AppIntent {
     init(request: String) { self.request = request }
 
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ProvidesDialog & OpensIntent {
         #if os(watchOS)
         try await WatchCaptureRelay.shared.capture(request)
         return .result(dialog: "Saved on your Watch. It will sync through your iPhone.")
@@ -30,7 +30,7 @@ struct CaptureTaskIntent: AppIntent {
         }
         #if os(iOS)
         if #available(iOS 26.0, *) {
-            return previewResult(ids: ids, dialog: dialog)
+            return await previewResult(ids: ids, dialog: dialog)
         }
         #endif
         return .result(dialog: dialog)
@@ -39,13 +39,33 @@ struct CaptureTaskIntent: AppIntent {
 
     #if os(iOS)
     @available(iOS 26.0, *)
-    private func previewResult(ids: [String]?, dialog: IntentDialog) -> some IntentResult & ProvidesDialog & ShowsSnippetIntent {
+    @MainActor
+    private func previewResult(ids: [String]?, dialog: IntentDialog) async -> some IntentResult & ProvidesDialog & ShowsSnippetIntent & OpensIntent {
         guard let ids else { return .result(dialog: dialog, snippetIntent: EmptySnippetIntent()) }
         if #available(iOS 27.0, *), systemContext.isVoiceOnly {
             return .result(dialog: dialog, snippetIntent: EmptySnippetIntent())
         }
-        var result = IntentResultContainer.result(dialog: dialog, snippetIntent: SavedTasksSnippet(ids: ids))
-        if #available(iOS 27.0, *) { result.dialog = nil }
+        let snippet = SavedTasksSnippet(ids: ids)
+        guard ids.count == 1, let id = ids.first else {
+            var result = IntentResultContainer.result(dialog: dialog, snippetIntent: snippet)
+            if #available(iOS 27.0, *) { result.dialog = nil }
+            return result
+        }
+
+        // The capture has already been confirmed. Only opening the task is optional.
+        var result = IntentResultContainer.result(dialog: dialog, snippetIntent: EmptySnippetIntent())
+        do {
+            try await requestConfirmation(
+                actionName: .custom(acceptLabel: "Open", acceptAlternatives: ["Open Task"],
+                                    denyLabel: "Dismiss", denyAlternatives: ["Close", "Done"]),
+                dialog: "Task saved. Open it?", snippetIntent: snippet
+            )
+            result = .result(opensIntent: OpenCapturedTaskIntent(id: id), dialog: dialog,
+                             snippetIntent: EmptySnippetIntent())
+        } catch {
+            // Dismissing the preview or running without a UI must not undo a save.
+        }
+        result.dialog = nil
         return result
     }
     #endif
@@ -77,40 +97,13 @@ struct SavedTasksSnippet: SnippetIntent {
             workspace?.tasks.first { $0.id == id && $0.deletedAt == nil }
         }
         return .result {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 7) {
-                    Image(.followthroughMark)
-                        .font(.title3)
-                        .accessibilityHidden(true)
-                    if taskIDs.count == 1 {
-                        Text("Saved")
-                    } else {
-                        Text("\(taskIDs.count) saved")
-                    }
-                    Spacer(minLength: 4)
-                    if taskIDs.count == 1, let task = tasks.first {
-                        Button(intent: OpenCapturedTaskIntent(id: task.id)) {
-                            HStack(spacing: 5) {
-                                Text("Open Task")
-                                Image(systemName: "arrow.up.right").font(.caption.bold())
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.followMint.opacity(0.14), in: Capsule())
-                            .frame(minHeight: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("openSavedShortcutTask")
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.followMint)
-
-                if let workspace, let task = tasks.first, taskIDs.count == 1 {
-                    SavedTaskDetails(task: task, project: workspace.project(task.projectId),
-                                     timeZone: workspace.settings.timeZone)
-                } else {
+            if taskIDs.count == 1, let task = tasks.first, let workspace {
+                SavedTaskDetails(task: task, workspace: workspace)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(taskIDs.count) saved")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.followMint)
                     ForEach(tasks) { task in
                         Button(intent: OpenCapturedTaskIntent(id: task.id)) {
                             HStack(spacing: 10) {
@@ -129,18 +122,14 @@ struct SavedTasksSnippet: SnippetIntent {
                         Text("+\(taskIDs.count - 3) more in Followthrough").font(.footnote)
                     }
                 }
+                .foregroundStyle(.white)
+                .padding(18)
+                .frame(maxWidth: 304, alignment: .leading)
+                .background(Color.followNavy, in: .rect(cornerRadius: 20))
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .frame(maxWidth: .infinity)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 18)
-            // Shortcuts can propose a wider canvas than the visible glass panel.
-            // Keep the content centered inside the narrowest phone presentation.
-            .frame(maxWidth: 304, alignment: .leading)
-            .background(Color.followNavy, in: .rect(cornerRadius: 20))
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .frame(maxWidth: .infinity)
         }
     }
 }
@@ -148,40 +137,103 @@ struct SavedTasksSnippet: SnippetIntent {
 @available(iOS 26.0, *)
 private struct SavedTaskDetails: View {
     let task: FTTask
-    let project: FTProject?
-    let timeZone: String
+    let workspace: Workspace
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
+
+    private var project: FTProject? { workspace.project(task.projectId) }
+    private var timeZone: TimeZone { TimeZone(identifier: workspace.settings.timeZone) ?? .current }
 
     var body: some View {
-        Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
-            .font(.headline).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-        if let project {
-            Text(project.name)
-                .font(.subheadline).lineLimit(1).foregroundStyle(.white.opacity(0.85))
-        }
-        HStack(spacing: 14) {
-            Label(FTTask.duration(task.estimateMinutes), systemImage: "clock")
-            if let deadline = TaskDeadline(day: task.dueDate, relativeTo: .now,
-                                           timeZone: TimeZone(identifier: timeZone) ?? .current) {
-                Label {
-                    if deadline.dayOffset == 0 {
-                        Text("Due today")
-                    } else if deadline.dayOffset == 1 {
-                        Text("Due tomorrow")
-                    } else {
-                        Text("Due \(deadline.date, format: format(for: deadline))")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(.followthroughMark)
+                    .foregroundStyle(Color.followAccent)
+                    .accessibilityHidden(true)
+                Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
+            }
+            .font(.system(size: bodySize + 4, weight: .semibold))
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                if let project { field("folder", "Project", project.name) }
+                if let deadline = day(task.dueDate) { field("calendar", "Deadline", deadline) }
+                if let start = day(task.notBefore) { field("calendar.badge.clock", "Start", start) }
+                field("clock", "Duration", FTTask.duration(task.estimateMinutes))
+                if task.remainingMinutes != task.estimateMinutes {
+                    field("hourglass", "Remaining", task.remainingLabel)
+                }
+                field("flag.fill", "Priority", task.priority.title,
+                      emphasized: task.priority == .top || task.priority == .high)
+                field("circle.dotted", "Status", task.status.capitalized)
+                if task.estimateMinutes >= TaskSplitPreference.minimumMinutes {
+                    field("calendar.day.timeline.left", "Sessions", task.allowsSplitting ? "Can split" : "Single session")
+                }
+                let blockers = task.blockers.compactMap { id in
+                    workspace.tasks.first { $0.id == id && $0.deletedAt == nil }?.title
+                }
+                if !blockers.isEmpty { field("link", "Blocked by", blockers.joined(separator: ", ")) }
+            }
+            if !task.source.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Original input").fontWeight(.semibold)
+                    Text(task.source)
+                }
+            }
+            if !task.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Suggested steps").fontWeight(.semibold)
+                    ForEach(task.steps) { step in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: bodySize - 3))
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(step.done ? "Complete" : "Incomplete")
+                            Text(step.title)
+                        }
                     }
-                } icon: { Image(systemName: "calendar") }
+                }
+            }
+            if !task.notes.isEmpty && task.notes != task.source {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Notes").fontWeight(.semibold).fixedSize()
+                    Text(task.notes)
+                }
             }
         }
-        .font(.subheadline)
-        .foregroundStyle(.white.opacity(0.9))
+        .font(.system(size: bodySize))
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        // The Shortcuts canvas can be wider than the visible glass panel.
+        .frame(maxWidth: 304, alignment: .leading)
+        .background(colorScheme == .dark ? Color.followNavy : .white, in: .rect(cornerRadius: 20))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
     }
 
-    private func format(for deadline: TaskDeadline) -> Date.FormatStyle {
+    private func field(_ icon: String, _ label: LocalizedStringKey, _ value: String,
+                       emphasized: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: bodySize - 2))
+                .frame(width: 15)
+                .foregroundStyle(emphasized ? Color.orange : Color.primary.opacity(0.65))
+                .accessibilityHidden(true)
+            Text(label).foregroundStyle(.primary.opacity(0.76)).frame(width: 73, alignment: .leading)
+            Text(value).fontWeight(.medium)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func day(_ value: String?) -> String? {
+        guard let day = TaskDeadline(day: value, relativeTo: .now, timeZone: timeZone) else { return nil }
+        if day.dayOffset == 0 { return String(localized: "Today") }
+        if day.dayOffset == 1 { return String(localized: "Tomorrow") }
         var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
-        if deadline.includesYear { style = style.year() }
-        style.timeZone = deadline.timeZone
-        return style
+        if day.includesYear { style = style.year() }
+        style.timeZone = timeZone
+        return day.date.formatted(style)
     }
 }
 
@@ -306,11 +358,11 @@ struct TalkOrTypeTaskIntent: AppIntent {
     static let isDiscoverable = false
     static let openAppWhenRun = false
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
+    static var supportedModes: IntentModes { CaptureTaskIntent.supportedModes }
     @Parameter(title: "What do you need to do?", requestValueDialog: "What do you need to do?") var request: String
 
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ProvidesDialog & OpensIntent {
         try await CaptureTaskIntent(request: request).perform()
     }
 }
