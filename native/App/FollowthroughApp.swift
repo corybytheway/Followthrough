@@ -217,42 +217,53 @@ struct ConnectionView: View {
 #if os(macOS)
 struct SidebarView: View {
     @Bindable var store: WorkspaceStore
+    @FocusState private var sidebarFocused: Bool
     private let sections = [
         ("today", "Today", Image(.followthroughMark)),
         ("tasks", "Tasks", Image(systemName: "checklist")),
         ("projects", "Projects", Image(systemName: "folder"))
     ]
 
-    // The list owns focus, keyboard navigation and selection drawing. Keep the
-    // buttons so clicking the current destination can still scroll it to the top.
-    private var selection: Binding<String?> {
-        Binding {
-            let section = store.selectedSection
-            if store.workspace?.project(section) != nil { return "projects" }
-            return sections.contains { $0.0 == section } ? section : nil
-        } set: { section in
-            if let section, store.selectedSection != section {
-                store.selectSection(section)
-            }
-        }
+    private var selectedSection: String {
+        let section = store.selectedSection
+        return store.workspace?.project(section) == nil ? section : "projects"
     }
 
     var body: some View {
-        List(selection: selection) {
+        // Draw the highlight here so keyboard focus preserves the navigation blue.
+        List {
             ForEach(sections, id: \.0) { section in
-                Button { store.selectSection(section.0) } label: {
+                let selected = selectedSection == section.0
+                Button {
+                    sidebarFocused = true
+                    store.selectSection(section.0)
+                } label: {
                     Label { Text(section.1) } icon: {
-                        section.2.foregroundStyle(Color.followAccent)
+                        section.2.foregroundStyle(Color.followBlue)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .tag(section.0)
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.followBlue.opacity(selected ? 0.14 : 0))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 1)
+                )
+                .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("sidebar_\(section.0)")
             }
         }
         .listStyle(.sidebar)
+        .focused($sidebarFocused)
+        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            guard let index = sections.firstIndex(where: { $0.0 == selectedSection }) else { return .ignored }
+            let next = index + (key.key == .upArrow ? -1 : 1)
+            guard sections.indices.contains(next) else { return .handled }
+            store.selectSection(sections[next].0)
+            return .handled
+        }
         .safeAreaInset(edge: .bottom, alignment: .leading) {
             HStack {
                 SidebarSettingsButton(selected: store.selectedSection == "settings") { store.selectSection("settings") }

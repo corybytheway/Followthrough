@@ -1,7 +1,7 @@
 // Created by Cory McCabe
 import SwiftUI
 
-/// Mint and navy form the action palette. All Mac sidebar icons use the accent.
+/// Mint and navy form the action palette. Mac sidebar icons and iOS tabs share navigation blue.
 /// Darker green keeps links and small text legible on light surfaces.
 extension Color {
     static let followMint = Color(hex: "#35EAB1")
