@@ -132,6 +132,27 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
         }
         return name
     }
+    // Compare only for presentation. A single changed word or digit can
+    // change a deadline, amount or instruction even in a long capture.
+    func originalInputForPreview(displayTitle: String) -> String? {
+        func normalized(_ text: String) -> String {
+            var value = text.lowercased()
+                .replacingOccurrences(of: "’", with: "'")
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            while let last = value.last, ".!?。！？".contains(last) { value.removeLast() }
+            return value.trimmingCharacters(in: .whitespaces)
+        }
+
+        let input = normalized(source)
+        guard !input.isEmpty else { return nil }
+        let titles = [normalized(displayTitle), normalized(title)]
+        if titles.contains(input) { return nil }
+        for prefix in ["please ", "remind me to ", "i need to "] where input.hasPrefix(prefix) {
+            if titles.contains(String(input.dropFirst(prefix.count))) { return nil }
+        }
+        return source
+    }
+
     var remainingLabel: String { Self.duration(remainingMinutes) }
     static let workdayMinutes = 8 * 60
     static let workweekMinutes = 5 * workdayMinutes

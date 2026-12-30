@@ -720,6 +720,7 @@ final class FollowthroughUITests: XCTestCase {
             XCTAssertTrue(system.staticTexts[second].firstMatch.waitForExistence(timeout: 10))
             XCTAssertTrue(system.staticTexts["No project"].firstMatch.exists)
             XCTAssertFalse(system.staticTexts["Navigation Studio"].firstMatch.exists)
+            XCTAssertFalse(system.staticTexts["Original input"].firstMatch.exists)
             record("Shortcut without project", application: system)
             open.tap()
             guard app.wait(for: .runningForeground, timeout: 15) else {

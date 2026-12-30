@@ -169,8 +169,9 @@ private struct SavedTaskDetails: View {
     }
 
     var body: some View {
+        let title = task.displayTitle(project: project, scopedProjectID: task.projectId)
         VStack(alignment: .leading, spacing: 13) {
-            header
+            header(title)
             planning
             if !task.steps.isEmpty {
                 Divider().overlay(.white.opacity(0.16))
@@ -179,8 +180,8 @@ private struct SavedTaskDetails: View {
             if !task.notes.isEmpty && task.notes != task.source {
                 details("Notes", task.notes)
             }
-            if !task.source.isEmpty {
-                details("Original input", task.source)
+            if let input = task.originalInputForPreview(displayTitle: title) {
+                details("Original input", input)
                     .padding(.leading, 10)
                     .overlay(alignment: .leading) {
                         Capsule().fill(Color.followMint).frame(width: 3)
@@ -191,7 +192,7 @@ private struct SavedTaskDetails: View {
         .modifier(CaptureSurface())
     }
 
-    private var header: some View {
+    private func header(_ title: String) -> some View {
         let titleSize = bodySize + 8
         let secondary = Color.white.opacity(0.66)
         return VStack(alignment: .leading, spacing: 5) {
@@ -201,7 +202,7 @@ private struct SavedTaskDetails: View {
                     .frame(width: titleSize)
                     .foregroundStyle(Color.followMint)
                     .accessibilityHidden(true)
-                Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
+                Text(title)
                     .font(.system(size: titleSize, weight: .bold))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)

@@ -50,5 +50,32 @@ struct VerifyTaskTitleDisplay {
         try expect(task.displayTitle(project: nil, scopedProjectID: project.id), task.title)
         try expect(task.displayTitle(project: project, scopedProjectID: project.id), "BM: Personal: Send quote")
         print("PASS: custom/legacy labels, missing projects, and mismatched scope")
+
+        func checkInput(_ input: String, visible: Bool) throws {
+            task.source = input
+            let original = task
+            let displayed = task.displayTitle(project: project, scopedProjectID: task.projectId)
+            guard task.originalInputForPreview(displayTitle: displayed) == (visible ? input : nil),
+                  task == original else { throw Failure(message: "Unexpected preview for \(input)") }
+        }
+        task.title = "Pick up coffee"
+        for source in ["", "  \n", task.title, " PICK  up\ncoffee! ", "Please pick up coffee.",
+                       "Remind me to pick up coffee", "I need to pick up coffee"] {
+            try checkInput(source, visible: false)
+        }
+        for source in ["Pick up coffee tomorrow", "Pick up coffee for 30m", "Don't pick up coffee",
+                       "Pick up coffee for Sam", "Pick up tea", "Please pick up coffee at 9"] {
+            try checkInput(source, visible: true)
+        }
+        task.title = "Pay Sam $50 at 9:30"
+        for source in ["Pay Sam $500 at 9:30", "Pay Sam $50 at 9:00", "Pay Sam $5.0 at 9:30"] {
+            try checkInput(source, visible: true)
+        }
+        task.title = "BM: Review Sam’s draft"
+        task.projectId = project.id
+        try checkInput("review sam's draft.", visible: false)
+        try checkInput(task.title, visible: false)
+        try checkInput("Review Pam's draft", visible: true)
+        print("PASS: Quick Capture hides repeated input and keeps changed details intact")
     }
 }
