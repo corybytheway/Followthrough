@@ -106,7 +106,7 @@ struct GuideArtwork: View {
                 case .lockPrompt:
                     GuideScreenshot(.guideLockPrompt, top: 0, height: 0.59)
                 case .saveShortcut:
-                    BackTapExample(title: "Shortcuts", first: "New Shortcut", second: "Capture a task", symbol: "plus")
+                    CaptureShortcutPreview()
                 case .touchSettings:
                     BackTapExample(title: "Accessibility", first: "Touch", second: "Back Tap", symbol: "hand.tap")
                 case .gesture:
@@ -158,6 +158,30 @@ private struct GuideScreenshot: View {
                 }
             }
             .clipShape(.rect(cornerRadius: 18))
+    }
+}
+
+private struct CaptureShortcutPreview: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            HStack {
+                Image(systemName: "figure.run")
+                    .font(.title2.weight(.semibold))
+                Spacer()
+                Image(systemName: "ellipsis")
+                    .font(.subheadline.bold())
+                    .frame(width: 26, height: 26)
+                    .background(.white.opacity(0.2), in: Circle())
+            }
+            Text("Followthrough Quick Capture")
+                .font(.headline)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: 194)
+        .background(Color(hex: "00BFA5").gradient, in: .rect(cornerRadius: 23))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
     }
 }
 

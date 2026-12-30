@@ -1,6 +1,7 @@
 // Created by Cory McCabe
 #if os(iOS)
 import SwiftUI
+import UIKit
 
 struct QuickCaptureSettings: View {
     var body: some View {
@@ -85,18 +86,18 @@ private enum CaptureSource: String, CaseIterable {
             ]
         case .backTap:
             [
-                GuideStep(.saveShortcut, "Save a shortcut",
-                          "Use your capture shortcut or create one in Shortcuts.",
-                          "Use a shortcut with just Followthrough’s Capture a task action. To make one, tap + in Shortcuts, search for Followthrough and add Capture a task. Leave the text blank so it asks each time. Save it as “Capture a task”."),
+                GuideStep(.saveShortcut, "Add the shortcut",
+                          "Confirm Add Shortcut, then come back here.",
+                          "Confirm Add Shortcut in Shortcuts, then return here. If you already have a capture shortcut, tap Next."),
                 GuideStep(.touchSettings, "Find Back Tap",
                           "Open iPhone Settings → Accessibility → Touch → Back Tap.",
                           "In your iPhone’s Settings app, open Accessibility, then Touch. Scroll down and tap Back Tap."),
                 GuideStep(.gesture, "Choose a gesture",
-                          "Pick Double Tap or Triple Tap, then select your shortcut.",
-                          "Tap Double Tap or Triple Tap. Scroll down to Shortcuts, select the capture shortcut you saved, then tap Back Tap to go back."),
+                          "Choose Double Tap or Triple Tap, then Followthrough Quick Capture.",
+                          "Tap Double Tap or Triple Tap. Scroll down to Shortcuts and select Followthrough Quick Capture or your existing capture shortcut."),
                 GuideStep(.prompt, "Try Back Tap",
                           "Keep your current app open.",
-                          "While using another app, tap the back of your iPhone two or three times to match your gesture. Type or dictate a task and tap Done, or tap Cancel to try it without saving.")
+                          "While using another app, tap the back of your iPhone two or three times. If asked, tap Allow to run the Followthrough action. Type or dictate a task and tap Done, or tap Cancel to try it without saving.")
             ]
         }
     }
@@ -153,6 +154,10 @@ private struct QuickCaptureGuide: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
 
+                if source == .backTap {
+                    AddCaptureShortcutButton()
+                }
+
                 VStack(spacing: 0) {
                     ForEach(Array(steps.dropLast().enumerated()), id: \.element.id) { number, step in
                         if number > 0 { Divider().padding(.leading, 56) }
@@ -174,6 +179,95 @@ private struct QuickCaptureGuide: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Quick Capture")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private enum CaptureShortcut {
+    static let name = "Followthrough Quick Capture"
+    static var editor: URL? {
+        var url = URLComponents()
+        url.scheme = "shortcuts"
+        url.host = "open-shortcut"
+        url.queryItems = [URLQueryItem(name: "name", value: name)]
+        return url.url
+    }
+}
+
+private struct AddCaptureShortcutButton: View {
+    @State private var showError = false
+
+    var body: some View {
+        Button(action: openShortcut) {
+            Label("Add Capture Task Shortcut", systemImage: "plus")
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .tint(Color.followPrimaryFill)
+        .foregroundStyle(Color.followPrimaryText)
+        .accessibilityIdentifier("addCaptureShortcut")
+        .alert("Couldn’t open the shortcut", isPresented: $showError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Make sure Apple’s Shortcuts app is installed and try again. You can also create a shortcut with Followthrough’s Capture a task action and leave the text blank.")
+        }
+    }
+
+    private func openShortcut() {
+        guard let data = NSDataAsset(name: "QuickCaptureShortcut")?.data else {
+            showError = true
+            return
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(CaptureShortcut.name)
+            .appendingPathExtension("shortcut")
+        do {
+            try data.write(to: url, options: .atomic)
+            // SwiftUI's OpenURLAction rejects local files. Let iOS open the
+            // signed document in Shortcuts so the user can review it first.
+            UIApplication.shared.open(url) { opened in
+                if !opened { showError = true }
+            }
+        } catch {
+            showError = true
+        }
+    }
+}
+
+private struct CaptureShortcutIconTip: View {
+    var body: some View {
+        if let editor = CaptureShortcut.editor {
+            Link(destination: editor) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(.followthroughMark)
+                        .font(.title2)
+                        .foregroundStyle(Color.followMint)
+                        .frame(width: 40, height: 40)
+                        .background(Color.followNavy, in: .rect(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Use the Followthrough logo")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("Optional. After adding the shortcut, open it here. Tap Edit if shown, then tap the icon beside the name. Choose Followthrough under Apps.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "arrow.up.forward")
+                        .font(.footnote.bold())
+                        .foregroundStyle(Color.followAccent)
+                        .accessibilityHidden(true)
+                }
+                .multilineTextAlignment(.leading)
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("editCaptureShortcutIcon")
+        }
     }
 }
 
@@ -294,6 +388,10 @@ private struct GuideStepPage: View {
                 }
                 Text(item.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Text(item.instructions).foregroundStyle(.secondary)
+                if item.id == .saveShortcut {
+                    AddCaptureShortcutButton()
+                    CaptureShortcutIconTip()
+                }
             }
             .frame(maxWidth: 520, alignment: .leading)
             .padding()
