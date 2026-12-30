@@ -89,7 +89,8 @@ def main():
                     captured = [{**task, "id": group, "title": body["source"],
                                  "source": body["source"], "captureGroupId": group, "captureIndex": 0}]
                     if body["source"].startswith("Prepare the studio for Friday"):
-                        today = datetime.now(ZoneInfo(initial["settings"]["timeZone"])).date()
+                        # The app can sync a new device time zone after the fixture starts.
+                        today = datetime.now(ZoneInfo(workspace["settings"]["timeZone"])).date()
                         captured[0].update(
                             title="Prepare the studio", priority="high", notBefore=today.isoformat(),
                             dueDate=(today + timedelta(days=1)).isoformat(),

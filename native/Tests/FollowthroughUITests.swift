@@ -524,8 +524,13 @@ final class FollowthroughUITests: XCTestCase {
         if shortcuts.buttons["Continue"].exists { shortcuts.buttons["Continue"].tap() }
         let add = shortcuts.buttons["Add Shortcut"].firstMatch
         XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 15))
-        XCTAssertTrue(shortcuts.staticTexts["Followthrough Quick Capture"].firstMatch.exists)
         record("Back Tap shortcut confirmation", application: shortcuts)
+        // iOS can append "-1" to a repeated import. Match the preview button
+        // so a pre-existing tile in the library can't satisfy this check.
+        let preview = shortcuts.buttons.matching(NSPredicate(
+            format: "label MATCHES %@", "More, Followthrough Quick Capture(-[0-9]+)?"
+        )).firstMatch
+        XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 5))
         // Leave the library unchanged. Returning should preserve the walkthrough.
         shortcuts.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(add.waitForNonExistence(timeout: 10))
@@ -589,8 +594,12 @@ final class FollowthroughUITests: XCTestCase {
         input.typeText("A draft over task details")
         XCTAssertEqual(input.value as? String, "A draft over task details")
         record("Capture over task details")
-        let card = app.descendants(matching: .any)["captureCard"].firstMatch
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 4, dy: card.frame.midY)).tap()
+        // On Duo the sheet is inset from the screen edge. Tap the visible
+        // card's gutter, clear of both the card and the sheet boundary.
+        let cards = app.descendants(matching: .any).matching(identifier: "captureCard")
+        let card = try XCTUnwrap(cards.allElementsBoundByIndex.first(where: \.isHittable))
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: -12, dy: 0)).tap()
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.value as? String, "Original menu bar task")
     }
@@ -609,6 +618,45 @@ final class FollowthroughUITests: XCTestCase {
             XCTAssertNotEqual(app.state, .runningForeground)
             try await assertCaptureCount(1, for: marker)
         }
+    }
+
+    func testOpenCapturedTaskPreservesUnsavedEditor() async throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let row = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", "Original menu bar task"
+        )).firstMatch
+        row.tap()
+        let title = app.textFields["taskTitle"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText(String(repeating: "x", count: 201))
+        let problem = app.descendants(matching: .any)["taskSaveProblem"].firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 5))
+        let draft = try XCTUnwrap(title.value as? String)
+
+        switchAwayFromCapture()
+        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        let marker = "Another task \(UUID().uuidString.prefix(8))"
+        try await definitions.intents["CaptureTaskIntent"].makeIntent(request: marker).run()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4318/__fixture/state"))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
+        let tasks = try XCTUnwrap(workspace["tasks"] as? [[String: Any]])
+        let id = try XCTUnwrap(tasks.first { $0["source"] as? String == marker }?["id"] as? String)
+        try await definitions.intents["OpenCapturedTaskIntent"].makeIntent(taskID: id).run()
+        app.activate()
+        XCTAssertTrue(problem.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, draft)
+        app.buttons["closeTask"].tap()
+        let discard = app.buttons["Discard changes"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        discard.tap()
+        let opened = NSPredicate { _, _ in title.exists && title.value as? String == marker }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: opened, evaluatedWith: nil)], timeout: 10), .completed)
+        try await assertCaptureCount(1, for: marker)
     }
     #endif
 

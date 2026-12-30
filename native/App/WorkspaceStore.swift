@@ -770,10 +770,9 @@ import Security
     #if os(iOS)
     func openShortcutTask(id: String) {
         loadStoredWorkspace()
-        guard let task = presentationWorkspace?.tasks.first(where: { $0.id == id && $0.deletedAt == nil }) else { return }
-        pendingTaskID = nil
         dismissCaptureFocus()
-        selectedTask = task
+        pendingTaskID = id
+        openPendingTask()
     }
 
     /* Previous long-press capture and receipt handling.
@@ -1374,8 +1373,13 @@ import Security
             showToday()
         }
     }
-    private func openPendingTask() {
-        guard let id = pendingTaskID, let task = presentationWorkspace?.tasks.first(where: { $0.id == id }) else { return }
+    func openPendingTask() {
+        guard let id = pendingTaskID else { return }
+        if selectedTask?.id == id { pendingTaskID = nil; return }
+        // Replacing a presented sheet can bypass its unsaved-changes dialog.
+        // Retry from onDismiss, using the latest copy of the requested task.
+        guard !captureOverSheet,
+              let task = presentationWorkspace?.tasks.first(where: { $0.id == id && $0.deletedAt == nil }) else { return }
         selectedTask = task; pendingTaskID = nil
     }
     private static func random() throws -> String {

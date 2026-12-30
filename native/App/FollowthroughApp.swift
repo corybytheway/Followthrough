@@ -141,13 +141,13 @@ struct RootView: View {
             }
         }
         .modifier(CapturePresentation(store: store))
-        .sheet(item: $store.selectedTask) { task in
+        .sheet(item: $store.selectedTask, onDismiss: store.openPendingTask) { task in
             TaskEditor(store: store, task: task)
                 #if os(iOS)
                 .modifier(CapturePresentation(store: store, inSheet: true))
                 #endif
         }
-        .sheet(isPresented: $store.photoReviewPresented) {
+        .sheet(isPresented: $store.photoReviewPresented, onDismiss: store.openPendingTask) {
             PhotoCaptureReviewView(store: store)
                 #if os(iOS)
                 .modifier(CapturePresentation(store: store, inSheet: true))
