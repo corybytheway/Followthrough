@@ -179,7 +179,7 @@ struct EditorConfirmButton: View {
                     Image(systemName: "checkmark")
                         .renderingMode(.original)
                         .symbolRenderingMode(.palette)
-                        .foregroundStyle(enabled ? Color.followPrimaryText : Color.secondary)
+                        .foregroundStyle(enabled ? Color.followActionLabel : Color.secondary)
                 }
                 .labelStyle(.iconOnly)
             } else {
@@ -187,13 +187,13 @@ struct EditorConfirmButton: View {
                     Image(systemName: "checkmark")
                         .renderingMode(.original)
                         .symbolRenderingMode(.palette)
-                        .foregroundStyle(enabled ? Color.followPrimaryText : Color.secondary)
+                        .foregroundStyle(enabled ? Color.followActionLabel : Color.secondary)
                 }
                 .labelStyle(.iconOnly)
             }
         }
         .modifier(FollowthroughProminentToolbarStyle())
-        .tint(.followPrimaryFill)
+        .tint(.followActionFill)
         .keyboardShortcut(.defaultAction)
         .disabled(!enabled)
         .accessibilityLabel("Save changes")
@@ -213,8 +213,8 @@ struct FollowthroughProminentToolbarStyle: ViewModifier {
 
 /// Keep action colors readable without tinting disabled controls muddy green.
 struct FollowthroughActionButtonStyle: ButtonStyle {
-    var fill: Color = .followPrimaryFill
-    var foreground: Color = .followPrimaryText
+    var fill: Color = .followActionFill
+    var foreground: Color = .followActionLabel
     var disabledForeground: Color = .secondary
     var disabledFill: Color = .secondary.opacity(0.12)
     @Environment(\.isEnabled) private var isEnabled
@@ -466,11 +466,11 @@ struct SidebarSettingsButton: View {
             if #available(macOS 26.0, *) {
                 SidebarSettingsControl(expanded: expanded, selected: selected, onSelect: onSelect)
                     .buttonStyle(.glass)
-                    .tint(.clear)
+                    .tint(nil)
             } else {
                 SidebarSettingsControl(expanded: expanded, selected: selected, onSelect: onSelect)
                     .buttonStyle(.bordered)
-                    .tint(.primary)
+                    .tint(nil)
             }
         }
         .buttonBorderShape(.capsule)
@@ -501,7 +501,7 @@ private struct SidebarSettingsControl: View {
                     .clipped()
                     .accessibilityHidden(true)
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(selected ? Color.followSelection : Color.followSupporting)
         }
     }
 }

@@ -1,8 +1,8 @@
 // Created by Cory McCabe
 import SwiftUI
 
-/// Mint and navy form the action palette. Mac sidebar icons and iOS tabs share navigation blue.
-/// Darker green keeps links and small text legible on light surfaces.
+/// Brand swatches are shared with widgets. Use the interaction roles below
+/// for iOS and macOS controls, independent of the screen that contains them.
 extension Color {
     static let followMint = Color(hex: "#35EAB1")
     static let followNavy = Color(hex: "#15243B")
@@ -10,23 +10,50 @@ extension Color {
     static var followPrimaryFill: Color { followAdaptiveColor(light: 0x15243B, dark: 0x35EAB1) }
     static var followPrimaryText: Color { followAdaptiveColor(light: 0x35EAB1, dark: 0x15243B) }
     // Work-day selection uses the same borderless palette on every platform.
-    static var workDaySelectedFill: Color { followAdaptiveColor(light: 0xA5E5CE, dark: 0x2D654E) }
-    static var workDaySelectedText: Color { followAdaptiveColor(light: 0x07563E, dark: 0xB5FFE0) }
+    static var workDaySelectedFill: Color { followAdaptiveColor(light: 0xDCE7FF, dark: 0x253D6E) }
+    static var workDaySelectedText: Color { followAdaptiveColor(light: 0x1845AC, dark: 0xD6E5FF) }
     static var workDayOffFill: Color { followAdaptiveColor(light: 0xECEEF1, dark: 0x303236) }
-    static var workDayOffText: Color { followAdaptiveColor(light: 0x667085, dark: 0xCFD2D8) }
+    static var workDayOffText: Color { followAdaptiveColor(light: 0x596478, dark: 0xCFD2D8) }
 
-    static let followViolet = Color(hex: "#7948CF")
-    static var followAccent: Color { followAdaptiveColor(light: 0x006D49, dark: 0x35EAB1) }
     static var followBlue: Color { followAdaptiveColor(light: 0x245BDF, dark: 0x7AA2FF) }
 
-    /// iOS Settings actions use brighter green on light surfaces and mint on dark surfaces.
-    static var followSettingsAccent: Color {
-        #if os(iOS)
-        followAdaptiveColor(light: 0x00865E, dark: 0x35EAB1)
-        #else
-        followAccent
-        #endif
-    }
+    // One leading action per surface. Navy text stays readable on mint in both appearances.
+    static var followActionFill: Color { followMint }
+    static var followActionLabel: Color { followNavy }
+    // Use blue for navigation and selected controls.
+    static var followLink: Color { followBlue }
+    static var followLinkOnNavy: Color { Color(hex: "#A7C2FF") }
+    static var followSwitchOn: Color { followMint }
+    static var followSelection: Color { followBlue }
+    static var followSelectionSurface: Color { followSelection.opacity(0.075) }
+    // The track lives on navy in both appearances. Both joins exceed 3:1.
+    static var followProgressTrack: Color { Color(hex: "#5C7088") }
+    // Keep passive symbols and notices neutral.
+    static var followSupporting: Color { followAdaptiveColor(light: 0x526073, dark: 0xB9C2CF) }
+    static var followNoticeSurface: Color { followAdaptiveColor(light: 0xE7EAF0, dark: 0x303339) }
+    // Fixed blue keeps the white savings text legible even in dark mode.
+    static let followSavingsFill = Color(hex: "#245BDF")
+    static var followWarning: Color { followAdaptiveColor(light: 0x8B5700, dark: 0xFFCA70) }
+    static var followError: Color { followAdaptiveColor(light: 0xB3262C, dark: 0xFF979B) }
+    static var followSelectionLabel: Color { followAdaptiveColor(light: 0xFFFFFF, dark: 0x15243B) }
+
+    // On iPhone, handoff is the only purple action. Calendar checkmarks
+    // keep their green affordance independently of selection elsewhere.
+    #if os(iOS)
+    static let followHandoffFill = Color(hex: "#7948CF")
+    static let followHandoffLabel = Color.white
+    static var followCalendarCheckFill: Color { followMint }
+    static var followCalendarCheckLabel: Color { followNavy }
+    static var followCalendarCheck: Color { followAdaptiveColor(light: 0x00865E, dark: 0x35EAB1) }
+    static var followTrialEndedSurface: Color { followAdaptiveColor(light: 0xE3EBFF, dark: 0x1D2C49) }
+    #else
+    static var followHandoffFill: Color { followActionFill }
+    static var followHandoffLabel: Color { followActionLabel }
+    static var followCalendarCheckFill: Color { followSelection }
+    static var followCalendarCheckLabel: Color { followSelectionLabel }
+    static var followCalendarCheck: Color { followSelection }
+    static var followTrialEndedSurface: Color { followNoticeSurface }
+    #endif
 
     private static func followAdaptiveColor(light: UInt32, dark: UInt32) -> Color {
         #if os(iOS)

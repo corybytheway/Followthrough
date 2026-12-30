@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import { membershipMode } from './membership-mode';
 import { env } from 'cloudflare:workers';
 import {
   newAccountWorkspace,
@@ -23,6 +24,28 @@ const flags = async (ownerId: string) => ({
   ...(await calendarFlags(ownerId)),
 });
 
+// Never persist a cached access decision. Reconcile the same first-capture
+// receipt on reads so a transient Supabase outage cannot restart a trial.
+async function workspaceState(ownerId: string, workspace: Workspace) {
+  const { firstTrialCaptureAt, firstSandboxCaptureAt, ...state } = workspace;
+  const mode = await membershipMode(env, ownerId);
+  if (!mode)
+    return { ...state, integrations: await flags(ownerId) };
+  const membership = import('./membership')
+    .then(({ readMembership }) =>
+      readMembership(env, ownerId, workspace.settings.timeZone,
+        mode === 'Sandbox' ? firstSandboxCaptureAt : firstTrialCaptureAt, fetch, mode),
+    )
+    .catch(() => {
+      // D1 has already committed. Keep the workspace usable, and do not
+      // misrepresent unavailable billing data as a downgrade to Free.
+      console.warn('Followthrough membership unavailable. Retrying on next sync.');
+      return null;
+    });
+  const [integrations, access] = await Promise.all([flags(ownerId), membership]);
+  return { ...state, integrations, membership: access };
+}
+
 export async function readWorkspace(
   ownerId: string,
 ): Promise<{ workspace: Workspace; revision: number }> {
@@ -42,12 +65,11 @@ export async function snapshot(ownerId: string): Promise<Snapshot> {
   const { workspace, revision } = await readWorkspace(ownerId),
     schedule = plan(workspace);
   return {
-    ...workspace,
+    ...(await workspaceState(ownerId, workspace)),
     blocks: schedule.blocks,
     warnings: schedule.warnings,
     revision,
     currentDate: localDay(Date.now(), workspace.settings.timeZone),
-    integrations: await flags(ownerId),
   };
 }
 export async function mutate(
@@ -78,6 +100,17 @@ export async function mutate(
       ...workspace.recentRequests.slice(-99),
       requestId,
     ];
+    // Edits, email updates without new tasks, previews, retries and failed
+    // writes never start the clock. Ignore pre-rollout task history.
+    if (
+      workspace.tasks.length > current.workspace.tasks.length &&
+      (input.action === 'capture_task' || input.action === 'capture_tasks' ||
+        input.action === 'capture_email_tasks' || input.action === 'create_task')
+    ) {
+      const mode = await membershipMode(env, ownerId);
+      if (mode === 'Sandbox') workspace.firstSandboxCaptureAt ??= workspace.plannedAt;
+      if (mode === 'Production') workspace.firstTrialCaptureAt ??= workspace.plannedAt;
+    }
     const payload = JSON.stringify(workspace);
     if (new TextEncoder().encode(payload).length > 1_800_000)
       throw new InputError(
@@ -107,11 +140,10 @@ export async function mutate(
     }
     return {
       state: {
-        ...workspace,
+        ...(await workspaceState(ownerId, workspace)),
         revision: current.revision + 1,
         warnings: schedule.warnings,
         currentDate: localDay(Date.now(), workspace.settings.timeZone),
-        integrations: await flags(ownerId),
       },
       result,
     };

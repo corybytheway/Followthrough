@@ -223,9 +223,11 @@ struct WidgetPlan: Codable, Sendable {
     let updatedAt: Date
     let timeZone: String
     let blocks: [UpNextBlock<Preview>]
+    let widgetAccess: FTMembership.WidgetAccess?
 
     init(workspace: Workspace, now: Date, updatedAt: Date) {
         self.updatedAt = updatedAt
+        widgetAccess = workspace.membership?.widgetAccess
         timeZone = workspace.settings.timeZone
         blocks = workspace.upcomingBlocks(at: now).map { block in
             let task = block.task
@@ -240,6 +242,15 @@ struct WidgetPlan: Codable, Sendable {
         let expired = next == nil && !blocks.isEmpty
         return .init(title: next?.title ?? (expired ? "Open Followthrough to sync" : "That’s it for today!"), taskId: next?.id,
                      project: next?.project, remaining: next?.remaining, updatedAt: updatedAt, hasSyncedWorkspace: !expired)
+    }
+
+    // WidgetKit may defer a reload. Pre-schedule a privacy-safe entry exactly
+    // at expiry even if the app never foregrounds or a task spans the cutoff.
+    func lockScreenDates(from now: Date) -> [Date] {
+        guard let access = widgetAccess else { return timelineDates(from: now) }
+        guard access.allowsDetails(at: now) else { return [now] }
+        guard let end = access.until else { return timelineDates(from: now) }
+        return timelineDates(from: now).filter { $0 < end } + [end]
     }
 
     func timelineDates(from now: Date) -> [Date] {

@@ -29,6 +29,160 @@ final class FollowthroughUITests: XCTestCase {
         return server
     }
 
+    func testPhoneProPaywall() {
+        app.launchArguments.append("--preview-pro-offer")
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "offer-" + UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ name: String) {
+            let button = app.buttons[name].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 7), name + " " + app.debugDescription)
+            if !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+
+        let annual = app.buttons["membershipPlan-annual"].firstMatch
+        let lifetime = app.buttons["membershipPlan-lifetime"].firstMatch
+        XCTAssertTrue(annual.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(annual.isSelected)
+        XCTAssertTrue(app.staticTexts["Unlimited AI task captures"].exists)
+        XCTAssertTrue(lifetime.label.contains("$199"))
+        XCTAssertFalse(lifetime.label.contains("100"))
+        XCTAssertTrue(app.staticTexts["Renews at $59.99 a year until canceled."].exists)
+        XCTAssertEqual(app.buttons["membershipPurchase"].firstMatch.label, "Subscribe")
+        record("iPhone Pro annual")
+        tap("membershipPlan-monthly")
+        XCTAssertTrue(app.staticTexts["Renews at $6.99 a month until canceled."].exists)
+        XCTAssertEqual(app.buttons["membershipPurchase"].firstMatch.label, "Subscribe")
+        tap("membershipPlan-lifetime")
+        XCTAssertTrue(app.staticTexts["One payment of $199. No recurring charges."].exists)
+        XCTAssertEqual(app.buttons["membershipPurchase"].firstMatch.label, "Purchase")
+        record("iPhone Pro lifetime")
+        tap("membershipPurchase")
+        XCTAssertTrue(app.buttons["membershipConfirmPreview"].waitForExistence(timeout: 5))
+        record("iPhone Pro confirmation")
+        tap("membershipConfirmPreview")
+        XCTAssertTrue(app.staticTexts["Lifetime Pro"].waitForExistence(timeout: 5))
+        tap("membershipScenarios")
+        tap("Day 31")
+        XCTAssertTrue(app.staticTexts["0 of 7"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Lock Screen"].exists)
+        XCTAssertTrue(app.staticTexts["Control Center"].exists)
+        tap("membershipSeePro")
+        XCTAssertTrue(app.staticTexts["The Lifetime offer has ended."].waitForExistence(timeout: 5))
+        XCTAssertFalse(lifetime.exists)
+        tap("membershipRestore")
+        XCTAssertTrue(app.staticTexts["Restore the last plan you tried in this preview."].waitForExistence(timeout: 5))
+        tap("membershipConfirmPreview")
+        XCTAssertTrue(app.staticTexts["Lifetime Pro"].waitForExistence(timeout: 5))
+        tap("membershipResetPreview")
+        tap("membershipStayFree")
+        XCTAssertTrue(app.staticTexts["7 of 7"].waitForExistence(timeout: 5))
+    }
+
+    func testEmailForwardingOnTrialAndFree() async throws {
+        let server = "http://127.0.0.1:4571"
+        func launch(_ mode: String) async throws {
+            guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/" + mode)!),
+                  let session = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  session["ownerId"] as? String == "membership-sample" else {
+                throw XCTSkip("Start native/Scripts/serve-membership-fixture.py")
+            }
+            app.launchArguments = ["-server", server]
+            app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = data.base64EncodedString()
+            app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "forwarding-" + UUID().uuidString
+            app.launch()
+            XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
+            tapTab("Settings")
+            let link = app.buttons["emailForwardingSettings"]
+            XCTAssertTrue(link.waitForExistence(timeout: 6))
+            link.tap()
+        }
+        defer { app.terminate() }
+        try await launch("trial")
+        let enable = app.buttons["enableVerifiedSender"].firstMatch
+        XCTAssertTrue(enable.waitForExistence(timeout: 6))
+        let address = app.descendants(matching: .any)["forwardingAddress"].firstMatch
+        XCTAssertEqual(address.label, "tasks@followthrough.link")
+        record("Forwarding setup")
+        enable.tap()
+        let copy = app.buttons["Copy address"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["user@example.com"].exists)
+        XCTAssertEqual(address.label, "tasks@followthrough.link")
+        record("Forwarding ready")
+        copy.tap()
+        XCTAssertTrue(app.buttons["Address copied"].waitForExistence(timeout: 4))
+        app.terminate()
+        try await launch("limit")
+        XCTAssertTrue(copy.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["user@example.com"].exists)
+        XCTAssertFalse(app.buttons["Send verification code"].exists)
+        XCTAssertEqual(address.label, "tasks@followthrough.link")
+        record("Forwarding paused")
+    }
+
+    func testMembershipAndTrialExpiry() async throws {
+        let server = "http://127.0.0.1:4571"
+        func verifyDateOnly() {
+            let billingClaim = NSPredicate(format: "label CONTAINS[c] 'charged' OR label CONTAINS[c] 'automatic renewal'")
+            XCTAssertFalse(app.staticTexts.matching(billingClaim).firstMatch.exists)
+        }
+        func launch(_ mode: String) async throws {
+            guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/" + mode)!),
+                  let session = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  session["ownerId"] as? String == "membership-sample" else {
+                throw XCTSkip("Start native/Scripts/serve-membership-fixture.py")
+            }
+            app.launchArguments = ["-server", server]
+            app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = data.base64EncodedString()
+            app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "membership-" + UUID().uuidString
+            app.launch()
+            XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
+        }
+        try await launch("trial")
+        defer { app.terminate() }
+        tapTab("Settings")
+        let link = app.buttons["membershipSettings"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(app.staticTexts["7 days of Pro left"].waitForExistence(timeout: 5))
+        verifyDateOnly()
+        record("Membership trial")
+        app.terminate()
+        try await launch("expire")
+        let notice = app.buttons["membershipNotice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 6))
+        notice.tap()
+        XCTAssertTrue(app.staticTexts["Final day of Pro"].waitForExistence(timeout: 5))
+        verifyDateOnly()
+        record("Membership countdown")
+        // No revision bump, manual refresh or app relaunch at the boundary.
+        XCTAssertTrue(app.staticTexts["Free plan"].waitForExistence(timeout: 20))
+        verifyDateOnly()
+        XCTAssertTrue(app.staticTexts["AI captures this week"].exists)
+        XCTAssertTrue(app.staticTexts["0 of 7"].exists)
+        XCTAssertTrue(app.staticTexts["Resets Monday. One prompt can create several tasks."].exists)
+        XCTAssertTrue(app.staticTexts["Do This For Me"].exists)
+        XCTAssertTrue(app.staticTexts["Email forwarding"].exists)
+        record("Membership free")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 4))
+        record("Membership day 31")
+        app.buttons["Dismiss membership reminder"].tap()
+        XCTAssertFalse(notice.exists)
+        app.terminate()
+        try await launch("limit")
+        tapTab("Settings")
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(app.staticTexts["7 of 7"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Basic capture stays available. AI resets Monday."].exists)
+        XCTAssertTrue(app.staticTexts["0 of 1"].exists)
+        record("Membership weekly limit")
+    }
+
     func testTaskListAndOpenDetailsReceiveRemoteChanges() async throws {
         let server = try await launchAssistantFixture()
         defer { app.terminate() }

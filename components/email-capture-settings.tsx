@@ -1,6 +1,8 @@
 // Created by Cory McCabe
 'use client';
 import { useEffect, useState } from 'react';
+import type { Membership } from '@/lib/membership';
+import { useCurrentAccess } from '@/components/membership-settings';
 import { Mail } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,7 +19,8 @@ const emptyStatus: Status = {
   allowedSenders: [],
 };
 
-export default function EmailCaptureSettings() {
+export default function EmailCaptureSettings({ membership }: { membership?: Membership | null }) {
+  const { access } = useCurrentAccess(membership);
   const [status, setStatus] = useState(emptyStatus);
   const [loaded, setLoaded] = useState(false);
   const [address, setAddress] = useState('');
@@ -104,6 +107,28 @@ export default function EmailCaptureSettings() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (access === null || access?.status === 'free') {
+    return (
+      <section className="settings-card membership-card">
+        <Mail aria-hidden="true" />
+        <h2>Email capture</h2>
+        {access === null ? (
+          <p>We couldn’t check your plan. Refresh to confirm forwarding before sending email.</p>
+        ) : status.connected ? (
+          <>
+            <span className="status-label">Forwarding paused</span>
+            <p>Your settings are saved. Turn off automatic forwarding in your mail app until you resume Pro.</p>
+            <p>{status.address}</p>
+            <p>Accepted senders: {status.allowedSenders.join(', ')}</p>
+          </>
+        ) : (
+          <p>{loaded ? 'Email forwarding requires Pro. You can paste an email into capture anytime.' : 'Checking connection…'}</p>
+        )}
+        {error && <p role="alert">{error}</p>}
+      </section>
+    );
   }
 
   return (

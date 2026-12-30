@@ -78,6 +78,34 @@
       "when": 1792710306716,
       "tag": "0010_email_capture_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798602854185,
+      "tag": "0011_pro_ai_captures",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798611499372,
+      "tag": "0012_testflight_memberships",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798616220243,
+      "tag": "0013_email_forwarding",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798617171809,
+      "tag": "0014_shared_inbox",
+      "breakpoints": true
     }
   ]
 }

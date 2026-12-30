@@ -1,5 +1,5 @@
 // Created by Cory McCabe
-import { connectedGoogleAccounts, googleOutputAccount } from './calendar-model';
+import { connectedGoogleAccounts, googleOutputAccount, needsGoogleReconnect } from './calendar-model';
 import { hash } from './calendar-security';
 import type { BusyEvent } from './model';
 import { openAIConnection } from './openai-connection';
@@ -30,6 +30,13 @@ export async function syncCalendars(
   return withCalendarLock(owner, async () => {
     const { connection, credentials } = await readCalendar(owner);
     if (!connection.syncEnabled) return { skipped: true };
+    if (connection.googleAccounts?.some(account =>
+      needsGoogleReconnect(credentials.googleAccounts?.[account.id]) &&
+      (account.selected.length || account.id === connection.outputGoogleAccountId || account.id === connection.previousOutput?.accountId))) {
+      // Never plan over missing busy periods or erase the previous busy snapshot.
+      if (trigger === 'background') return { skipped: true, reason: 'reconnect_google' };
+      throw new InputError('Reconnect Google Calendar in Settings to resume sync.');
+    }
     const started = Date.now();
     if (
       trigger === 'background' &&
@@ -180,7 +187,15 @@ export async function syncCalendars(
               task.source.trim(),
           )
           .slice(0, 3);
-        for (const task of candidates) {
+        // Basic captures must not trigger unmetered AI during a later sync.
+        // If access is unavailable, keep syncing calendars without suggestions.
+        const canSuggest = candidates.length > 0 && (
+          (calendarConfig().FT_MEMBERSHIP_ENABLED !== 'true' && calendarConfig().FT_TESTFLIGHT_MEMBERSHIPS !== 'true') ||
+          await import('./membership-policy')
+            .then(({ allowSmartSuggestions }) => allowSmartSuggestions(owner, initial.workspace))
+            .catch(() => false)
+        );
+        for (const task of canSuggest ? candidates : []) {
           if (Date.now() - started > 150_000) break;
           try {
             const draft = await aiDraft(

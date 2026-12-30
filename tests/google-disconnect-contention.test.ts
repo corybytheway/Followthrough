@@ -19,12 +19,7 @@ import * as engine from '../lib/suggestion-engine';
 import * as suggestionModel from '../lib/suggestion-model';
 import * as acceptance from '../lib/suggestion-acceptance';
 import * as groups from '../lib/suggestion-groups';
-import * as bounded from '../lib/bounded-workers';
-import * as gmailReplay from '../lib/gmail-replay';
-import * as gmailClient from '../lib/gmail-client';
-import * as gmailAnalysis from '../lib/gmail-analysis';
-import * as gmailFollowups from '../lib/gmail-followups';
-import type { GmailConversation } from '../lib/gmail-suggestion-data';
+import { googleAccess, GOOGLE_SCOPES } from '../lib/google-calendar';
 import type { SuggestionCandidate } from '../lib/suggestion-model';
 import type * as CalendarStore from '../lib/calendar-store';
 import type * as WorkspaceStore from '../lib/store';
@@ -46,11 +41,7 @@ function load<T>(file: string, dependencies: Record<string, unknown>): T {
 }
 
 function fixture(providers: {
-  read?: (token: string, threadId: string, now?: number) => Promise<GmailConversation>;
-  analyze?: typeof gmailAnalysis.analyzeGmailConversations;
-  update?: typeof gmailClient.updateGmailCheckpoint;
   google?: Partial<typeof import('../lib/google-calendar')>;
-  profile?: string;
 } = {}) {
   const database = new DatabaseSync(':memory:');
   const journal = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json', import.meta.url), 'utf8')) as { entries: { tag: string }[] };
@@ -98,7 +89,7 @@ function fixture(providers: {
     './suggestion-model': suggestionModel, './suggestion-acceptance': acceptance, './suggestion-groups': groups,
   });
   const google = {
-    GOOGLE_SCOPES: ['calendar-access'],
+    GOOGLE_SCOPES,
     googleAccess: async (secret: calendarModel.GoogleCredentials) => secret.refreshToken!,
     googleBusy: async () => [], googleOutputBusy: async () => [],
     restoreMovedGoogleMetadata: async () => {}, reconcileGoogle: async () => 0,
@@ -111,13 +102,6 @@ function fixture(providers: {
     './icloud-calendar': { icloudBusy: async () => [], reconcileIcloud: async () => 0 },
     './zoho-calendar': { zohoBusy: async () => [] },
   });
-  const gmail = load<typeof import('../lib/gmail-suggestions')>('../lib/gmail-suggestions.ts', {
-    './bounded-workers': bounded, './gmail-replay': gmailReplay, './google-calendar': google, './calendar-store': calendar, './calendar-model': calendarModel, './store': workspace,
-    './openai-connection': { openAIConnection: async () => ({ key: 'synthetic-key', model: 'synthetic-model' }) },
-    './calendar-security': security, './validation': validation, './gmail-followups': gmailFollowups, './suggestion-store': suggestions,
-    './gmail-client': { ...gmailClient, gmailConversation: providers.read, updateGmailCheckpoint: providers.update, gmailGet: async () => ({ emailAddress: providers.profile || multiEmails[0] }) },
-    './gmail-analysis': { reserveGmailAnalysis: gmailAnalysis.reserveGmailAnalysis, analyzeGmailConversations: providers.analyze },
-  });
   const dependencies = {
     '@/lib/http': { requireOwner: async () => owner, jsonBody: (request: Request) => request.json(), fail: (error: unknown) => {
       if (!(error instanceof validation.InputError)) throw error;
@@ -125,15 +109,14 @@ function fixture(providers: {
     } },
     '@/lib/validation': validation, '@/lib/calendar-store': calendar, '@/lib/calendar-model': calendarModel,
     '@/lib/calendar-security': security, '@/lib/store': workspace, '@/lib/suggestion-store': suggestions,
-    '@/lib/google-calendar': google, '@/lib/icloud-calendar': {}, '@/lib/zoho-calendar': {}, '@/lib/calendar-sync': sync, '@/lib/gmail-suggestions': gmail,
+    '@/lib/google-calendar': google, '@/lib/icloud-calendar': {}, '@/lib/zoho-calendar': {}, '@/lib/calendar-sync': sync,
   };
   type Route = { POST: (request: Request) => Promise<Response> };
   const route = load<Route>('../app/api/calendars/route.ts', dependencies);
   const nativeRoute = load<Route>('../app/api/native/calendars/route.ts', { '../../calendars/route': route });
   const suggestionRoute = load<Route>('../app/api/suggestions/route.ts', dependencies);
   const callback = load<{ GET: (request: Request) => Promise<Response> }>('../app/api/calendars/google/callback/route.ts', dependencies);
-  const eraseRoute = load<{ DELETE: (request: Request) => Promise<Response> }>('../app/api/account/data/route.ts', { ...dependencies, 'cloudflare:workers': workers });
-  return { database, owner, retained, calendar, workspace, suggestions, route, nativeRoute, suggestionRoute, eraseRoute, gmail, sync, callback, config: workers.env,
+  return { database, owner, retained, calendar, workspace, suggestions, route, nativeRoute, suggestionRoute, sync, callback, config: workers.env,
     observeSuggestionLeaseAttempt: (observe: () => void) => { onSuggestionLeaseAttempt = observe; } };
 }
 
@@ -241,98 +224,56 @@ function followupCandidate(): SuggestionCandidate {
       notBefore: null, notes: '', steps: ['Ask about the next project'], blockedByTaskIndexes: [], waitingFor: 'The first video project is completed' }],
   };
 }
-for (const action of ['preview_gmail_task', 'queue_gmail_followups']) {
-  for (const stage of ['mail', 'analysis']) {
-    for (const stop of ['disable_gmail', 'disconnect_google', 'erase']) {
-      void test(`${stop} waits for ${action} during ${stage}, then prevents further Gmail processing`, async () => {
-        const provider = deferred();
-        const reached = deferred();
-        const attempt = deferred();
-        const calls: string[] = [];
-        const f = fixture({
-          read: async () => {
-            calls.push('mail started');
-            if (stage === 'mail') { reached.resolve(); await provider.promise; }
-            calls.push('mail finished');
-            return { id: 'abcdef', messages: [{ id: 'a1', date: new Date().toISOString(), sender: 'client@example.test', subject: 'Product video', text: 'After the video is completed, discuss the second project.', sent: false }] };
-          },
-          analyze: async () => {
-            calls.push('analysis started');
-            if (stage === 'analysis') { reached.resolve(); await provider.promise; }
-            calls.push('analysis finished');
-            return [followupCandidate()];
-          },
-        });
-        let preview: Promise<Response> | undefined;
-        let decision: Promise<Response> | undefined;
-        try {
-          const task = await seedPreview(f);
-          const request = () => f.suggestionRoute.POST(new Request('http://localhost/api/suggestions', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, taskId: task.id }),
-          }));
-          preview = request();
-          await Promise.race([reached.promise, preview.then((response) => { throw new Error(`Preview ended before ${stage}: HTTP ${response.status}`); })]);
-          const previewLease = f.database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get(f.owner)?.token;
-          // A formerly assigned pilot owner may erase their account while prior work is still in flight.
-          if (stop === 'erase') f.config.CALENDAR_BACKGROUND_OWNER_ID = 'new-owner';
-          f.observeSuggestionLeaseAttempt(attempt.resolve);
-          const stopRequest = new Request(`http://localhost${stop === 'erase' ? '/api/account/data' : stop === 'disconnect_google' ? '/api/calendars' : '/api/suggestions'}`, {
-            method: stop === 'erase' ? 'DELETE' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(stop === 'erase' ? { confirm: 'DELETE' } : { action: stop }),
-          });
-          let finished = false;
-          decision = (stop === 'erase' ? f.eraseRoute.DELETE(stopRequest) : stop === 'disconnect_google' ? f.route.POST(stopRequest) : f.suggestionRoute.POST(stopRequest))
-            .then((response) => { finished = true; return response; });
-          await attempt.promise;
-          await setImmediate();
-          assert.equal(finished, false, 'Stop must not report success while Gmail preview is still retrieving or analyzing email.');
-          assert.ok(previewLease);
-          assert.equal(f.database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get(f.owner)?.token, previewLease);
-          provider.resolve();
-          assert.equal((await preview).status, 200);
-          assert.equal((await decision).status, 200);
-          assert.deepEqual(calls, ['mail started', 'mail finished', 'analysis started', 'analysis finished']);
-          if (stop === 'erase') {
-            assert.equal(f.database.prepare('SELECT payload FROM task_suggestion_states WHERE owner_id = ?').get(f.owner), undefined);
-            assert.equal(f.database.prepare('SELECT document FROM workspaces WHERE owner_id = ?').get(f.owner), undefined);
-          } else {
-            const state = await f.suggestions.readSuggestions(f.owner);
-            assert.equal(state.gmail.enabled, false);
-            assert.equal(state.items.some((item) => item.kind === 'gmail'), false);
-            assert.equal((await f.workspace.readWorkspace(f.owner)).workspace.tasks.length, 1);
-          }
-          const callCount = calls.length;
-          assert.ok((await request()).status >= 400);
-          assert.equal(calls.length, callCount);
-          assert.equal(f.database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get(f.owner), undefined);
-        } finally {
-          provider.resolve();
-          await Promise.allSettled([...(preview ? [preview] : []), ...(decision ? [decision] : []), ...f.retained]);
-          f.database.close();
-        }
-      });
-    }
-  }
-}
-for (const failingStage of ['mail', 'analysis']) {
-  void test(`a Gmail preview ${failingStage} failure releases its lease`, async () => {
-    const f = fixture({
-      read: async () => { if (failingStage === 'mail') throw new validation.InputError('Synthetic read failure'); return { id: 'abcdef', messages: [] }; },
-      analyze: async () => { throw new validation.InputError('Synthetic analysis failure'); },
-    });
+void test('stale encrypted Gmail proposals cannot be accepted and refresh preserves accepted tasks', async (t) => {
+  const f = fixture();
+  const requests = t.mock.method(globalThis, 'fetch', async () => { throw new Error('No provider calls expected'); });
+  try {
+    const accepted = await seedPreview(f);
+    const state = await f.suggestions.readSuggestions(f.owner);
+    state.gmail.enabled = true;
+    state.gmail.queue = ['legacy-thread'];
+    await f.suggestions.mergeCandidates(f.owner, state, [followupCandidate()]);
+    const [stale] = state.items;
+    const key = f.config.CALENDAR_ENCRYPTION_KEY;
+    const context = `suggestions:${f.owner}`;
+    // Seed the old payload directly. Normal writes strip email proposals.
+    f.database.prepare('UPDATE task_suggestion_states SET payload=? WHERE owner_id=?')
+      .run(await security.seal(state, key, context), f.owner);
+    const current = await f.suggestions.suggestionResponse(f.owner);
+    assert.deepEqual(current.suggestions, []);
+    assert.equal(current.status.gmailEnabled, false);
+    const result = await f.suggestionRoute.POST(postInput('/api/native/suggestions', {
+      action: 'accept', id: stale.id, version: stale.version, drafts: stale.drafts,
+    }));
+    assert.equal(result.status, 400);
+    const refresh = await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'refresh', force: true }));
+    assert.equal(refresh.status, 200);
+    assert.deepEqual((await f.workspace.readWorkspace(f.owner)).workspace.tasks, [accepted]);
+    const row = f.database.prepare('SELECT payload FROM task_suggestion_states WHERE owner_id=?').get(f.owner)!;
+    const saved = await security.unseal<SuggestionStore.SuggestionState>(String(row.payload), key, context);
+    assert.deepEqual(saved.gmail.queue, []);
+    assert.ok(saved.items.every(item => item.kind !== 'gmail'));
+    assert.equal(requests.mock.callCount(), 0);
+  } finally { f.database.close(); }
+});
+
+for (const action of ['preview_gmail_task', 'queue_gmail_followups', 'connect_gmail', 'replay_gmail_task']) {
+  void test(action + ' is retired even for the original pilot and an accepted email task', async () => {
+    const f = fixture();
     try {
       const task = await seedPreview(f);
-      const response = await f.suggestionRoute.POST(new Request('http://localhost/api/suggestions', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'preview_gmail_task', taskId: task.id }),
-      }));
-      assert.equal(response.status, 400);
-      assert.equal(f.database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get(f.owner), undefined);
-      await f.suggestions.suggestionAction(f.owner, { action: 'disable_gmail' });
-      assert.equal((await f.suggestions.readSuggestions(f.owner)).gmail.enabled, false);
+      for (const path of ['/api/suggestions', '/api/native/suggestions']) {
+        const response = await f.suggestionRoute.POST(postInput(path, { action, taskId: task.id, confirmAI: true, confirmReadOnly: true }));
+        assert.equal(response.status, 410);
+        assert.equal((await response.json() as { authorizationUrl?: string }).authorizationUrl, undefined);
+      }
+      assert.equal((await f.calendar.readCalendar(f.owner)).credentials.oauth, undefined);
+      assert.equal((await f.workspace.readWorkspace(f.owner)).workspace.tasks[0].id, task.id);
     } finally { f.database.close(); }
   });
 }
 
-
+const mailScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const multiEmails = ['work@example.test', 'personal@example.test'];
 async function seedMultipleAccounts(f: ReturnType<typeof fixture>, count = 2) {
   const connection = calendarModel.emptyCalendarConnection();
@@ -348,7 +289,7 @@ async function seedMultipleAccounts(f: ReturnType<typeof fixture>, count = 2) {
   connection.primaryMetadataRestored = true;
   const credentials: calendarModel.CalendarCredentials = {
     googleAccounts: Object.fromEntries(multiEmails.slice(0, count).map((email) => [email, {
-      clientId: 'test-client', clientSecret: 'test-secret', refreshToken: `refresh:${email}`, scopes: ['calendar-access', gmailClient.GMAIL_SCOPE],
+      clientId: 'test-client', clientSecret: 'test-secret', refreshToken: `refresh:${email}`, scopes: [...GOOGLE_SCOPES],
     }])),
   };
   await f.calendar.saveCalendar(f.owner, connection, credentials);
@@ -387,7 +328,7 @@ async function addLegacyGoogleBusy(f: ReturnType<typeof fixture>) {
 }
 function oauthProvider(email: string) {
   return {
-    googleToken: async () => ({ access_token: 'new-access', refresh_token: 'new-refresh', scope: `calendar-access ${gmailClient.GMAIL_SCOPE}` }),
+    googleToken: async () => ({ access_token: 'new-access', refresh_token: 'new-refresh', scope: GOOGLE_SCOPES.join(' ') }),
     googleCalendars: async () => [{ id: email, summary: 'Primary', primary: true, accessRole: 'owner' }],
     calendarChoices: () => [{ id: email, name: 'Primary', primary: true }],
   };
@@ -445,55 +386,8 @@ void test('reconnecting a selected Google account rejects a different identity w
   } finally { f.database.close(); }
 });
 
-void test('Gmail consent is checked for the chosen account and does not replace the first account token', async () => {
-  const f = fixture({ google: oauthProvider(multiEmails[1]) });
-  try {
-    await seedMultipleAccounts(f);
-    // The Gmail profile uses the same read-only retrieval seam as real consent.
-    const response = await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'connect_gmail', accountId: multiEmails[1], confirmReadOnly: true, confirmAI: true }));
-    assert.equal(response.status, 200);
-    const { authorizationUrl } = await response.json() as { authorizationUrl: string };
-    assert.equal(new URL(authorizationUrl).searchParams.get('login_hint'), multiEmails[1]);
-    // Callback identity mismatches are covered by the reconnect case above;
-    // this API must also retain the explicit account in the saved consent state.
-    const saved = await f.calendar.readCalendar(f.owner);
-    assert.equal(saved.credentials.oauth?.accountId, multiEmails[1]);
-    assert.equal(saved.credentials.oauth?.purpose, 'gmail');
-    assert.equal(saved.credentials.googleAccounts?.[multiEmails[0]].refreshToken, `refresh:${multiEmails[0]}`);
-    assert.equal((await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'connect_gmail', accountId: multiEmails[1] }))).status, 400);
-  } finally { f.database.close(); }
-});
-
-
-void test('Gmail authorization enables only the consented mailbox after validating its profile', async () => {
-  const f = fixture({ google: oauthProvider(multiEmails[1]), profile: multiEmails[1] });
-  try {
-    await seedMultipleAccounts(f);
-    const response = await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'connect_gmail', accountId: multiEmails[1], confirmReadOnly: true, confirmAI: true }));
-    const { authorizationUrl } = await response.json() as { authorizationUrl: string };
-    assert.equal((await finishOAuth(f, authorizationUrl)).headers.get('location'), 'https://followthrough.link/?gmail=connected');
-    const after = await f.calendar.readCalendar(f.owner);
-    assert.equal(after.credentials.googleAccounts?.[multiEmails[0]].refreshToken, `refresh:${multiEmails[0]}`);
-    assert.equal(after.credentials.googleAccounts?.[multiEmails[1]].refreshToken, 'new-refresh');
-    assert.deepEqual((await f.suggestions.suggestionResponse(f.owner)).status.googleAccounts?.map((account) => account.gmailEnabled), [true, true]);
-  } finally { f.database.close(); }
-});
-
-void test('Gmail authorization rejects a different profile without affecting existing mailboxes', async () => {
-  const f = fixture({ google: oauthProvider(multiEmails[1]), profile: multiEmails[0] });
-  try {
-    await seedMultipleAccounts(f);
-    const response = await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'connect_gmail', accountId: multiEmails[1], confirmReadOnly: true, confirmAI: true }));
-    const { authorizationUrl } = await response.json() as { authorizationUrl: string };
-    assert.equal((await finishOAuth(f, authorizationUrl)).headers.get('location'), 'https://followthrough.link/?gmail=failed');
-    const after = await f.calendar.readCalendar(f.owner);
-    assert.equal(after.credentials.googleAccounts?.[multiEmails[1]].refreshToken, `refresh:${multiEmails[1]}`);
-    assert.equal((await f.suggestions.suggestionResponse(f.owner)).status.googleAccounts?.[0].gmailEnabled, true);
-  } finally { f.database.close(); }
-});
-
 for (const path of ['/api/calendars', '/api/native/calendars']) {
-  void test(`${path} disconnects one account while preserving other mail, availability, and task output`, async () => {
+  void test(`${path} disconnects one account while preserving availability and task output`, async () => {
     const f = fixture();
     try {
       await seedMultipleAccounts(f);
@@ -507,9 +401,9 @@ for (const path of ['/api/calendars', '/api/native/calendars']) {
       assert.equal(credentials.googleAccounts?.[multiEmails[1]], undefined);
       assert.ok(credentials.googleAccounts?.[multiEmails[0]]?.refreshToken);
       const response = await f.suggestions.suggestionResponse(f.owner);
-      assert.deepEqual(response.suggestions.map((item) => item.source.account), [multiEmails[0]]);
+      assert.deepEqual(response.suggestions, []);
       assert.deepEqual((await f.workspace.readWorkspace(f.owner)).workspace.busy.map((busy) => busy.accountId), [multiEmails[0], undefined]);
-      assert.equal(response.status.googleAccounts?.[0].gmailEnabled, true);
+      assert.equal(response.status.gmailEnabled, false);
     } finally { f.database.close(); }
   });
 }
@@ -522,24 +416,6 @@ void test('disconnecting the migrated Google account removes its untagged busy p
     assert.equal((await f.route.POST(postInput('/api/calendars', { action: 'disconnect_google', accountId: multiEmails[0] }))).status, 200);
     const { workspace } = await f.workspace.readWorkspace(f.owner);
     assert.deepEqual(workspace.busy.map((busy) => busy.accountId), [multiEmails[1]]);
-  } finally { f.database.close(); }
-});
-
-void test('turning off one mailbox preserves the other and accepts its suggestion normally', async () => {
-  const f = fixture();
-  try {
-    await seedMultipleAccounts(f);
-    await queueForBoth(f);
-    const off = await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'disable_gmail', accountId: multiEmails[0] }));
-    assert.equal(off.status, 200);
-    const data = await f.suggestions.suggestionResponse(f.owner);
-    assert.deepEqual(data.suggestions.map((item) => item.source.account), [multiEmails[1]]);
-    assert.deepEqual(data.status.googleAccounts?.map((account) => account.gmailEnabled), [false, true]);
-    const item = data.suggestions[0];
-    const accept = await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'accept', id: item.id, version: item.version, drafts: item.drafts }));
-    assert.equal(accept.status, 200);
-    const task = (await f.workspace.readWorkspace(f.owner)).workspace.tasks[0];
-    assert.ok(task.provenance?.url?.includes(`authuser=${multiEmails[1]}`));
   } finally { f.database.close(); }
 });
 
@@ -626,76 +502,6 @@ void test('moving task output uses the correct account for cleanup and publishes
   } finally { f.database.close(); }
 });
 
-for (const failFirst of [false, true]) {
-  void test(`mailbox checkpoints and matching thread IDs remain independent${failFirst ? ' when one account fails' : ''}`, async () => {
-    const analyzed: string[] = [];
-    const f = fixture({
-      update: async (_token, review) => { review.queue = ['abcdef']; return 'ready'; },
-      read: async (token) => {
-        if (failFirst && token.endsWith(multiEmails[0])) throw new validation.InputError('This mailbox needs reconnection.');
-        return { id: 'abcdef', messages: [{ id: 'message', date: new Date().toISOString(), sender: 'Client', subject: 'Product video', text: token, sent: false }] };
-      },
-      analyze: async (_conversations, _workspace, _key, _model, email) => { analyzed.push(email); return [accountCandidate(email)]; },
-    });
-    try {
-      await seedMultipleAccounts(f);
-      await queueForBoth(f);
-      await f.gmail.refreshGmailSuggestions(f.owner, true);
-      const saved = await f.suggestions.readSuggestions(f.owner);
-      assert.equal(saved.gmailAccounts?.[multiEmails[1]].aiUsed, 1, JSON.stringify(saved.gmailAccounts));
-      assert.equal(saved.gmailAccounts?.[multiEmails[1]].processed.length, 1);
-      assert.equal(saved.gmailAccounts?.[multiEmails[0]].aiUsed, failFirst ? 0 : 1);
-      assert.deepEqual(analyzed.sort(), failFirst ? [multiEmails[1]] : [...multiEmails].sort());
-      assert.equal((await f.suggestions.suggestionResponse(f.owner)).suggestions.length, 2);
-      assert.equal(!!saved.gmailAccounts?.[multiEmails[0]].error, failFirst);
-      await f.gmail.refreshGmailSuggestions(f.owner, true);
-      assert.equal(analyzed.length, failFirst ? 1 : 2, 'Refresh throttling is per account.');
-    } finally { f.database.close(); }
-  });
-}
-
-void test('using one mailbox daily allowance does not stop analysis of another mailbox', async () => {
-  const analyzed: string[] = [];
-  const f = fixture({
-    update: async (_token, review) => { review.queue = ['abcdef']; return 'ready'; },
-    read: async () => ({ id: 'abcdef', messages: [{ id: 'message', date: new Date().toISOString(), sender: 'Client', subject: 'Video', text: 'Please review', sent: false }] }),
-    analyze: async (_a, _b, _c, _d, email) => { analyzed.push(email); return [accountCandidate(email)]; },
-  });
-  try {
-    await seedMultipleAccounts(f);
-    await f.suggestions.withSuggestionLock(f.owner, async (lease) => {
-      const state = await f.suggestions.readSuggestions(f.owner);
-      const first = f.suggestions.gmailReviewFor(state, multiEmails[0], multiEmails[0]);
-      first.aiDay = new Date().toISOString().slice(0, 10); first.aiUsed = 20;
-      await f.suggestions.saveSuggestions(f.owner, state, lease);
-    });
-    await f.gmail.refreshGmailSuggestions(f.owner, true);
-    assert.deepEqual(analyzed, [multiEmails[1]]);
-    const saved = await f.suggestions.readSuggestions(f.owner);
-    assert.equal(saved.gmailAccounts?.[multiEmails[0]].aiUsed, 20);
-    assert.equal(saved.gmailAccounts?.[multiEmails[1]].aiUsed, 1, JSON.stringify(saved.gmailAccounts));
-  } finally { f.database.close(); }
-});
-
-void test('preview resolves the source mailbox rather than assuming the first connected account', async () => {
-  const reads: string[] = [];
-  const f = fixture({
-    read: async (token) => { reads.push(token); return { id: 'abcdef', messages: [] }; },
-    analyze: async () => [],
-  });
-  try {
-    const { w } = await seedMultipleAccounts(f);
-    const task = validation.taskInput({ title: 'Review the video', projectId: 'client', provenance: { suggestionId: 'a'.repeat(64), kind: 'gmail', url: `https://mail.google.com/mail/u/?authuser=${multiEmails[1]}#all/abcdef` } }, w);
-    w.tasks.push(task);
-    f.database.prepare('UPDATE workspaces SET document = ? WHERE owner_id = ?').run(JSON.stringify(w), f.owner);
-    assert.equal((await f.suggestionRoute.POST(postInput('/api/suggestions', { action: 'preview_gmail_task', taskId: task.id }))).status, 200);
-    assert.deepEqual(reads, [`refresh:${multiEmails[1]}`]);
-    const saved = await f.suggestions.readSuggestions(f.owner);
-    assert.equal(saved.gmailAccounts?.[multiEmails[0]].aiUsed, 0);
-    assert.equal(saved.gmailAccounts?.[multiEmails[1]].aiUsed, 1, JSON.stringify(saved.gmailAccounts));
-  } finally { f.database.close(); }
-});
-
 for (const legacyState of [false, true]) {
   void test(`Google authorization started on .site completes after cutover (${legacyState ? 'legacy' : 'stored'} callback)`, async () => {
     const provider = oauthProvider(multiEmails[0]);
@@ -725,3 +531,68 @@ for (const legacyState of [false, true]) {
     } finally { f.database.close(); }
   });
 }
+
+async function startCalendar(f: ReturnType<typeof fixture>, input: Record<string, unknown>, path = '/api/calendars') {
+  const response = await f.route.POST(postInput(path, { action: 'connect_google', ...input }));
+  assert.equal(response.status, 200);
+  const { authorizationUrl } = await response.json() as { authorizationUrl: string };
+  return new URL(authorizationUrl);
+}
+
+const calendarApp = { clientId: 'test-client', clientSecret: 'test-secret' };
+
+void test('only mixed grants are revoked, failed revocations retry safely, and reconnect keeps calendar choices', async (t) => {
+  const [email, other] = multiEmails;
+  const f = fixture({ google: { ...oauthProvider(email), googleCalendars: async () => [
+    { id: email, summary: 'Primary', primary: true, accessRole: 'owner' },
+    { id: 'shared', summary: 'Shared', accessRole: 'reader' },
+  ] } });
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(init.redirect, 'manual');
+    calls.push(String(url) + ' ' + init.method + ' ' + (init.body as URLSearchParams).get('token'));
+    return new Response(null, { status: calls.length === 1 ? 503 : 200 });
+  });
+  try {
+    const { connection, credentials } = await seedMultipleAccounts(f);
+    credentials.googleAccounts![email].scopes!.push(mailScope);
+    await f.calendar.saveCalendar(f.owner, connection, credentials);
+    const run = () => f.calendar.withCalendarLock(f.owner, async () => {
+      const current = await f.calendar.readCalendar(f.owner);
+      return f.calendar.retireMailGrants(f.owner, current.connection, current.credentials);
+    });
+    await assert.rejects(googleAccess(credentials.googleAccounts![email]), /Reconnect/);
+    await run();
+    assert.equal((await f.calendar.calendarStatus(f.owner)).googleAccounts?.[0].needsReconnect, true);
+    assert.equal((await f.sync.syncCalendars(f.owner, 'background')).skipped, true);
+    await run();
+    await run();
+    const saved = await f.calendar.readCalendar(f.owner);
+    assert.equal(saved.credentials.google?.refreshToken, undefined);
+    assert.equal(saved.credentials.googleAccounts![email].refreshToken, undefined);
+    assert.equal(saved.credentials.googleAccounts![other].refreshToken, 'refresh:' + other);
+    assert.deepEqual(saved.connection.googleAccounts, connection.googleAccounts);
+    assert.deepEqual(calls, Array(2).fill('https://oauth2.googleapis.com/revoke POST refresh:' + email));
+    const url = await startCalendar(f, { accountId: email });
+    assert.equal(url.searchParams.get('scope'), GOOGLE_SCOPES.join(' '));
+    assert.equal(url.searchParams.has('include_granted_scopes'), false);
+    await finishOAuth(f, url.href);
+    const status = await f.calendar.calendarStatus(f.owner);
+    assert.equal(status.googleAccounts?.[0].needsReconnect, false);
+    assert.deepEqual(status.googleAccounts?.[0].selected, [email, 'shared']);
+    assert.equal(status.syncEnabled, true);
+  } finally { f.database.close(); }
+});
+
+void test('unexpected mail access is rejected during both consent and refresh', async (t) => {
+  const scope = [...GOOGLE_SCOPES, mailScope].join(' ');
+  const f = fixture({ google: { ...oauthProvider(multiEmails[0]), googleToken: async () => ({ access_token: 'x', refresh_token: 'unsafe', scope }) } });
+  try {
+    await seedMultipleAccounts(f);
+    const url = await startCalendar(f, { accountId: multiEmails[0] });
+    assert.match((await finishOAuth(f, url.href)).headers.get('location')!, /calendar=failed/);
+    assert.equal((await f.calendar.readCalendar(f.owner)).credentials.google?.refreshToken, 'refresh:' + multiEmails[0]);
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ access_token: 'x', scope }));
+    await assert.rejects(googleAccess({ ...calendarApp, refreshToken: 'clean' }), /Reconnect/);
+  } finally { f.database.close(); }
+});

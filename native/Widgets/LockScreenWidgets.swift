@@ -9,7 +9,7 @@ struct LockScreenNextUpWidget: Widget {
             NextUpView(entry: entry)
         }
         .configurationDisplayName("Up Next")
-        .description("See your next task from the last synced plan.")
+        .description("Open Today or see your next task with Pro.")
         .supportedFamilies([.accessoryRectangular])
     }
 }
@@ -44,12 +44,15 @@ private struct NextUpProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NextUpEntry>) -> Void) {
         let now = Date.now, plan = SharedStorage.widgetPlan()
-        let dates = plan?.timelineDates(from: now) ?? [now]
+        let dates = plan?.lockScreenDates(from: now) ?? [now]
         let entries = dates.map { entry(at: $0, plan: plan) }
         completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(900))))
     }
 
     private func entry(at date: Date, plan: WidgetPlan?) -> NextUpEntry {
+        if plan?.widgetAccess?.allowsDetails(at: date) == false {
+            return NextUpEntry(date: date, status: "Open Today")
+        }
         let preview = plan?.preview(at: date)
         if let preview, let taskID = preview.taskId, !taskID.isEmpty {
             return NextUpEntry(
@@ -110,6 +113,6 @@ struct CaptureTaskControl: ControlWidget {
             }
         }
         .displayName("Capture Task")
-        .description("Type or dictate a new task from a Followthrough notification.")
+        .description("Open capture or add a task from a notification with Pro.")
     }
 }

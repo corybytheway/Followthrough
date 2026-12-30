@@ -104,7 +104,8 @@ import TaskSuggestions, {
   SuggestionSettings,
 } from '@/components/task-suggestions';
 import OpenAISettings from '@/components/openai-settings';
-import EmailCaptureSettings from '@/components/email-capture-settings';
+import { EmailForwarding } from '@/components/email-forwarding';
+import { accessDeadline, MembershipSettings } from '@/components/membership-settings';
 import AccountDataSettings from '@/components/account-data-settings';
 
 type Action = Record<string, unknown>;
@@ -249,6 +250,30 @@ export default function FollowthroughApp({
     },
     [accept],
   );
+  const membershipDeadline = accessDeadline(state.membership);
+  useEffect(() => {
+    if (!membershipDeadline) return;
+    let timer: number;
+    let stopped = false;
+    const check = () => {
+      clearTimeout(timer);
+      const remaining = membershipDeadline - Date.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647));
+      } else if (!document.hidden) {
+        void refresh(() => !stopped).catch(() => {
+          if (!stopped) timer = window.setTimeout(check, 30_000);
+        });
+      }
+    };
+    check();
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [membershipDeadline, refresh]);
   const commit = useCallback<Commit>(
     async (action) => {
       if (busyRef.current)
@@ -2184,6 +2209,10 @@ function SettingsPanel({
         </Button>
       </form>
       <div className="connections">
+        <MembershipSettings
+          membership={state.membership}
+          forwarding={state.integrations.email.connected}
+        />
         <AIAssistantSettings
           value={state.settings.aiAssistant}
           askForAssistant={state.settings.askForAssistant}
@@ -2192,7 +2221,10 @@ function SettingsPanel({
         <CalendarSettings />
         <SuggestionSettings />
         <OpenAISettings />
-        {state.integrations.emailSetupAvailable && <EmailCaptureSettings />}
+        {(state.membership?.features.emailForwarding ||
+          state.integrations.email.connected) && (
+          <EmailForwarding membership={state.membership} />
+        )}
         <div className="settings-card">
           <MessageSquare />
           <h2>Chat capture</h2>

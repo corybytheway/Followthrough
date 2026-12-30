@@ -1,8 +1,6 @@
 // Created by Cory McCabe
 import SwiftUI
-#if os(macOS)
-import AppKit
-#else
+#if os(iOS)
 import UIKit
 #endif
 
@@ -19,11 +17,7 @@ struct TaskSuggestionsView: View {
     #endif
 
     var body: some View {
-        let suggestions = store.presentationSuggestions.filter { item in
-            !item.drafts.isEmpty && (item.kind != "gmail" || item.drafts.allSatisfy { draft in
-                store.workspace?.projects.contains { $0.id == draft.projectId } == true
-            })
-        }
+        let suggestions = store.presentationSuggestions.filter { $0.kind != "gmail" && !$0.drafts.isEmpty }
         if store.suggestions?.status.available == true, !suggestions.isEmpty {
             SuggestionDisclosure(
                 progress: expanded ? 1 : 0,
@@ -52,7 +46,7 @@ struct TaskSuggestionsView: View {
                     }
                     if !showAll && suggestions.count > 3 {
                         Button("Show \(suggestions.dropFirst(3).reduce(0) { $0 + $1.drafts.count }) more") { showAll = true }
-                            .buttonStyle(.plain).foregroundStyle(Color.followAccent)
+                            .buttonStyle(.plain).foregroundStyle(Color.followLink)
                     }
                 }
                 .padding(.top, 8)
@@ -235,7 +229,7 @@ struct SuggestionTaskRow: View {
                 Circle().fill(.secondary).frame(width: 5, height: 5).accessibilityHidden(true)
                 Text("\(draft.priority) priority")
                     .fontWeight(draft.priority == "high" || draft.priority == "top" ? .semibold : .regular)
-                    .foregroundStyle(draft.priority == "high" || draft.priority == "top" ? Color.orange : Color.secondary)
+                    .foregroundStyle(draft.priority == "top" ? Color.followError : draft.priority == "high" ? Color.followWarning : Color.secondary)
             }.font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -255,10 +249,10 @@ struct SuggestionDecisionButtons: View {
             Button(action: onAccept) {
                 Image(systemName: accepted ? "checkmark" : "plus")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.followNavy)
+                    .foregroundStyle(Color.followActionLabel)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                     .frame(width: 28, height: 28)
-                    .background(Color.followMint, in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle())
+                    .background(Color.followActionFill, in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel(linked ? "Accept linked tasks" : "Accept \(title)")
             .accessibilityIdentifier("acceptSuggestion_\(title)")
@@ -278,19 +272,12 @@ struct SuggestionEvidence: View {
 
     var body: some View {
         #if os(iOS)
-        let gmail = item.kind == "gmail"
-        let source = gmail
-            ? String(localized: "Gmail “\(item.source.subject ?? "Email")”")
-            : sourceTaskTitle.map { "\(item.basisLabel) “\($0)”" } ?? item.basisLabel
-        SuggestionSourceText(source: source, gmail: gmail)
+        let source = sourceTaskTitle.map { "\(item.basisLabel) “\($0)”" } ?? item.basisLabel
+        SuggestionSourceText(source: source)
             .frame(maxWidth: .infinity, alignment: .leading)
         #else
         Group {
-            if item.kind == "gmail" {
-                Text("\(Text("Based on:").fontWeight(.semibold)) \(Text(SuggestionSourceImage.gmailLogo).baselineOffset(-3)) Gmail “\(item.source.subject ?? "Email")”")
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Based on: Gmail “\(item.source.subject ?? "Email")”")
-            } else if let sourceTaskTitle {
+            if let sourceTaskTitle {
                 Text("\(Text("Based on:").fontWeight(.semibold)) \(item.basisLabel) “\(sourceTaskTitle)”")
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -302,28 +289,9 @@ struct SuggestionEvidence: View {
     }
 }
 
-private enum SuggestionSourceImage {
-    // Inline Text images use their intrinsic point size rather than a view frame.
-    #if os(macOS)
-    @MainActor static let gmailLogo: Image = {
-        let image = (NSImage(named: "GmailLogo")?.copy() as? NSImage) ?? NSImage()
-        image.size = NSSize(width: 16, height: 16)
-        return Image(nsImage: image).renderingMode(.original)
-    }()
-    #else
-    @MainActor static let gmailLogo: UIImage = {
-        let size = CGSize(width: 16, height: 16)
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            UIImage(named: "GmailLogo")?.draw(in: CGRect(origin: .zero, size: size))
-        }
-    }()
-    #endif
-}
-
 #if os(iOS)
 private struct SuggestionSourceText: UIViewRepresentable {
     let source: String
-    let gmail: Bool
 
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
@@ -353,17 +321,7 @@ private struct SuggestionSourceText: UIViewRepresentable {
         let prefix = String(localized: "Based on:")
         let text = NSMutableAttributedString(string: prefix, attributes: attributes)
         text.addAttribute(.font, value: bold, range: NSRange(location: 0, length: (prefix as NSString).length))
-        if gmail {
-            text.append(NSAttributedString(string: " ", attributes: attributes))
-            let image = NSTextAttachment()
-            image.image = SuggestionSourceImage.gmailLogo
-            image.bounds = CGRect(x: 0, y: -3, width: 16, height: 16)
-            text.append(NSAttributedString(attachment: image))
-            text.append(NSAttributedString(string: " ", attributes: attributes))
-        } else {
-            text.append(NSAttributedString(string: " ", attributes: attributes))
-        }
-        text.append(NSAttributedString(string: source, attributes: attributes))
+        text.append(NSAttributedString(string: " \(source)", attributes: attributes))
         label.attributedText = text
         label.accessibilityLabel = "\(prefix) \(source)"
     }
@@ -398,11 +356,11 @@ struct SuggestionFeedback: View {
             Spacer(minLength: 4)
             Button { onFeedback("more") } label: {
                 Image(systemName: item.feedback == "more" ? "hand.thumbsup.fill" : "hand.thumbsup").padding(.top, 12).frame(minWidth: 44, minHeight: 44, alignment: .top).contentShape(Rectangle())
-            }.foregroundStyle(item.feedback == "more" ? Color.followMint : Color.secondary)
+            }.foregroundStyle(item.feedback == "more" ? Color.followSelection : Color.secondary)
                 .accessibilityLabel("Suggest more like this")
             Button { onFeedback("less") } label: {
                 Image(systemName: item.feedback == "less" ? "hand.thumbsdown.fill" : "hand.thumbsdown").padding(.top, 12).frame(minWidth: 44, minHeight: 44, alignment: .top).contentShape(Rectangle())
-            }.foregroundStyle(item.feedback == "less" ? Color.followMint : Color.secondary)
+            }.foregroundStyle(item.feedback == "less" ? Color.followSelection : Color.secondary)
                 .accessibilityLabel("Suggest less like this")
         }.buttonStyle(.plain).disabled(!enabled)
     }
@@ -434,7 +392,7 @@ private struct SuggestionFeedbackDialog: View {
                 Text("Show fewer suggestions like “\(choice.item.drafts.first?.title ?? "this task")”, with a 7-day pause.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let error { Text(error).font(.callout).foregroundStyle(.red) }
+            if let error { Text(error).font(.callout).foregroundStyle(Color.followError) }
             HStack(spacing: 10) {
                 Spacer(minLength: 0)
                 Button("Cancel", action: onCancel)
@@ -443,8 +401,8 @@ private struct SuggestionFeedbackDialog: View {
                     .keyboardShortcut(.cancelAction)
                 Button(choice.vote == "more" ? "Suggest more like this" : "Suggest less like this", action: onConfirm)
                     .padding(.horizontal, 12).frame(minHeight: 44)
-                    .foregroundStyle(Color.followNavy)
-                    .background(Color.followMint, in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(Color.followActionLabel)
+                    .background(Color.followActionFill, in: RoundedRectangle(cornerRadius: 10))
                     .keyboardShortcut(.defaultAction)
             }.buttonStyle(.plain).disabled(busy)
         }

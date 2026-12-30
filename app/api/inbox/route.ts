@@ -13,7 +13,7 @@ export async function POST(request: Request) {
     const { workspace } = await readWorkspace(owner);
     if (workspace.tasks.some(t => t.captureGroupId === group)) return Response.json({state:await snapshot(owner),result:{duplicate:true}});
     const config = await openAIConnection(owner);
-    const drafts = await prepareCaptureDrafts(source, workspace, config.key, config.model, owner);
+    const drafts = await prepareCaptureDrafts(source, workspace, config.key, config.model, owner, undefined, group);
     const mutation = {
       action:'capture_tasks', requestId, captureGroupId:group,
       captures: await Promise.all(drafts.map(async (task, index) => ({captureId:'capture_' + await hash(group + ':' + index),task}))),

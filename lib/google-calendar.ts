@@ -1,6 +1,7 @@
 // Created by Cory McCabe
 import type { BusyEvent, Block, Task, Project } from './model';
 import { calendarEventTitle } from './calendar-event-title';
+import { includesMailScope, needsGoogleReconnect } from './calendar-model';
 import type {
   CalendarChoice,
   CalendarCredentials,
@@ -22,7 +23,6 @@ import { APP_ORIGIN } from './app-origin';
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/calendar.events.freebusy',
-  'https://www.googleapis.com/auth/calendar.app.created',
   'https://www.googleapis.com/auth/calendar.events.owned',
 ];
 type GoogleSecret = NonNullable<CalendarCredentials['google']>;
@@ -73,16 +73,19 @@ export async function googleToken(
   return { ...result, access_token: result.access_token };
 }
 export async function googleAccess(secret: GoogleSecret): Promise<string> {
+  if (needsGoogleReconnect(secret))
+    throw new InputError('Reconnect Google Calendar in Settings.');
   if (!secret.refreshToken)
     throw new InputError('Connect Google Calendar first.');
-  return (
-    await googleToken({
-      client_id: secret.clientId,
-      client_secret: secret.clientSecret,
-      refresh_token: secret.refreshToken,
-      grant_type: 'refresh_token',
-    })
-  ).access_token;
+  const result = await googleToken({
+    client_id: secret.clientId,
+    client_secret: secret.clientSecret,
+    refresh_token: secret.refreshToken,
+    grant_type: 'refresh_token',
+  });
+  if (includesMailScope(result.scope?.split(/\s+/)))
+    throw new InputError('Reconnect Google Calendar in Settings.');
+  return result.access_token;
 }
 async function googleRequest<T>(
   token: string,
@@ -205,30 +208,6 @@ export async function googleBusy(
       )),
     );
   return events;
-}
-export async function ensureOutputCalendar(
-  token: string,
-  marker: string,
-  timeZone: string,
-): Promise<string> {
-  const description = `Task blocks managed by Followthrough. Connection: ${marker}`;
-  const existing = (await googleCalendars(token)).filter(
-    (c) => c.description === description && c.accessRole === 'owner',
-  );
-  if (existing.length > 1)
-    throw new InputError(
-      'More than one Followthrough calendar matches this connection. Resolve the duplicate calendars before syncing.',
-    );
-  if (existing.length) return existing[0].id;
-  const calendar = await googleRequest<{ id: string }>(token, 'calendars', {
-    method: 'POST',
-    body: JSON.stringify({ summary: 'Followthrough', description, timeZone }),
-  });
-  if (!calendar.id)
-    throw new InputError(
-      'Google did not return the new calendar. Refresh calendars before retrying.',
-    );
-  return calendar.id;
 }
 export async function listOwnedEvents(
   token: string,

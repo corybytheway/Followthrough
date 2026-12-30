@@ -49,10 +49,17 @@ export async function createTaskHandoff(
     secret,
   );
   if (!token) throw new InputError('This task cannot be handed off yet.');
-  return codexHandoff(
+  const handoff = codexHandoff(
     workspace,
     task,
     `${ACTIONS_ORIGIN}/api/tasks/complete?k=${encodeURIComponent(token)}`,
     assistant,
   );
+  // Charge only after validation and brief creation, never for a chooser,
+  // stale task or failed completion link. All handoff entry points meet here.
+  if ((calendarConfig().FT_MEMBERSHIP_ENABLED === 'true' || calendarConfig().FT_TESTFLIGHT_MEMBERSHIPS === 'true')) {
+    const { allowHandoff } = await import('./membership-policy');
+    await allowHandoff(owner, workspace, task.id);
+  }
+  return handoff;
 }

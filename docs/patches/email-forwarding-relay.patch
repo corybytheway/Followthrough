@@ -1,0 +1,51 @@
+diff --git a/native-api.mjs b/native-api.mjs
+index 85499fa..f6fb623 100644
+--- a/native-api.mjs
++++ b/native-api.mjs
+@@ -7,6 +7,7 @@ const ROUTES = new Map([
+   ['/api/native/capture', new Set(['POST'])],
+   ['/api/native/purchases', new Set(['POST'])],
+   ['/api/native/handoff', new Set(['POST'])],
++  ['/api/native/email-forwarding', new Set(['GET', 'POST'])],
+   ['/api/native/calendars', new Set(['GET', 'POST'])],
+   ['/api/native/suggestions', new Set(['GET', 'POST'])],
+ ]);
+diff --git a/tests/native-api.test.mjs b/tests/native-api.test.mjs
+index 3bce537..e2c28cd 100644
+--- a/tests/native-api.test.mjs
++++ b/tests/native-api.test.mjs
+@@ -215,3 +215,34 @@ test('purchases require the device token and POST through the private planner',
+     assert.equal(calls, 1);
+   } finally { globalThis.fetch = original; }
+ });
++
++test('email forwarding requires a device, strips client identity and permits only GET and POST', async (t) => {
++  const path = '/api/native/email-forwarding';
++  const original = globalThis.fetch;
++  t.after(() => { globalThis.fetch = original; });
++  let calls = 0;
++  globalThis.fetch = async (url, options) => {
++    calls++;
++    assert.equal(url, 'https://followthrough.link' + path);
++    assert.equal(options.headers.get('Authorization'), bearer);
++    assert.equal(options.headers.get('OAI-Sites-Authorization'), 'Bearer test-server-only-gateway');
++    assert.equal(options.headers.has('oai-authenticated-user-id'), false);
++    assert.equal(options.headers.has('Cookie'), false);
++    if (options.method === 'POST') assert.equal(JSON.parse(new TextDecoder().decode(options.body)).action, 'enable');
++    return Response.json({ active: true });
++  };
++  const anonymous = request(path);
++  anonymous.headers.delete('Authorization');
++  assert.equal((await worker.fetch(anonymous, env)).status, 401);
++  assert.equal((await worker.fetch(request(path, 'DELETE'), env)).status, 405);
++  assert.equal((await worker.fetch(request(path + '?owner=other'), env)).status, 404);
++  const edit = request(path, 'POST', { action: 'enable' });
++  edit.headers.set('oai-authenticated-user-id', 'other');
++  edit.headers.set('Cookie', 'ignore');
++  for (const value of [request(path), edit]) {
++    const response = await worker.fetch(value, env);
++    assert.equal(response.status, 200);
++    assert.equal(response.headers.get('cache-control'), 'no-store');
++  }
++  assert.equal(calls, 2);
++});
