@@ -28,6 +28,10 @@ export async function DELETE(request: Request) {
         { status: 403 },
       );
     const input = object(await jsonBody(request));
+    if (new URL(request.url).pathname.startsWith('/api/native/') && input.expectedOwner !== owner)
+      throw Object.assign(
+        new InputError('The signed-in account changed. Reopen Settings and try again.'), { status: 409 },
+      );
     if (input.confirm !== 'DELETE')
       throw new InputError('Type DELETE to erase your Followthrough data.');
     let calendarCleanupPending = false;

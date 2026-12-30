@@ -81,7 +81,7 @@ function fixture() {
   };
   const route = load('../app/api/account/data/route.ts', {
     'cloudflare:workers': { env: { DB } },
-    '@/lib/http': { requireOwner: async () => 'former-owner', jsonBody: async () => ({ confirm: 'DELETE' }), fail: (error: unknown) => { throw error; } },
+    '@/lib/http': { requireOwner: async () => 'former-owner', jsonBody: async (r: Request) => r.body ? r.json() : ({ confirm: 'DELETE' }), fail: (error: unknown) => { throw error; } },
     '@/lib/calendar-store': calendar, '@/lib/calendar-model': calendarModel,
     '@/lib/suggestion-store': store,
     '@/lib/validation': { InputError, object },
@@ -160,5 +160,24 @@ void test('a bounded erasure wait never deletes a busy refresh lease or starts d
       assert.equal(ran, false);
       assert.equal(f.database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get('former-owner')?.token, lease);
     });
+  } finally { f.database.close(); }
+});
+
+void test('native deletion requires the matching account and exact confirmation before any erasure', async () => {
+  const f = fixture();
+  const remove = (body: object) => f.route.DELETE(new Request('http://localhost/api/native/delete-account', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }));
+  try {
+    f.database.exec("INSERT INTO native_sessions VALUES ('former-owner'), ('other-account')");
+    await assert.rejects(remove({confirm: 'DELETE'}), {status: 409});
+    await assert.rejects(remove({expectedOwner: 'other-account', confirm: 'DELETE'}), {status: 409});
+    await assert.rejects(remove({expectedOwner: 'former-owner', confirm: 'delete'}), /Type DELETE/);
+    assert.equal(f.deletedUnderLease(), false);
+    assert.equal(f.database.prepare('SELECT * FROM native_sessions').all().length, 2);
+    const receipt = await remove({expectedOwner: 'former-owner', confirm: 'DELETE'});
+    assert.equal(receipt.status, 200);
+    assert.equal((await receipt.json() as {ok: boolean}).ok, true);
+    assert.deepEqual(f.database.prepare('SELECT * FROM native_sessions').all().map(row => row.owner_id), ['other-account']);
   } finally { f.database.close(); }
 });

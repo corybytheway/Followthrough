@@ -1,0 +1,157 @@
+diff --git a/app/privacy/page.tsx b/app/privacy/page.tsx
+index 3c1c7376914c122c6396bad326602d33fe458e04..f10bd83cba3bf50d7acdd928d8e43c662029579b 100644
+--- a/app/privacy/page.tsx
++++ b/app/privacy/page.tsx
+@@ -2,14 +2,12 @@
+ import Link from 'next/link';
+ import { BrandMark } from '@/components/brand-mark';
+ import { accountAuthConfig } from '../account-auth';
+-import { requireChatGPTUser } from '../chatgpt-auth';
+
+ export const dynamic = 'force-dynamic';
+ export const metadata = { alternates: { canonical: '/privacy' } };
+
+ export default async function PrivacyPage() {
+   const accountAuth = accountAuthConfig();
+-  if (!accountAuth) await requireChatGPTUser('/privacy');
+   return (
+     <main className="app-shell">
+       <header className="app-header">
+@@ -20,6 +18,14 @@ export default async function PrivacyPage() {
+       </header>
+       <article className="settings-card beta-data-notice">
+         <h1>Data & privacy</h1>
++        <h2 id="ai">What we share with OpenAI</h2>
++        <p>
++          To draft tasks, steps, estimates and suggestions, Followthrough may
++          send OpenAI your request, task notes, related tasks and projects,
++          dates, time zone and scheduling details. This can include text
++          extracted from items you share and the subject and body of emails
++          you forward. See the <a href="/terms#ai">AI planning terms</a>.
++        </p>
+         <h2>Followthrough for ChatGPT and Codex</h2>
+         <p>
+           Cory McCabe provides Followthrough. When you connect the plugin, OpenAI
+@@ -45,7 +51,7 @@ export default async function PrivacyPage() {
+           or disconnect in ChatGPT. Disconnecting leaves saved tasks in place.
+           OpenAI handles chat history under your settings and its{' '}
+           <a href="https://openai.com/policies/privacy-policy/">privacy policy</a>.
+-          See <a href="/terms">plugin terms</a> and <a href="/support">support</a>.
++          See our <a href="/terms">Terms of Use</a> and <a href="/support">support</a>.
+         </p>
+         <h2>Workspace features</h2>
+         <p>
+@@ -66,8 +72,8 @@ export default async function PrivacyPage() {
+         <p>
+           Email forwarding works without access to your mailbox. When enabled,
+           Resend receives messages sent to your capture address. For approved
+-          senders, the subject and message become task input and may be sent
+-          to OpenAI for planning. Resend can deliver a confirmation to the sender.
++          senders, the subject and message become task input. Resend can deliver
++          a confirmation to the sender.
+           Followthrough no longer reviews inboxes. Tasks you previously accepted
+           stay in your workspace until you delete them.
+         </p>
+@@ -101,12 +107,6 @@ export default async function PrivacyPage() {
+           while the site is closed. You can disconnect in Settings or revoke
+           access in <a href="https://myaccount.google.com/connections">Google Account connections</a>.
+         </p>
+-        <p>
+-          When AI planning is available, Followthrough sends your original
+-          request, relevant project names and descriptions, local date, and time
+-          zone to OpenAI to draft task titles and steps. These requests use the
+-          API setting <code>store: false</code>.
+-        </p>
+         <p>
+           You can export your workspace as JSON in Settings. If your account
+           has the option to erase Followthrough data, you’ll find it there too.
+diff --git a/app/sign-in/page.tsx b/app/sign-in/page.tsx
+index 4460f513b974a8c9a6cf28910626cc0d925cca90..e319fcd254a6f65c436dbbff1e4775a24e742ee7 100644
+--- a/app/sign-in/page.tsx
++++ b/app/sign-in/page.tsx
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import { env } from 'cloudflare:workers';
+ import { redirect } from 'next/navigation';
+ import { accountAuthConfig } from '@/app/account-auth';
+ import { chatGPTSignInPath } from '@/app/chatgpt-auth';
+@@ -12,6 +13,10 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<R
+   const returnTo = accountReturnPath(value);
+   const config = accountAuthConfig();
+   if (!config) redirect(chatGPTSignInPath(returnTo));
++  const native = returnTo.startsWith('/native/connect?') ? new URL(returnTo, config.origin) : null;
++  const review = config.supabase && native && (env as unknown as Record<string,string>).FT_NATIVE_REVIEW_DIGEST
++    ? '/api/app-review?' + new URLSearchParams({challenge:native.searchParams.get('challenge') || '',state:native.searchParams.get('state') || ''})
++    : null;
+   const hasProvider = config.google || config.apple || config.chatgpt;
+   return <AccountScreen title="Access Followthrough" signIn>
+     <p>Create an account or sign in to your workspace.</p>
+@@ -22,6 +27,8 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<R
+       {config.chatgpt && <ProviderButton provider="chatgpt" returnTo={returnTo} />}
+     </div> : <AccountMessage error="unavailable" />}
+     {returnTo.startsWith('/api/plugin/authorize?') && <a className="account-secondary" href={'/api/plugin/demo?returnTo='+encodeURIComponent(returnTo)}>Sign in to review workspace</a>}
+-    <a className="account-secondary" href="/privacy">Privacy</a>
++    {review && <a className="account-secondary" href={review}>App Review sign-in</a>}
++    <a className="account-secondary" href="/terms">Terms of Use</a>
++    <a className="account-secondary" href="/privacy">Privacy Policy</a>
+   </AccountScreen>;
+ }
+diff --git a/app/support/page.tsx b/app/support/page.tsx
+index 15ca11d5a1cc790995cd9334577469cfabdfd32d..70a6fc2ab645cef282f7426c6877d1396724fb64 100644
+--- a/app/support/page.tsx
++++ b/app/support/page.tsx
+@@ -50,8 +50,8 @@ export default function Page() {
+           <a href="/settings">Settings</a> or contact us for help.
+         </p>
+         <p>
+-          <a href="/privacy">Data and privacy</a> ·{' '}
+-          <a href="/terms">Plugin terms</a>
++          <a href="/privacy">Privacy Policy</a> ·{' '}
++          <a href="/terms">Terms of Use</a>
+         </p>
+       </article>
+     </main>
+diff --git a/app/terms/page.tsx b/app/terms/page.tsx
+index 79351e85587cf20f6c8b4ae05bf4ecb8f6cb15f5..b84e6a74d67cd85f2a1f21361c5928560201dda1 100644
+--- a/app/terms/page.tsx
++++ b/app/terms/page.tsx
+@@ -1,7 +1,7 @@
+ // Created by Cory McCabe
+ import { BrandMark } from '@/components/brand-mark';
+ export const metadata = {
+-  title: 'Followthrough plugin terms of use · Followthrough',
++  title: 'Followthrough terms of use',
+   alternates: { canonical: '/terms' },
+ };
+
+@@ -15,7 +15,29 @@ export default function Page() {
+         </a>
+       </header>
+       <article className="settings-card beta-data-notice">
+-        <h1>Followthrough plugin terms of use</h1>
++        <h1>Followthrough terms of use</h1>
++        <h2 id="ai">AI planning</h2>
++        <p>
++          Followthrough uses OpenAI to turn what you share into tasks, steps,
++          time estimates and suggestions. When you use these features, you
++          authorize Followthrough to send OpenAI the information needed to
++          plan your work. This can include text from shared content and emails
++          you forward. Only share material you have permission to send.
++        </p>
++        <p>
++          Check important details, especially deadlines. AI can make mistakes.
++          See <a href="/privacy#ai">what we share with OpenAI</a>.
++        </p>
++        <h2>Membership and deletion</h2>
++        <p>
++          Where memberships are available, your first saved task starts 30 days
++          of Pro. The trial ends automatically. Monthly and Annual subscriptions renew through
++          Apple until canceled. Lifetime is a single purchase. Manage or cancel
++          subscriptions in your Apple Account. Deleting Followthrough or your
++          account does not cancel an Apple subscription. You can delete your
++          account in Settings. Apple’s <a href="https://www.apple.com/legal/internet-services/itunes/dev/stdeula/">standard license agreement</a> applies to the app.
++        </p>
++        <h2>ChatGPT and Codex plugin terms</h2>
+         <p>
+           These terms apply when you connect Followthrough to ChatGPT or Codex.
+           Followthrough is provided by Cory McCabe. You can reach us at{' '}

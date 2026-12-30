@@ -75,7 +75,13 @@ import Security
 
     var cacheURL: URL { SharedStorage.directory.appendingPathComponent("workspace.json") }
     var queueURL: URL { SharedStorage.directory.appendingPathComponent("outbox.json") }
-    var client: APIClient { get throws { try APIClient(server: server) } }
+    var client: APIClient {
+        get throws {
+            var api = try APIClient(server: server)
+            api.verifiedStore = purchases.environment?.rawValue
+            return api
+        }
+    }
     var isLocalWorkspace: Bool { ["localhost", "127.0.0.1", "::1"].contains(URL(string: server)?.host ?? "") }
     private var blockedOperation: PendingMutation? { pending.first { $0.id == blockingMutationID } }
     var savedChangeNeedingReview: PendingMutation? {
@@ -342,6 +348,7 @@ import Security
     }
     private func accept(_ value: NativeSession) throws {
         if let existing = session, existing.ownerId != value.ownerId { clearLocalData() }
+        if session?.sessionId != value.sessionId { purchases.reset() }
         try Keychain.save(JSONEncoder().encode(value), account: server)
         session = value; connected = true
         try SharedStorage.bind(identity)
@@ -387,19 +394,35 @@ import Security
             }
             defer { refreshTask = nil }
             value = try await refreshTask!.value
+            guard session?.sessionId == value.sessionId else { throw StorePurchaseError.accountChanged }
             try accept(value)
         }
         return value.accessToken
     }
     private func authorized<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: [String: JSONValue]? = nil) async throws -> T {
-        let token = try await access()
-        do { return try await client.send(path, method: method, body: body, token: token) }
-        catch let failure as APIError where failure.status == 401 {
-            // A long capture or overlapping settings request can outlive an
-            // access token. Refresh once without losing its durable request ID.
-            NativeSyncLog.record("authorization_retry")
-            let renewed = try await access(forceRefresh: session?.accessToken == token)
-            return try await client.send(path, method: method, body: body, token: renewed)
+        let originalSession = session?.sessionId
+        var token = try await access()
+        var refreshedToken = false
+        var refreshedStore = false
+        while true {
+            guard originalSession == session?.sessionId else { throw StorePurchaseError.accountChanged }
+            do { return try await client.send(path, method: method, body: body, token: token) }
+            catch let failure as APIError where failure.status == 401 && !refreshedToken {
+                guard originalSession == session?.sessionId else { throw StorePurchaseError.accountChanged }
+                refreshedToken = true
+                NativeSyncLog.record("authorization_retry")
+                token = try await access(forceRefresh: session?.accessToken == token)
+            } catch is InstallationVerificationRequired where !refreshedStore && path != "api/native/purchases" {
+                // Only retry a request that the server rejected before execution.
+                // Keep its original mutation ID, and never retry across accounts.
+                guard originalSession == session?.sessionId, let workspace = purchaseWorkspace else {
+                    throw InstallationVerificationRequired()
+                }
+                refreshedStore = true
+                try await purchases.renewInstallation(self, workspace: workspace)
+                guard originalSession == session?.sessionId else { throw StorePurchaseError.accountChanged }
+                token = try await access()
+            }
         }
     }
 
@@ -516,7 +539,7 @@ import Security
     }
 
     func sync(afterExternalChange: Bool = false) async {
-        guard connected, !authorizing else { return }
+        guard connected, !authorizing, !closingAccount else { return }
         if let syncTask {
             if afterExternalChange { workspaceRefreshRequested = true }
             await syncTask.value
@@ -1074,6 +1097,42 @@ import Security
         blockingMutationID = nil
         Task { await sync() }
     }
+    private(set) var closingAccount = false
+
+    func deleteAccount(for account: String, confirmation: String) async throws -> Bool {
+        guard account == liveWorkspaceID, let login = session, confirmation == "DELETE",
+              !closingAccount, !authorizing, !purchases.busy else { throw StorePurchaseError.accountChanged }
+        closingAccount = true
+        defer { closingAccount = false }
+        struct Receipt: Decodable, Sendable { let ok: Bool; let calendarCleanupPending: Bool }
+        let receipt: Receipt = try await authorized("api/native/delete-account", method: "POST", body: [
+            "expectedOwner": .string(login.ownerId), "confirm": .string(confirmation)
+        ])
+        guard receipt.ok, account == identity, login.sessionId == session?.sessionId else {
+            throw APIError.response(409, "Couldn’t confirm deletion for this account. Check your sign-in before trying again.")
+        }
+        // Remove local drafts only after server confirmation, only for this owner.
+        let folder = SharedStorage.directory.appendingPathComponent("Inbox")
+        for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            guard let data = try? Data(contentsOf: file),
+                  let item = try? JSONDecoder().decode(SharedCapture.self, from: data),
+                  item.identity == account else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+        for photo in (try? PhotoCaptureInbox.load(identity: account)) ?? [] {
+            try? PhotoCaptureInbox.remove(photo.id)
+        }
+        Keychain.remove(server)
+        session = nil
+        connected = false
+        clearLocalData()
+        updateWidget()
+        if receipt.calendarCleanupPending {
+            error = "Account deleted. Some task blocks may need to be removed from your calendar."
+        }
+        return receipt.calendarCleanupPending
+    }
+
     func disconnect() async {
         do {
             let _: [String: Bool] = try await client.send("api/native/session",method:"DELETE",token:try await access())

@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import * as nativeStore from '../lib/native-store';
 import * as membershipMode from '../lib/membership-mode';
 import test from 'node:test';
 import * as calendarModel from '../lib/calendar-model';
@@ -77,7 +78,7 @@ function fixture() {
     '@/lib/calendar-store': calendar,
     '@/lib/google-calendar': {}, '@/lib/calendar-security': security,
   });
-  const nativeRoute = load<typeof route>('../app/api/native/suggestions/route.ts', { '../../suggestions/route': route });
+  const nativeRoute = load<typeof route>('../app/api/native/suggestions/route.ts', { '@/lib/native-store': nativeStore, '../../suggestions/route': route });
   return { database, owner, workspaceStore, suggestions, route, nativeRoute };
 }
 
