@@ -628,6 +628,11 @@ final class FollowthroughUITests: XCTestCase {
         }
         if shortcuts.buttons["BackButton"].exists { shortcuts.buttons["BackButton"].tap() }
         let library = shortcuts.buttons["Followthrough Local"]
+        // With accessibility text sizes the app can start below the fold.
+        for _ in 0..<4 {
+            if library.waitForExistence(timeout: 2) && library.isHittable { break }
+            shortcuts.swipeUp()
+        }
         XCTAssertTrue(library.waitForExistence(timeout: 15))
         library.tap()
         let action = shortcuts.otherElements["Capture task"].firstMatch
@@ -639,7 +644,9 @@ final class FollowthroughUITests: XCTestCase {
             NSPredicate(format: "placeholderValue == %@", "What do you need to do?")
         ).firstMatch
         func showPrompt(_ name: String) {
-            action.tap()
+            // Shortcuts can put the tile's center over its wrapped caption.
+            let icon = action.buttons["plus.circle.fill"].firstMatch
+            if icon.exists && icon.isHittable { icon.tap() } else { action.tap() }
             XCTAssertTrue(input.waitForExistence(timeout: 30))
             XCTAssertTrue(system.keyboards.firstMatch.waitForExistence(timeout: 10))
             XCTAssertNotEqual(app.state, .runningForeground)
@@ -682,6 +689,17 @@ final class FollowthroughUITests: XCTestCase {
             let statusFrame = system.staticTexts["Ready"].firstMatch.frame
             XCTAssertGreaterThanOrEqual(titleFrame.minX, dismiss.frame.minX - 2)
             XCTAssertLessThanOrEqual(statusFrame.maxX, open.frame.maxX + 2)
+            // A compressed project can wrap letter by letter while still
+            // exposing the entire string to accessibility.
+            let line = system.staticTexts["Saved"].firstMatch.frame.height
+            XCTAssertGreaterThan(line, 0)
+            XCTAssertLessThanOrEqual(system.staticTexts["Navigation Studio"].firstMatch.frame.height, 2 * line + 2)
+            XCTAssertLessThanOrEqual(titleFrame.maxY, dismiss.frame.minY)
+            for label in ["Duration", "Start", "Deadline", "Priority", "Tomorrow"] {
+                let frame = system.staticTexts[label].firstMatch.frame
+                XCTAssertGreaterThan(frame.height, 0, label)
+                XCTAssertLessThanOrEqual(frame.height, line + 2, label)
+            }
             dismiss.tap()
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
         }

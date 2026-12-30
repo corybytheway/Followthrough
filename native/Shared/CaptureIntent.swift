@@ -132,14 +132,15 @@ struct SavedTasksSnippet: SnippetIntent {
 // inside a 352 pt sheet. Keep the text inside the width of the action row.
 @available(iOS 26.0, *)
 private struct CaptureSurface: ViewModifier {
-    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
+    static let contentWidth: CGFloat = 320
 
     func body(content: Content) -> some View {
         content
-            .font(.system(size: bodySize))
+            .lineLimit(nil)
             .multilineTextAlignment(.leading)
             .foregroundStyle(.white)
-            .frame(maxWidth: 320, alignment: .leading)
+            .frame(maxWidth: Self.contentWidth, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
             .frame(maxWidth: .infinity)
@@ -151,7 +152,10 @@ private struct CaptureSurface: ViewModifier {
 private struct SavedTaskDetails: View {
     let task: FTTask
     let workspace: Workspace
-    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var scaledBodySize: CGFloat = 14
+
+    // Fractional font sizes can lose the last glyphs when Shortcuts renders the snippet.
+    private var bodySize: CGFloat { scaledBodySize.rounded() }
 
     private var project: FTProject? { workspace.project(task.projectId) }
     private var timeZone: TimeZone { TimeZone(identifier: workspace.settings.timeZone) ?? .current }
@@ -166,25 +170,19 @@ private struct SavedTaskDetails: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(.followthroughMark)
-                        .font(.system(size: bodySize + 3))
-                        .accessibilityHidden(true)
-                    Text("Saved").fixedSize()
-                    if let project {
-                        Text("·").accessibilityHidden(true)
-                        Text(project.name)
+                ViewThatFits(in: .horizontal) {
+                    header(inlineProject: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        header(inlineProject: false)
+                        if let project { Text(project.name) }
                     }
-                    Spacer(minLength: 6)
-                    Text(task.status.capitalized)
-                        .foregroundStyle(.white.opacity(0.75))
-                        .layoutPriority(1)
                 }
                 .font(.system(size: bodySize, weight: .medium))
                 .foregroundStyle(Color.followMint)
 
                 Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
                     .font(.system(size: bodySize + 8, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             planning
@@ -203,23 +201,65 @@ private struct SavedTaskDetails: View {
                     }
             }
         }
+        .font(.system(size: bodySize))
         .modifier(CaptureSurface())
     }
 
-    @ViewBuilder private var planning: some View {
-        let start = day(task.notBefore)
-        let due = day(task.dueDate) ?? String(localized: "None")
-        HStack(alignment: .top, spacing: 8) {
-            metric("Duration", FTTask.duration(task.estimateMinutes))
-            if let start {
-                Spacer(minLength: 0)
-                metric("Start", start)
+    private func header(inlineProject: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(.followthroughMark)
+                .font(.system(size: bodySize + 3))
+                .accessibilityHidden(true)
+            Text("Saved").fixedSize()
+            if inlineProject, let project {
+                Text("·").accessibilityHidden(true)
+                Text(project.name)
             }
-            Spacer(minLength: 0)
-            metric("Deadline", due)
-            Spacer(minLength: 0)
-            metric("Priority", task.priority.title, color: priorityColor)
+            Spacer(minLength: 6)
+            Text(task.status.capitalized).foregroundStyle(.white.opacity(0.75))
         }
+    }
+
+    @ViewBuilder private var planning: some View {
+        let duration = metric("Duration", FTTask.duration(task.estimateMinutes))
+        let start = day(task.notBefore).map { metric("Start", $0) }
+        let deadline = metric("Deadline", day(task.dueDate) ?? String(localized: "None"))
+        let priority = metric("Priority", task.priority.title, color: priorityColor)
+        let columnGap: CGFloat = 20
+        let halfWidth = (CaptureSurface.contentWidth - columnGap) / 2
+
+        // Use the actual labels and values to decide how many columns fit.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 8) {
+                duration
+                if let start {
+                    Spacer(minLength: 0)
+                    start
+                }
+                Spacer(minLength: 0)
+                deadline
+                Spacer(minLength: 0)
+                priority
+            }
+            Grid(alignment: .topLeading, horizontalSpacing: columnGap, verticalSpacing: 10) {
+                GridRow {
+                    duration.frame(minWidth: halfWidth, alignment: .leading)
+                    if let start { start } else { deadline }
+                }
+                GridRow {
+                    if start != nil { deadline }
+                    priority
+                }
+            }
+            .fixedSize()
+            VStack(alignment: .leading, spacing: 10) {
+                duration
+                start
+                deadline
+                priority
+            }
+        }
+
         if task.remainingMinutes != task.estimateMinutes || task.estimateMinutes >= TaskSplitPreference.minimumMinutes {
             VStack(alignment: .leading, spacing: 4) {
                 if task.remainingMinutes != task.estimateMinutes {
@@ -241,6 +281,7 @@ private struct SavedTaskDetails: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .font(.system(size: bodySize - 2))
+                .fixedSize()
                 .foregroundStyle(.white.opacity(0.74))
             Text(value).fontWeight(.semibold).foregroundStyle(color)
         }
@@ -254,6 +295,7 @@ private struct SavedTaskDetails: View {
                 Spacer()
                 Text("\(task.steps.filter(\.done).count) of \(task.steps.count)")
                     .font(.system(size: bodySize - 1))
+                    .fixedSize()
                     .foregroundStyle(.white.opacity(0.74))
             }
             ForEach(task.steps) { step in
@@ -262,7 +304,9 @@ private struct SavedTaskDetails: View {
                         .font(.system(size: bodySize - 1))
                         .foregroundStyle(step.done ? Color.followMint : .white.opacity(0.5))
                         .accessibilityLabel(step.done ? "Complete" : "Incomplete")
-                    Text(step.title).strikethrough(step.done)
+                    Text(step.title)
+                        .strikethrough(step.done)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
             }
