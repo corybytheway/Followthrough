@@ -58,7 +58,7 @@ struct CaptureTaskIntent: AppIntent {
             try await requestConfirmation(
                 actionName: .custom(acceptLabel: "Open", acceptAlternatives: ["Open Task"],
                                     denyLabel: "Dismiss", denyAlternatives: ["Close", "Done"]),
-                dialog: "Task saved. Open it?", snippetIntent: snippet
+                dialog: "Task saved. Open it?", showDialogAsPrompt: false, snippetIntent: snippet
             )
             result = .result(opensIntent: OpenCapturedTaskIntent(id: id), dialog: dialog,
                              snippetIntent: EmptySnippetIntent())
@@ -122,15 +122,28 @@ struct SavedTasksSnippet: SnippetIntent {
                         Text("+\(taskIDs.count - 3) more in Followthrough").font(.footnote)
                     }
                 }
-                .foregroundStyle(.white)
-                .padding(18)
-                .frame(maxWidth: 304, alignment: .leading)
-                .background(Color.followNavy, in: .rect(cornerRadius: 20))
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .frame(maxWidth: .infinity)
+                .modifier(CaptureSurface())
             }
         }
+    }
+}
+
+// The outer view fills the Shortcuts sheet. On Duo, iOS can propose 420 pt
+// inside a 352 pt sheet. Keep the text inside the width of the action row.
+@available(iOS 26.0, *)
+private struct CaptureSurface: ViewModifier {
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: bodySize))
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(.white)
+            .frame(maxWidth: 320, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity)
+            .background(Color.followNavy, in: .rect(cornerRadius: 22))
     }
 }
 
@@ -138,92 +151,131 @@ struct SavedTasksSnippet: SnippetIntent {
 private struct SavedTaskDetails: View {
     let task: FTTask
     let workspace: Workspace
-    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
 
     private var project: FTProject? { workspace.project(task.projectId) }
     private var timeZone: TimeZone { TimeZone(identifier: workspace.settings.timeZone) ?? .current }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(.followthroughMark)
-                    .foregroundStyle(Color.followAccent)
-                    .accessibilityHidden(true)
-                Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
-            }
-            .font(.system(size: bodySize + 4, weight: .semibold))
-            Divider()
-            VStack(alignment: .leading, spacing: 2) {
-                if let project { field("folder", "Project", project.name) }
-                if let deadline = day(task.dueDate) { field("calendar", "Deadline", deadline) }
-                if let start = day(task.notBefore) { field("calendar.badge.clock", "Start", start) }
-                field("clock", "Duration", FTTask.duration(task.estimateMinutes))
-                if task.remainingMinutes != task.estimateMinutes {
-                    field("hourglass", "Remaining", task.remainingLabel)
-                }
-                field("flag.fill", "Priority", task.priority.title,
-                      emphasized: task.priority == .top || task.priority == .high)
-                field("circle.dotted", "Status", task.status.capitalized)
-                if task.estimateMinutes >= TaskSplitPreference.minimumMinutes {
-                    field("calendar.day.timeline.left", "Sessions", task.allowsSplitting ? "Can split" : "Single session")
-                }
-                let blockers = task.blockers.compactMap { id in
-                    workspace.tasks.first { $0.id == id && $0.deletedAt == nil }?.title
-                }
-                if !blockers.isEmpty { field("link", "Blocked by", blockers.joined(separator: ", ")) }
-            }
-            if !task.source.isEmpty {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Original input").fontWeight(.semibold)
-                    Text(task.source)
-                }
-            }
-            if !task.steps.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Suggested steps").fontWeight(.semibold)
-                    ForEach(task.steps) { step in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: bodySize - 3))
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel(step.done ? "Complete" : "Incomplete")
-                            Text(step.title)
-                        }
-                    }
-                }
-            }
-            if !task.notes.isEmpty && task.notes != task.source {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Notes").fontWeight(.semibold).fixedSize()
-                    Text(task.notes)
-                }
-            }
+    private var priorityColor: Color {
+        switch task.priority {
+        case .top: .red
+        case .high: Color(hex: "#ffae00")
+        default: .white
         }
-        .font(.system(size: bodySize))
-        .multilineTextAlignment(.leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        // The Shortcuts canvas can be wider than the visible glass panel.
-        .frame(maxWidth: 304, alignment: .leading)
-        .background(colorScheme == .dark ? Color.followNavy : .white, in: .rect(cornerRadius: 20))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity)
     }
 
-    private func field(_ icon: String, _ label: LocalizedStringKey, _ value: String,
-                       emphasized: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: icon)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(.followthroughMark)
+                        .font(.system(size: bodySize + 3))
+                        .accessibilityHidden(true)
+                    Text("Saved").fixedSize()
+                    if let project {
+                        Text("·").accessibilityHidden(true)
+                        Text(project.name)
+                    }
+                    Spacer(minLength: 6)
+                    Text(task.status.capitalized)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .layoutPriority(1)
+                }
+                .font(.system(size: bodySize, weight: .medium))
+                .foregroundStyle(Color.followMint)
+
+                Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
+                    .font(.system(size: bodySize + 8, weight: .bold))
+            }
+
+            planning
+            if !task.steps.isEmpty {
+                Divider().overlay(.white.opacity(0.16))
+                checklist
+            }
+            if !task.notes.isEmpty && task.notes != task.source {
+                details("Notes", task.notes)
+            }
+            if !task.source.isEmpty {
+                details("Original input", task.source)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Color.followMint).frame(width: 3)
+                    }
+            }
+        }
+        .modifier(CaptureSurface())
+    }
+
+    @ViewBuilder private var planning: some View {
+        let start = day(task.notBefore)
+        let due = day(task.dueDate) ?? String(localized: "None")
+        HStack(alignment: .top, spacing: 8) {
+            metric("Duration", FTTask.duration(task.estimateMinutes))
+            if let start {
+                Spacer(minLength: 0)
+                metric("Start", start)
+            }
+            Spacer(minLength: 0)
+            metric("Deadline", due)
+            Spacer(minLength: 0)
+            metric("Priority", task.priority.title, color: priorityColor)
+        }
+        if task.remainingMinutes != task.estimateMinutes || task.estimateMinutes >= TaskSplitPreference.minimumMinutes {
+            VStack(alignment: .leading, spacing: 4) {
+                if task.remainingMinutes != task.estimateMinutes {
+                    Text("\(task.remainingLabel) remaining")
+                }
+                if task.estimateMinutes >= TaskSplitPreference.minimumMinutes {
+                    Text(task.allowsSplitting ? "Can split across sessions" : "Single session")
+                }
+            }
+            .foregroundStyle(.white.opacity(0.8))
+        }
+        let blockers = task.blockers.compactMap { id in
+            workspace.tasks.first { $0.id == id && $0.deletedAt == nil }?.title
+        }
+        if !blockers.isEmpty { details("Blocked by", blockers.joined(separator: ", ")) }
+    }
+
+    private func metric(_ label: LocalizedStringKey, _ value: String, color: Color = .white) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
                 .font(.system(size: bodySize - 2))
-                .frame(width: 15)
-                .foregroundStyle(emphasized ? Color.orange : Color.primary.opacity(0.65))
-                .accessibilityHidden(true)
-            Text(label).foregroundStyle(.primary.opacity(0.76)).frame(width: 73, alignment: .leading)
-            Text(value).fontWeight(.medium)
+                .foregroundStyle(.white.opacity(0.74))
+            Text(value).fontWeight(.semibold).foregroundStyle(color)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var checklist: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Suggested steps").fontWeight(.semibold)
+                Spacer()
+                Text("\(task.steps.filter(\.done).count) of \(task.steps.count)")
+                    .font(.system(size: bodySize - 1))
+                    .foregroundStyle(.white.opacity(0.74))
+            }
+            ForEach(task.steps) { step in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: bodySize - 1))
+                        .foregroundStyle(step.done ? Color.followMint : .white.opacity(0.5))
+                        .accessibilityLabel(step.done ? "Complete" : "Incomplete")
+                    Text(step.title).strikethrough(step.done)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func details(_ label: LocalizedStringKey, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: bodySize - 2, weight: .medium))
+                .foregroundStyle(.white.opacity(0.74))
+            Text(value)
+        }
     }
 
     private func day(_ value: String?) -> String? {

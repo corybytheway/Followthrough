@@ -618,7 +618,7 @@ final class FollowthroughUITests: XCTestCase {
         let dismiss = system.buttons.matching(NSPredicate(format: "label == %@", "Dismiss")).firstMatch
         let done = system.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
         // Shortcuts may retain a result from an earlier run over the host app.
-        if system.staticTexts["Task saved. Open it?"].firstMatch.exists && dismiss.isHittable { dismiss.tap() }
+        if system.staticTexts["Saved"].firstMatch.exists && open.exists && dismiss.isHittable { dismiss.tap() }
         try await prepareCaptureLaunch()
         defer { app.terminate() }
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
@@ -676,6 +676,12 @@ final class FollowthroughUITests: XCTestCase {
             }
             XCTAssertTrue(open.isHittable && dismiss.isHittable)
             XCTAssertEqual(open.frame.midY, dismiss.frame.midY, accuracy: 2)
+            // The Duo cover screen can clip a wider Shortcuts canvas even
+            // when all the labels exist in the accessibility hierarchy.
+            let titleFrame = system.staticTexts["Prepare the studio"].firstMatch.frame
+            let statusFrame = system.staticTexts["Ready"].firstMatch.frame
+            XCTAssertGreaterThanOrEqual(titleFrame.minX, dismiss.frame.minX - 2)
+            XCTAssertLessThanOrEqual(statusFrame.maxX, open.frame.maxX + 2)
             dismiss.tap()
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
         }
