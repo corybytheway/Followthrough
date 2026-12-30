@@ -1,13 +1,11 @@
 // Created by Cory McCabe
 import Link from 'next/link';
 import { BrandMark } from '@/components/brand-mark';
-import { requireChatGPTUser } from '../chatgpt-auth';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { alternates: { canonical: '/privacy' } };
 
 export default async function PrivacyPage() {
-  await requireChatGPTUser('/privacy');
   return (
     <main className="app-shell">
       <header className="app-header">
@@ -17,7 +15,15 @@ export default async function PrivacyPage() {
         </Link>
       </header>
       <article className="settings-card beta-data-notice">
-        <h1>Beta data & privacy</h1>
+        <h1>Data & privacy</h1>
+        <h2 id="ai">What we share with OpenAI</h2>
+        <p>
+          To draft tasks, steps, estimates and suggestions, Followthrough may
+          send OpenAI your request, task notes, related tasks and projects,
+          dates, time zone and scheduling details. This can include text
+          extracted from items you share and the subject and body of emails
+          you forward. See the <a href="/terms#ai">AI planning terms</a>.
+        </p>
         <p>
           Optional task suggestions use your task completion history, checklist
           progress, and user changes that move a start date later to recognize
@@ -29,8 +35,8 @@ export default async function PrivacyPage() {
         <p>
           Email forwarding works without access to your mailbox. When enabled,
           Resend receives messages sent to your capture address. For approved
-          senders, the subject and message become task input and may be sent
-          to OpenAI for planning. Resend can deliver a confirmation to the sender.
+          senders, the subject and message become task input. Resend can deliver
+          a confirmation to the sender.
           Followthrough no longer reviews inboxes. Tasks you previously accepted
           stay in your workspace until you delete them.
         </p>
@@ -61,12 +67,6 @@ export default async function PrivacyPage() {
           used to read the calendars you select. Background planning can run
           while the site is closed. You can disconnect in Settings or revoke
           access in <a href="https://myaccount.google.com/connections">Google Account connections</a>.
-        </p>
-        <p>
-          When AI planning is available, Followthrough sends your original
-          request, relevant project names and descriptions, local date, and time
-          zone to OpenAI to draft task titles and steps. These requests use the
-          API setting <code>store: false</code>.
         </p>
         <p>
           You can export your workspace as JSON in Settings. Beta invitees can
