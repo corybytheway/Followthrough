@@ -97,6 +97,8 @@ def main():
                             steps=[{"id": str(index), "title": title, "done": False}
                                    for index, title in enumerate(["Charge camera batteries", "Set up the lights", "Check audio"])],
                         )
+                    elif body["source"].startswith("Pick up coffee"):
+                        captured[0]["projectId"] = None
                     workspace["tasks"] += captured
                     workspace["revision"] += 1
                 self.respond(200, {"state": workspace, "result": {"tasks": captured}})

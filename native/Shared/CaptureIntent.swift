@@ -58,7 +58,7 @@ struct CaptureTaskIntent: AppIntent {
             try await requestConfirmation(
                 actionName: .custom(acceptLabel: "Open", acceptAlternatives: ["Open Task"],
                                     denyLabel: "Dismiss", denyAlternatives: ["Close", "Done"]),
-                dialog: "Task saved. Open it?", showDialogAsPrompt: false, snippetIntent: snippet
+                dialog: "Open this task?", showDialogAsPrompt: false, snippetIntent: snippet
             )
             result = .result(opensIntent: OpenCapturedTaskIntent(id: id), dialog: dialog,
                              snippetIntent: EmptySnippetIntent())
@@ -101,9 +101,12 @@ struct SavedTasksSnippet: SnippetIntent {
                 SavedTaskDetails(task: task, workspace: workspace)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("\(taskIDs.count) saved")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.followMint)
+                    HStack(spacing: 7) {
+                        Image(.followthroughMark).accessibilityHidden(true)
+                        Text("^[\(taskIDs.count) task](inflect: true)")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.followMint)
                     ForEach(tasks) { task in
                         Button(intent: OpenCapturedTaskIntent(id: task.id)) {
                             HStack(spacing: 10) {
@@ -132,14 +135,12 @@ struct SavedTasksSnippet: SnippetIntent {
 // inside a 352 pt sheet. Keep the text inside the width of the action row.
 @available(iOS 26.0, *)
 private struct CaptureSurface: ViewModifier {
-    static let contentWidth: CGFloat = 320
-
     func body(content: Content) -> some View {
         content
             .lineLimit(nil)
             .multilineTextAlignment(.leading)
             .foregroundStyle(.white)
-            .frame(maxWidth: Self.contentWidth, alignment: .leading)
+            .frame(maxWidth: 320, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
@@ -169,22 +170,7 @@ private struct SavedTaskDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            VStack(alignment: .leading, spacing: 6) {
-                ViewThatFits(in: .horizontal) {
-                    header(inlineProject: true)
-                    VStack(alignment: .leading, spacing: 6) {
-                        header(inlineProject: false)
-                        if let project { Text(project.name) }
-                    }
-                }
-                .font(.system(size: bodySize, weight: .medium))
-                .foregroundStyle(Color.followMint)
-
-                Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
-                    .font(.system(size: bodySize + 8, weight: .bold))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
+            header
             planning
             if !task.steps.isEmpty {
                 Divider().overlay(.white.opacity(0.16))
@@ -205,58 +191,50 @@ private struct SavedTaskDetails: View {
         .modifier(CaptureSurface())
     }
 
-    private func header(inlineProject: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(.followthroughMark)
-                .font(.system(size: bodySize + 3))
-                .accessibilityHidden(true)
-            Text("Saved").fixedSize()
-            if inlineProject, let project {
-                Text("·").accessibilityHidden(true)
-                Text(project.name)
+    private var header: some View {
+        let titleSize = bodySize + 8
+        let secondary = Color.white.opacity(0.66)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Image(.followthroughMark)
+                    .font(.system(size: titleSize))
+                    .frame(width: titleSize)
+                    .foregroundStyle(Color.followMint)
+                    .accessibilityHidden(true)
+                Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
+                    .font(.system(size: titleSize, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
             }
-            Spacer(minLength: 6)
-            Text(task.status.capitalized).foregroundStyle(.white.opacity(0.75))
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Image(systemName: "folder.fill")
+                    .frame(width: titleSize)
+                    .foregroundStyle(project.map { Color(hex: $0.color) } ?? secondary)
+                    .accessibilityHidden(true)
+                Text(project?.name ?? String(localized: "No project"))
+                    .fontWeight(.medium)
+                    .foregroundStyle(project == nil ? secondary : Color.white.opacity(0.88))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     @ViewBuilder private var planning: some View {
-        let duration = metric("Duration", FTTask.duration(task.estimateMinutes))
-        let start = day(task.notBefore).map { metric("Start", $0) }
-        let deadline = metric("Deadline", day(task.dueDate) ?? String(localized: "None"))
-        let priority = metric("Priority", task.priority.title, color: priorityColor)
-        let columnGap: CGFloat = 20
-        let halfWidth = (CaptureSurface.contentWidth - columnGap) / 2
+        let duration = FTTask.duration(task.estimateMinutes)
+        let deadline = day(task.dueDate) ?? String(localized: "None")
 
-        // Use the actual labels and values to decide how many columns fit.
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 8) {
-                duration
-                if let start {
-                    Spacer(minLength: 0)
-                    start
-                }
+                metric("Duration", duration)
                 Spacer(minLength: 0)
-                deadline
+                metric("Deadline", deadline)
                 Spacer(minLength: 0)
-                priority
+                metric("Priority", task.priority.title, color: priorityColor)
             }
-            Grid(alignment: .topLeading, horizontalSpacing: columnGap, verticalSpacing: 10) {
-                GridRow {
-                    duration.frame(minWidth: halfWidth, alignment: .leading)
-                    if let start { start } else { deadline }
-                }
-                GridRow {
-                    if start != nil { deadline }
-                    priority
-                }
-            }
-            .fixedSize()
-            VStack(alignment: .leading, spacing: 10) {
-                duration
-                start
-                deadline
-                priority
+            VStack(alignment: .leading, spacing: 8) {
+                metric("Duration", duration, inline: true)
+                metric("Deadline", deadline, inline: true)
+                metric("Priority", task.priority.title, color: priorityColor, inline: true)
             }
         }
 
@@ -277,13 +255,28 @@ private struct SavedTaskDetails: View {
         if !blockers.isEmpty { details("Blocked by", blockers.joined(separator: ", ")) }
     }
 
-    private func metric(_ label: LocalizedStringKey, _ value: String, color: Color = .white) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: bodySize - 2))
-                .fixedSize()
-                .foregroundStyle(.white.opacity(0.74))
-            Text(value).fontWeight(.semibold).foregroundStyle(color)
+    private func metric(_ label: LocalizedStringKey, _ value: String, color: Color = .white, inline: Bool = false) -> some View {
+        let caption = Text(label)
+            .font(.system(size: bodySize - 2))
+            .foregroundStyle(.white.opacity(0.74))
+        let detail = Text(value).fontWeight(.semibold).foregroundStyle(color)
+        let stacked = VStack(alignment: .leading, spacing: 3) {
+            caption
+            detail
+        }
+        return Group {
+            if inline {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        caption
+                        Spacer(minLength: 0)
+                        detail
+                    }
+                    stacked
+                }
+            } else {
+                stacked
+            }
         }
         .accessibilityElement(children: .combine)
     }

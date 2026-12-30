@@ -618,7 +618,7 @@ final class FollowthroughUITests: XCTestCase {
         let dismiss = system.buttons.matching(NSPredicate(format: "label == %@", "Dismiss")).firstMatch
         let done = system.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
         // Shortcuts may retain a result from an earlier run over the host app.
-        if system.staticTexts["Saved"].firstMatch.exists && open.exists && dismiss.isHittable { dismiss.tap() }
+        if system.staticTexts["Duration"].firstMatch.exists && open.exists && dismiss.isHittable { dismiss.tap() }
         try await prepareCaptureLaunch()
         defer { app.terminate() }
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
@@ -676,7 +676,7 @@ final class FollowthroughUITests: XCTestCase {
                 return
             }
             XCTAssertNotEqual(app.state, .runningForeground)
-            for field in ["Navigation Studio", "Tomorrow", "Today", "30m", "High", "Ready",
+            for field in ["Navigation Studio", "Tomorrow", "30m", "High",
                           "Original input", marker, "Suggested steps", "Charge camera batteries",
                           "Set up the lights", "Check audio", "Notes", "Use the upstairs studio."] {
                 XCTAssertTrue(system.staticTexts[field].firstMatch.exists, "Missing \(field)")
@@ -686,19 +686,22 @@ final class FollowthroughUITests: XCTestCase {
             // The Duo cover screen can clip a wider Shortcuts canvas even
             // when all the labels exist in the accessibility hierarchy.
             let titleFrame = system.staticTexts["Prepare the studio"].firstMatch.frame
-            let statusFrame = system.staticTexts["Ready"].firstMatch.frame
-            XCTAssertGreaterThanOrEqual(titleFrame.minX, dismiss.frame.minX - 2)
-            XCTAssertLessThanOrEqual(statusFrame.maxX, open.frame.maxX + 2)
-            // A compressed project can wrap letter by letter while still
-            // exposing the entire string to accessibility.
-            let line = system.staticTexts["Saved"].firstMatch.frame.height
+            let projectFrame = system.staticTexts["Navigation Studio"].firstMatch.frame
+            XCTAssertGreaterThanOrEqual(projectFrame.minY, titleFrame.maxY - 1)
+            XCTAssertLessThanOrEqual(projectFrame.maxY, dismiss.frame.minY)
+            for removed in ["Saved", "Ready", "Start", "Today", "No project"] {
+                XCTAssertFalse(system.staticTexts[removed].firstMatch.exists, "Unexpected \(removed)")
+            }
+            let line = system.staticTexts["30m"].firstMatch.frame.height
             XCTAssertGreaterThan(line, 0)
-            XCTAssertLessThanOrEqual(system.staticTexts["Navigation Studio"].firstMatch.frame.height, 2 * line + 2)
-            XCTAssertLessThanOrEqual(titleFrame.maxY, dismiss.frame.minY)
-            for label in ["Duration", "Start", "Deadline", "Priority", "Tomorrow"] {
-                let frame = system.staticTexts[label].firstMatch.frame
-                XCTAssertGreaterThan(frame.height, 0, label)
-                XCTAssertLessThanOrEqual(frame.height, line + 2, label)
+            XCTAssertLessThanOrEqual(projectFrame.height, 2 * line + 2)
+            let metrics = ["Duration", "Deadline", "Priority", "Tomorrow"]
+            for field in ["Prepare the studio", "Navigation Studio"] + metrics {
+                let frame = system.staticTexts[field].firstMatch.frame
+                XCTAssertGreaterThan(frame.height, 0, field)
+                if metrics.contains(field) { XCTAssertLessThanOrEqual(frame.height, line + 2, field) }
+                XCTAssertGreaterThanOrEqual(frame.minX, dismiss.frame.minX - 2, field)
+                XCTAssertLessThanOrEqual(frame.maxX, open.frame.maxX + 2, field)
             }
             dismiss.tap()
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
@@ -708,13 +711,16 @@ final class FollowthroughUITests: XCTestCase {
         try await assertCaptureCount(1, for: marker)
         try await assertCaptureCount(0, for: cancelled)
         if #available(iOS 26.0, *) {
-            let second = "Open shortcut \(UUID().uuidString.prefix(8))"
+            let second = "Pick up coffee \(UUID().uuidString.prefix(8))"
             showPrompt("Shortcut repeat")
             input.typeText(second)
             done.tap()
             XCTAssertTrue(input.waitForNonExistence(timeout: 10))
             XCTAssertTrue(open.waitForExistence(timeout: 20))
             XCTAssertTrue(system.staticTexts[second].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(system.staticTexts["No project"].firstMatch.exists)
+            XCTAssertFalse(system.staticTexts["Navigation Studio"].firstMatch.exists)
+            record("Shortcut without project", application: system)
             open.tap()
             guard app.wait(for: .runningForeground, timeout: 15) else {
                 record("Shortcut open task failed", application: system)
