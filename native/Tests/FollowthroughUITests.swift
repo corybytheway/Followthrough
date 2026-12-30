@@ -677,7 +677,9 @@ final class FollowthroughUITests: XCTestCase {
             shortcuts.buttons["Continue"].tap()
         }
         if shortcuts.buttons["BackButton"].exists { shortcuts.buttons["BackButton"].tap() }
-        let library = shortcuts.buttons["Followthrough Local"]
+        // The unfolded Duo presents the app as a label in the Shortcuts sidebar.
+        let library = shortcuts.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Followthrough Local")).firstMatch
         // With accessibility text sizes the app can start below the fold.
         for _ in 0..<4 {
             if library.waitForExistence(timeout: 2) && library.isHittable { break }

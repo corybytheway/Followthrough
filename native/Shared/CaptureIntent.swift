@@ -106,7 +106,7 @@ struct SavedTasksSnippet: SnippetIntent {
                         Text("^[\(taskIDs.count) task](inflect: true)")
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.followMint)
+                    .foregroundStyle(Color.followAccent)
                     ForEach(tasks) { task in
                         Button(intent: OpenCapturedTaskIntent(id: task.id)) {
                             HStack(spacing: 10) {
@@ -114,7 +114,7 @@ struct SavedTasksSnippet: SnippetIntent {
                                     .font(.headline).lineLimit(2)
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
-                                Image(systemName: "arrow.up.right").foregroundStyle(Color.followMint)
+                                Image(systemName: "arrow.up.right").foregroundStyle(Color.followAccent)
                             }
                             .frame(minHeight: 44)
                         }
@@ -131,21 +131,45 @@ struct SavedTasksSnippet: SnippetIntent {
     }
 }
 
-// The outer view fills the Shortcuts sheet. On Duo, iOS can propose 420 pt
-// inside a 352 pt sheet. Keep the text inside the width of the action row.
+// Shortcuts crops the snippet from the trailing and bottom edges while the
+// sheet shrinks. Let the sheet draw its own corners and leave that area clear.
 @available(iOS 26.0, *)
 private struct CaptureSurface: ViewModifier {
     func body(content: Content) -> some View {
-        content
-            .lineLimit(nil)
-            .multilineTextAlignment(.leading)
-            .foregroundStyle(.white)
-            .frame(maxWidth: 320, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .frame(maxWidth: .infinity)
-            .background(Color.followNavy, in: .rect(cornerRadius: 22))
+        CaptureInsets {
+            content
+                .lineLimit(nil)
+                .multilineTextAlignment(.leading)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+@available(iOS 26.0, *)
+private struct CaptureInsets: Layout {
+    private let top: CGFloat = 6
+
+    private func contentProposal(_ width: CGFloat) -> ProposedViewSize {
+        // The Duo cover can offer 420 points for a 352-point sheet. Keep
+        // the last column clear of the shrinking edge on narrower sheets.
+        let lineWidth: CGFloat = width > 420 ? 320 : 280
+        return ProposedViewSize(width: max(0, min(width - 28, lineWidth)), height: nil)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 352
+        let height = subviews[0].sizeThatFits(contentProposal(width)).height
+        // A partial swipe clips about a sixth of the preview. Reserve space
+        // proportional to the text, capped for long, scrollable checklists.
+        let bottom = min(60, max(15, ceil(height * 0.21)))
+        return CGSize(width: width, height: top + height + bottom)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.minY + top),
+                          anchor: .top, proposal: contentProposal(bounds.width))
     }
 }
 
@@ -153,6 +177,7 @@ private struct CaptureSurface: ViewModifier {
 private struct SavedTaskDetails: View {
     let task: FTTask
     let workspace: Workspace
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var scaledBodySize: CGFloat = 14
 
     // Fractional font sizes can lose the last glyphs when Shortcuts renders the snippet.
@@ -163,18 +188,18 @@ private struct SavedTaskDetails: View {
     private var priorityColor: Color {
         switch task.priority {
         case .top: .red
-        case .high: Color(hex: "#ffae00")
-        default: .white
+        case .high: colorScheme == .dark ? Color(hex: "#ffae00") : Color(hex: "#975000")
+        default: .primary
         }
     }
 
     var body: some View {
         let title = task.displayTitle(project: project, scopedProjectID: task.projectId)
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 8) {
             header(title)
             planning
             if !task.steps.isEmpty {
-                Divider().overlay(.white.opacity(0.16))
+                Divider()
                 checklist
             }
             if !task.notes.isEmpty && task.notes != task.source {
@@ -184,7 +209,7 @@ private struct SavedTaskDetails: View {
                 details("Original input", input)
                     .padding(.leading, 10)
                     .overlay(alignment: .leading) {
-                        Capsule().fill(Color.followMint).frame(width: 3)
+                        Capsule().fill(Color.followAccent).frame(width: 3)
                     }
             }
         }
@@ -194,13 +219,13 @@ private struct SavedTaskDetails: View {
 
     private func header(_ title: String) -> some View {
         let titleSize = bodySize + 8
-        let secondary = Color.white.opacity(0.66)
+        let secondary = Color.primary.opacity(0.66)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Image(.followthroughMark)
                     .font(.system(size: titleSize))
                     .frame(width: titleSize)
-                    .foregroundStyle(Color.followMint)
+                    .foregroundStyle(Color.followAccent)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: titleSize, weight: .bold))
@@ -214,7 +239,7 @@ private struct SavedTaskDetails: View {
                     .accessibilityHidden(true)
                 Text(project?.name ?? String(localized: "No project"))
                     .fontWeight(.medium)
-                    .foregroundStyle(project == nil ? secondary : Color.white.opacity(0.88))
+                    .foregroundStyle(project == nil ? secondary : Color.primary.opacity(0.88))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -248,7 +273,7 @@ private struct SavedTaskDetails: View {
                     Text(task.allowsSplitting ? "Can split across sessions" : "Single session")
                 }
             }
-            .foregroundStyle(.white.opacity(0.8))
+            .foregroundStyle(Color.primary.opacity(0.8))
         }
         let blockers = task.blockers.compactMap { id in
             workspace.tasks.first { $0.id == id && $0.deletedAt == nil }?.title
@@ -256,10 +281,10 @@ private struct SavedTaskDetails: View {
         if !blockers.isEmpty { details("Blocked by", blockers.joined(separator: ", ")) }
     }
 
-    private func metric(_ label: LocalizedStringKey, _ value: String, color: Color = .white, inline: Bool = false) -> some View {
+    private func metric(_ label: LocalizedStringKey, _ value: String, color: Color = .primary, inline: Bool = false) -> some View {
         let caption = Text(label)
             .font(.system(size: bodySize - 2))
-            .foregroundStyle(.white.opacity(0.74))
+            .foregroundStyle(Color.primary.opacity(0.74))
         let detail = Text(value).fontWeight(.semibold).foregroundStyle(color)
         let stacked = VStack(alignment: .leading, spacing: 3) {
             caption
@@ -283,20 +308,20 @@ private struct SavedTaskDetails: View {
     }
 
     private var checklist: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Suggested steps").fontWeight(.semibold)
                 Spacer()
                 Text("\(task.steps.filter(\.done).count) of \(task.steps.count)")
                     .font(.system(size: bodySize - 1))
                     .fixedSize()
-                    .foregroundStyle(.white.opacity(0.74))
+                    .foregroundStyle(Color.primary.opacity(0.74))
             }
             ForEach(task.steps) { step in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: bodySize - 1))
-                        .foregroundStyle(step.done ? Color.followMint : .white.opacity(0.5))
+                        .foregroundStyle(step.done ? Color.followAccent : Color.primary.opacity(0.5))
                         .accessibilityLabel(step.done ? "Complete" : "Incomplete")
                     Text(step.title)
                         .strikethrough(step.done)
@@ -311,7 +336,7 @@ private struct SavedTaskDetails: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.system(size: bodySize - 2, weight: .medium))
-                .foregroundStyle(.white.opacity(0.74))
+                .foregroundStyle(Color.primary.opacity(0.74))
             Text(value)
         }
     }
