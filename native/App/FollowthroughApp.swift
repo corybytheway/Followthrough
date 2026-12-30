@@ -171,6 +171,12 @@ struct RootView: View {
                 .modifier(CapturePresentation(store: store, inSheet: true))
                 #endif
         }
+        .sheet(item: $store.projectEditor, onDismiss: store.openPendingTask) { destination in
+            ProjectEditor(store: store, project: destination.project)
+                #if os(iOS)
+                .modifier(CapturePresentation(store: store, inSheet: true))
+                #endif
+        }
         .sheet(isPresented: $store.photoReviewPresented, onDismiss: store.openPendingTask) {
             PhotoCaptureReviewView(store: store)
                 #if os(iOS)
@@ -1240,7 +1246,6 @@ struct TasksView: View {
     }
     @State private var search = ""
     @State private var includeCompleted = false
-    @State private var editingProject: FTProject?
     @State private var projectFilter: TaskProjectFilter = .all
     @State private var visibleTasks: [FTTask]
     private var searching: Bool { !TaskSearch.normalizedQuery(search).isEmpty }
@@ -1307,7 +1312,7 @@ struct TasksView: View {
                 }
                 MacTaskToolbar(store: store, text: $search, actionsWidth: 40) {
                     if let project = workspace.project(projectId) {
-                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { editingProject = project }
+                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { store.projectEditor = .init(project: project) }
                             .frame(width: 32, height: 30)
                     } else {
                         TaskListFilterMenu(includeCompleted: $includeCompleted, projectFilter: $projectFilter,
@@ -1320,7 +1325,7 @@ struct TasksView: View {
                 #else
                 ToolbarItem(placement: .primaryAction) {
                     if let project = workspace.project(projectId) {
-                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { editingProject = project }
+                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { store.projectEditor = .init(project: project) }
                     } else {
                         TaskListFilterMenu(includeCompleted: $includeCompleted, projectFilter: $projectFilter,
                                            projectIsFiltered: projectIsFiltered, allowsProjectSelection: projectId == nil,
@@ -1331,7 +1336,6 @@ struct TasksView: View {
                 #endif
             }
         }
-        .sheet(item:$editingProject) { ProjectEditor(store:store,project:$0) }
         .modifier(SectionScrollToTop(store: store, section: "tasks", anchor: projectId == nil ? visibleTasks.first?.id : nil))
     }
     private func refreshTasks() {
@@ -1423,8 +1427,6 @@ struct ProjectsView: View {
     #else
     @AppStorage("followthrough.projects.layout") private var layout: ProjectLayout = .grid
     #endif
-    @State private var editing: FTProject?
-    @State private var adding = false
     @State private var taskProject: FTProject?
     @State private var deletingProject: FTProject?
     @State private var confirmDelete = false
@@ -1433,7 +1435,7 @@ struct ProjectsView: View {
             if projects.isEmpty {
                 ContentUnavailableView("No projects yet",systemImage:"folder",description:Text("Create a project to keep related tasks together."))
             } else if layout == .grid {
-                ProjectGrid(projects:projects,onSelect:openProject,onEdit:{ editing = $0 },onDelete:requestDelete)
+                ProjectGrid(projects:projects,onSelect:openProject,onEdit:{ store.projectEditor = .init(project: $0) },onDelete:requestDelete)
             } else {
                 List(projects) { project in
                     Button { openProject(project) } label: {
@@ -1445,10 +1447,10 @@ struct ProjectsView: View {
                     .id(project.id)
                     .swipeActions(edge:.trailing,allowsFullSwipe:false) {
                         Button("Delete",systemImage:"trash",role:.destructive) { requestDelete(project) }.tint(.red)
-                        Button("Edit",systemImage:"pencil") { editing = project }.tint(.gray)
+                        Button("Edit",systemImage:"pencil") { store.projectEditor = .init(project: project) }.tint(.gray)
                     }
                     .contextMenu {
-                        Button("Edit project",systemImage:"pencil") { editing = project }
+                        Button("Edit project",systemImage:"pencil") { store.projectEditor = .init(project: project) }
                         Button("Delete project",systemImage:"trash",role:.destructive) { requestDelete(project) }
                     }
                 }
@@ -1467,7 +1469,7 @@ struct ProjectsView: View {
         .toolbar {
             if toolbarActive {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New project", systemImage: "plus") { adding = true }
+                    Button("New project", systemImage: "plus") { store.projectEditor = .init(project: nil) }
                         .tint(.followLink)
                         .help("New project")
                         .accessibilityIdentifier("newProject")
@@ -1491,8 +1493,6 @@ struct ProjectsView: View {
                 }
             }
         }
-        .sheet(item:$editing) { ProjectEditor(store:store,project:$0) }
-        .sheet(isPresented:$adding) { ProjectEditor(store:store,project:nil) }
         .confirmationDialog("Delete this project?",isPresented:$confirmDelete,titleVisibility:.visible) {
             Button("Delete project",role:.destructive) {
                 if let project = deletingProject { store.deleteProject(project) }

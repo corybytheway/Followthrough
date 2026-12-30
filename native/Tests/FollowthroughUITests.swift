@@ -1,7 +1,7 @@
 // Created by Cory McCabe
 import XCTest
 import UIKit
-#if canImport(AppIntentsTesting)
+#if FT_TEST_IOS_27 && canImport(AppIntentsTesting)
 import AppIntentsTesting
 #endif
 
@@ -563,10 +563,28 @@ final class FollowthroughUITests: XCTestCase {
         return otherApp
     }
 
-    private func assertCaptureCount(_ expected: Int, for marker: String) async throws {
+    private func captureFixtureState() async throws -> [String: Any] {
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4318/__fixture/state"))
         let (data, _) = try await URLSession.shared.data(from: url)
-        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private static func setCaptureFixtureMode(_ mode: String) async throws {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:4318/__fixture/mode")))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["mode": mode])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    private func savedCaptureTasks() async throws -> [[String: Any]] {
+        let state = try await captureFixtureState()
+        let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
+        return try XCTUnwrap(workspace["tasks"] as? [[String: Any]])
+    }
+
+    private func assertCaptureCount(_ expected: Int, for marker: String) async throws {
+        let state = try await captureFixtureState()
         let attempts = try XCTUnwrap(state["attempts"] as? [[String: Any]])
         XCTAssertEqual(attempts.filter { $0["source"] as? String == marker }.count, expected)
     }
@@ -671,8 +689,9 @@ final class FollowthroughUITests: XCTestCase {
         let installer = app.buttons["addCaptureShortcut"].firstMatch
         scrollTo(installer)
         installer.tap()
-        // Keep the sending app alive while iOS opens the signed file after a cold boot.
-        guard shortcuts.wait(for: .runningForeground, timeout: 30) else {
+        // On a fresh simulator Launch Services can spend over a minute opening
+        // the first signed file. Keep the sender alive until Shortcuts takes over.
+        guard shortcuts.wait(for: .runningForeground, timeout: 120) else {
             record("Back Tap installer failed to open")
             XCTFail("Shortcuts did not open the capture shortcut.")
             return
@@ -750,17 +769,97 @@ final class FollowthroughUITests: XCTestCase {
         input.typeText("A draft over task details")
         XCTAssertEqual(input.value as? String, "A draft over task details")
         record("Capture over task details")
+        try dismissCaptureOverEditor()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, "Original menu bar task")
+    }
+
+    private func dismissCaptureOverEditor() throws {
         // On Duo the sheet is inset from the screen edge. Tap the visible
         // card's gutter, clear of both the card and the sheet boundary.
         let cards = app.descendants(matching: .any).matching(identifier: "captureCard")
         let card = try XCTUnwrap(cards.allElementsBoundByIndex.first(where: \.isHittable))
         card.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
             .withOffset(CGVector(dx: -12, dy: 0)).tap()
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "Original menu bar task")
     }
 
-    #if canImport(AppIntentsTesting)
+    func testDirectCaptureKeepsProjectDraft() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        tapTab("Projects")
+        app.buttons["openProject_navigation-project"].firstMatch.tap()
+        app.buttons["projectSettings"].firstMatch.tap()
+        app.buttons["editProject"].firstMatch.tap()
+        let name = app.textFields["projectName"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(" draft")
+        let draft = try XCTUnwrap(name.value as? String)
+        XCTAssertTrue(draft.contains("draft"))
+        switchAwayFromCapture()
+        #if FT_TEST_IOS_27 && canImport(AppIntentsTesting)
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
+        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        try await definitions.intents["ControlCaptureIntent"].makeIntent().run()
+        #else
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "followthrough://capture")))
+        #endif
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let input = app.descendants(matching: .any)["captureInput"].firstMatch
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        assertCaptureFocused()
+        // Tap the onscreen keys without explicitly focusing the field. Injected
+        // text alone can reach a first responder hidden behind the project.
+        for letter in ["T", "a", "s", "k"] {
+            let key = app.keyboards.keys.matching(NSPredicate(format: "label ==[c] %@", letter)).firstMatch
+            XCTAssertTrue(key.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            key.tap()
+        }
+        XCTAssertEqual((input.value as? String)?.lowercased(), "task")
+        assertCaptureFocused()
+        record("Capture over project draft")
+        try dismissCaptureOverEditor()
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(name.value as? String, draft)
+        record("Project draft after capture")
+    }
+
+    func testDirectCaptureAfterQueuedReceipt() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        addTeardownBlock { try await FollowthroughUITests.setCaptureFixtureMode("online") }
+        try await Self.setCaptureFixtureMode("offline")
+        let url = try XCTUnwrap(URL(string: "followthrough://capture"))
+        let queued = "Offline \(UUID().uuidString.prefix(8))"
+        let next = "Second \(UUID().uuidString.prefix(8))"
+        let input = app.descendants(matching: .any)["captureInput"].firstMatch
+        let submit = app.buttons["captureSubmit"].firstMatch
+        tapTab("Tasks")
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.typeText(queued)
+        submit.tap()
+        XCTAssertTrue(app.buttons["captureRetry"].firstMatch.waitForExistence(timeout: 10))
+        dismissCaptureByTappingOutside()
+        switchAwayFromCapture()
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        assertCaptureFocused()
+        XCTAssertFalse(submit.isEnabled)
+        record("Fresh capture while offline")
+        input.typeText(next)
+        XCTAssertEqual(input.value as? String, next)
+        try await Self.setCaptureFixtureMode("online")
+        submit.tap()
+        XCTAssertTrue(app.buttons["captureDone"].firstMatch.waitForExistence(timeout: 15))
+        // A retry is expected. Only committed tasks must be unique.
+        let tasks = try await savedCaptureTasks()
+        for source in [queued, next] {
+            XCTAssertEqual(tasks.filter { $0["source"] as? String == source }.count, 1)
+        }
+    }
+
+    #if FT_TEST_IOS_27 && canImport(AppIntentsTesting)
     func testSuppliedShortcutTextSavesOnceInBackground() async throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
         try await prepareCaptureLaunch()
@@ -792,18 +891,7 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertTrue(problem.waitForExistence(timeout: 5))
         let draft = try XCTUnwrap(title.value as? String)
 
-        switchAwayFromCapture()
-        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
-        let marker = "Another task \(UUID().uuidString.prefix(8))"
-        try await definitions.intents["CaptureTaskIntent"].makeIntent(request: marker).run()
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4318/__fixture/state"))
-        let (data, _) = try await URLSession.shared.data(from: url)
-        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let workspace = try XCTUnwrap(state["workspace"] as? [String: Any])
-        let tasks = try XCTUnwrap(workspace["tasks"] as? [[String: Any]])
-        let id = try XCTUnwrap(tasks.first { $0["source"] as? String == marker }?["id"] as? String)
-        try await definitions.intents["OpenCapturedTaskIntent"].makeIntent(taskID: id).run()
-        app.activate()
+        let marker = try await openNewShortcutTask()
         XCTAssertTrue(problem.waitForExistence(timeout: 5))
         XCTAssertEqual(title.value as? String, draft)
         app.buttons["closeTask"].tap()
@@ -813,6 +901,50 @@ final class FollowthroughUITests: XCTestCase {
         let opened = NSPredicate { _, _ in title.exists && title.value as? String == marker }
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: opened, evaluatedWith: nil)], timeout: 10), .completed)
         try await assertCaptureCount(1, for: marker)
+    }
+
+    func testOpenCapturedTaskPreservesProjectDraft() async throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        tapTab("Projects")
+        let newProject = app.buttons["newProject"].firstMatch
+        if !newProject.waitForExistence(timeout: 2), app.buttons["projectOptions"].exists {
+            app.buttons["projectOptions"].tap()
+        }
+        XCTAssertTrue(newProject.waitForExistence(timeout: 5))
+        newProject.tap()
+        let name = app.textFields["projectName"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Studio draft")
+
+        let marker = try await openNewShortcutTask()
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(name.value as? String, "Studio draft")
+        record("Project draft waiting for Open")
+        app.buttons["cancelProject"].tap()
+        let discard = app.buttons["Discard changes"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        discard.tap()
+        let title = app.textFields["taskTitle"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, marker)
+        record("Captured task after project dismissal")
+        try await assertCaptureCount(1, for: marker)
+    }
+
+    @available(iOS 27.0, *)
+    private func openNewShortcutTask() async throws -> String {
+        switchAwayFromCapture()
+        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        let marker = "Another task \(UUID().uuidString.prefix(8))"
+        try await definitions.intents["CaptureTaskIntent"].makeIntent(request: marker).run()
+        let tasks = try await savedCaptureTasks()
+        let id = try XCTUnwrap(tasks.first { $0["source"] as? String == marker }?["id"] as? String)
+        try await definitions.intents["OpenCapturedTaskIntent"].makeIntent(taskID: id).run()
+        app.activate()
+        return marker
     }
     #endif
 

@@ -6,6 +6,11 @@ import WidgetKit
 import Security
 
 @MainActor @Observable final class WorkspaceStore: NSObject {
+    struct ProjectEditorDestination: Identifiable {
+        let id = UUID()
+        let project: FTProject?
+    }
+
     static let shared = WorkspaceStore()
     var workspace: Workspace?
     var suggestions: SuggestionResponse?
@@ -35,6 +40,7 @@ import Security
     var photoReviewError: String?
     var generatingPhotoDrafts = false
     var photoSaveReceipt: CaptureReceipt?
+    var projectEditor: ProjectEditorDestination?
     var selectedTask: FTTask?
     var taskConflict: TaskSyncConflict?
     var selectedSection = "today"
@@ -706,7 +712,7 @@ import Security
 
     var captureOverSheet: Bool {
         #if os(iOS)
-        selectedTask != nil || photoReviewPresented
+        selectedTask != nil || photoReviewPresented || projectEditor != nil
         #else
         false
         #endif
@@ -715,7 +721,14 @@ import Security
     #if os(iOS)
     func openTaskCapture() {
         pendingTaskID = nil
-        if case .saved = captureReceipt?.phase { finishCapture(another: true) }
+        // A foreground refresh may already be retrying a queued capture.
+        // Clear only its presentation. The outbox keeps the original request ID.
+        switch captureReceipt?.phase {
+        case .saved, .queued, .sending:
+            finishCapture(another: true)
+        case .needsAttention, nil:
+            break
+        }
         focusCapture()
     }
     #endif
@@ -1130,7 +1143,7 @@ import Security
         acceptedWatchActions = []
         showMembership = false
         proOfferReason = nil
-        selectedSection = "today"; selectedTask = nil; taskConflict = nil; captureFocused = false; captureText = ""; captureReceipt = nil
+        selectedSection = "today"; selectedTask = nil; projectEditor = nil; taskConflict = nil; captureFocused = false; captureText = ""; captureReceipt = nil
         pendingTaskID = nil
         photoCaptures = []; photoReviewPresented = false; reviewingPhotoID = nil; photoSaveReceipt = nil; photoReviewError = nil
         workspaceRefreshRequested = false
@@ -1423,7 +1436,7 @@ import Security
     }
     private func openLockScreenNextUp(taskID: String?) {
         loadStoredWorkspace()
-        guard selectedTask == nil, !photoReviewPresented else { return }
+        guard selectedTask == nil, projectEditor == nil, !photoReviewPresented else { return }
         pendingTaskID = nil
         dismissCaptureFocus()
         if workspace?.membership?.widgetAccess.allowsDetails(at: .now) != false,
