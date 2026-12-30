@@ -492,13 +492,15 @@ final class FollowthroughUITests: XCTestCase {
         app.swipeRight()
         XCTAssertEqual(next.label, "Next")
         XCTAssertTrue(app.staticTexts["Step 3 of 4"].wait(for: \.isHittable, toEqual: true, timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
+        // Duo puts the system back button in the side toolbar.
+        let back = app.buttons["BackButton"].firstMatch
+        back.tap()
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         app.buttons["quickCapturePreview"].tap()
         XCTAssertTrue(app.staticTexts["Step 4 of 4"].waitForExistence(timeout: 5))
         next.tap()
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        app.navigationBars["Quick Capture"].buttons.firstMatch.tap()
+        back.tap()
         XCTAssertTrue(app.buttons["quickCaptureSettings"].firstMatch.waitForExistence(timeout: 5))
     }
 
