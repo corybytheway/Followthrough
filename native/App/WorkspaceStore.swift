@@ -59,7 +59,8 @@ import Security
     @ObservationIgnored private var lastSyncAttempt: ContinuousClock.Instant?
     @ObservationIgnored private var workspaceRefreshRequested = false
     @ObservationIgnored private var acceptedWatchActions: [String] = []
-    @ObservationIgnored private var shortcutCaptureCounts: [String: Int] = [:]
+    // Only retain task IDs while this specific shortcut invocation is waiting.
+    @ObservationIgnored private var shortcutCaptureIDs: [String: [String]] = [:]
     @ObservationIgnored private var pendingTaskID: String?
     @ObservationIgnored private var lastSuggestionRevision: Int?
     @ObservationIgnored private var suggestionRefreshTask: Task<SuggestionResponse, Error>?
@@ -585,8 +586,8 @@ import Security
                 #if os(iOS)
                 if captured != nil { PhoneWatchCaptureRelay.shared.captureSaved(requestID: operation.id) }
                 #endif
-                if let captured, shortcutCaptureCounts[operation.id] != nil {
-                    shortcutCaptureCounts[operation.id] = captured.count
+                if let captured, shortcutCaptureIDs[operation.id] != nil {
+                    shortcutCaptureIDs[operation.id] = captured.map(\.id)
                 }
                 if let captured, captureReceipt?.id == operation.id {
                     captureReceipt?.phase = .saved(captured)
@@ -733,21 +734,21 @@ import Security
         return true
     }
     /// Shortcuts supplies input and owns its UI; share the app's durable queue.
-    func captureFromShortcut(_ source: String) async throws -> Int? {
+    func captureFromShortcut(_ source: String) async throws -> [String]? {
         let operation = try externalCaptureOperation(source)
-        shortcutCaptureCounts[operation.id] = -1
-        defer { shortcutCaptureCounts.removeValue(forKey: operation.id) }
+        shortcutCaptureIDs[operation.id] = []
+        defer { shortcutCaptureIDs.removeValue(forKey: operation.id) }
         guard enqueue(operation) else {
             throw APIError.response(0, error ?? "Could not save your request on this device.")
         }
         // Return as soon as this request is confirmed, without waiting for
         // unrelated workspace refreshes or altering the user's open draft.
         for _ in 0..<200 {
-            if let count = shortcutCaptureCounts[operation.id], count >= 0 { return count }
+            if let ids = shortcutCaptureIDs[operation.id], !ids.isEmpty { return ids }
             try await Task.sleep(for: .milliseconds(100))
             if !syncing { break }
         }
-        if let count = shortcutCaptureCounts[operation.id], count >= 0 { return count }
+        if let ids = shortcutCaptureIDs[operation.id], !ids.isEmpty { return ids }
         if blockingMutationID == operation.id {
             throw APIError.response(400, error ?? "This request needs review. It is saved on this device.")
         }
@@ -767,6 +768,14 @@ import Security
     }
 
     #if os(iOS)
+    func openShortcutTask(id: String) {
+        loadStoredWorkspace()
+        guard let task = presentationWorkspace?.tasks.first(where: { $0.id == id && $0.deletedAt == nil }) else { return }
+        pendingTaskID = nil
+        dismissCaptureFocus()
+        selectedTask = task
+    }
+
     /* Previous long-press capture and receipt handling.
     func captureFromControl(_ source: String) async throws {
         var operation = try externalCaptureOperation(source)

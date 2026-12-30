@@ -1,6 +1,9 @@
 // Created by Cory McCabe
 import AppIntents
 import Foundation
+#if os(iOS)
+import SwiftUI
+#endif
 
 struct CaptureTaskIntent: AppIntent {
     static let title: LocalizedStringResource = "Capture a task"
@@ -18,20 +21,34 @@ struct CaptureTaskIntent: AppIntent {
         try await WatchCaptureRelay.shared.capture(request)
         return .result(dialog: "Saved on your Watch. It will sync through your iPhone.")
         #else
-        let count = try await WorkspaceStore.shared.captureFromShortcut(request)
-        if let count {
-            let dialog: IntentDialog = count == 1 ? "1 task added to Followthrough." : "\(count) tasks added to Followthrough."
-            var result: IntentResultContainer<Never, Never, Never, IntentDialog> = .result(dialog: dialog)
-            #if os(iOS)
-            // Shortcuts already shows a checkmark. A visual result dialog
-            // makes the user press Done twice. Retain spoken confirmations.
-            if #available(iOS 27.0, *), !systemContext.isVoiceOnly { result.dialog = nil }
-            #endif
-            return result
+        let ids = try await WorkspaceStore.shared.captureFromShortcut(request)
+        let dialog: IntentDialog
+        if let ids {
+            dialog = ids.count == 1 ? "1 task added to Followthrough." : "\(ids.count) tasks added to Followthrough."
+        } else {
+            dialog = "Saved on this device; waiting to sync with Followthrough."
         }
-        return .result(dialog: "Saved on this device; waiting to sync with Followthrough.")
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            return previewResult(ids: ids, dialog: dialog)
+        }
+        #endif
+        return .result(dialog: dialog)
         #endif
     }
+
+    #if os(iOS)
+    @available(iOS 26.0, *)
+    private func previewResult(ids: [String]?, dialog: IntentDialog) -> some IntentResult & ProvidesDialog & ShowsSnippetIntent {
+        guard let ids else { return .result(dialog: dialog, snippetIntent: EmptySnippetIntent()) }
+        if #available(iOS 27.0, *), systemContext.isVoiceOnly {
+            return .result(dialog: dialog, snippetIntent: EmptySnippetIntent())
+        }
+        var result = IntentResultContainer.result(dialog: dialog, snippetIntent: SavedTasksSnippet(ids: ids))
+        if #available(iOS 27.0, *) { result.dialog = nil }
+        return result
+    }
+    #endif
 }
 
 struct FollowthroughShortcuts: AppShortcutsProvider {
@@ -41,6 +58,151 @@ struct FollowthroughShortcuts: AppShortcutsProvider {
 }
 
 #if os(iOS)
+// Re-rendering the result or tapping Open Task must never submit another capture.
+@available(iOS 26.0, *)
+struct SavedTasksSnippet: SnippetIntent {
+    static let title: LocalizedStringResource = "Saved tasks"
+    static let isDiscoverable = false
+    @Parameter(title: "Task IDs") var taskIDs: [String]
+
+    init() {}
+    init(ids: [String]) { taskIDs = ids }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ShowsSnippetView {
+        let store = WorkspaceStore.shared
+        store.start()
+        let workspace = store.workspace
+        let tasks = taskIDs.prefix(3).compactMap { id in
+            workspace?.tasks.first { $0.id == id && $0.deletedAt == nil }
+        }
+        return .result {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(.followthroughMark)
+                        .font(.title3)
+                        .accessibilityHidden(true)
+                    if taskIDs.count == 1 {
+                        Text("Saved")
+                    } else {
+                        Text("\(taskIDs.count) saved")
+                    }
+                    Spacer(minLength: 4)
+                    if taskIDs.count == 1, let task = tasks.first {
+                        Button(intent: OpenCapturedTaskIntent(id: task.id)) {
+                            HStack(spacing: 5) {
+                                Text("Open Task")
+                                Image(systemName: "arrow.up.right").font(.caption.bold())
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.followMint.opacity(0.14), in: Capsule())
+                            .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("openSavedShortcutTask")
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.followMint)
+
+                if let workspace, let task = tasks.first, taskIDs.count == 1 {
+                    SavedTaskDetails(task: task, project: workspace.project(task.projectId),
+                                     timeZone: workspace.settings.timeZone)
+                } else {
+                    ForEach(tasks) { task in
+                        Button(intent: OpenCapturedTaskIntent(id: task.id)) {
+                            HStack(spacing: 10) {
+                                Text(task.title)
+                                    .font(.headline).lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                                Image(systemName: "arrow.up.right").foregroundStyle(Color.followMint)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Open Task")
+                    }
+                    if taskIDs.count > 3 {
+                        Text("+\(taskIDs.count - 3) more in Followthrough").font(.footnote)
+                    }
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 18)
+            // Shortcuts can propose a wider canvas than the visible glass panel.
+            // Keep the content centered inside the narrowest phone presentation.
+            .frame(maxWidth: 304, alignment: .leading)
+            .background(Color.followNavy, in: .rect(cornerRadius: 20))
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct SavedTaskDetails: View {
+    let task: FTTask
+    let project: FTProject?
+    let timeZone: String
+
+    var body: some View {
+        Text(task.displayTitle(project: project, scopedProjectID: task.projectId))
+            .font(.headline).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        if let project {
+            Text(project.name)
+                .font(.subheadline).lineLimit(1).foregroundStyle(.white.opacity(0.85))
+        }
+        HStack(spacing: 14) {
+            Label(FTTask.duration(task.estimateMinutes), systemImage: "clock")
+            if let deadline = TaskDeadline(day: task.dueDate, relativeTo: .now,
+                                           timeZone: TimeZone(identifier: timeZone) ?? .current) {
+                Label {
+                    if deadline.dayOffset == 0 {
+                        Text("Due today")
+                    } else if deadline.dayOffset == 1 {
+                        Text("Due tomorrow")
+                    } else {
+                        Text("Due \(deadline.date, format: format(for: deadline))")
+                    }
+                } icon: { Image(systemName: "calendar") }
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.white.opacity(0.9))
+    }
+
+    private func format(for deadline: TaskDeadline) -> Date.FormatStyle {
+        var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        if deadline.includesYear { style = style.year() }
+        style.timeZone = deadline.timeZone
+        return style
+    }
+}
+
+@available(iOS 26.0, *)
+struct OpenCapturedTaskIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open saved task"
+    static let isDiscoverable = false
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+    @Parameter(title: "Task ID") var taskID: String
+
+    init() {}
+    init(id: String) { taskID = id }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        WorkspaceStore.shared.openShortcutTask(id: taskID)
+        return .result()
+    }
+}
+
 /* Previous notification capture delegate, including the long-press reply.
 import OSLog
 import UIKit

@@ -613,6 +613,11 @@ final class FollowthroughUITests: XCTestCase {
     #endif
 
     func testSystemCaptureShortcut() async throws {
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let open = system.buttons["openSavedShortcutTask"].firstMatch
+        let done = system.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
+        // Shortcuts may retain a result from an earlier run over the host app.
+        if open.exists && done.isHittable { done.tap() }
         try await prepareCaptureLaunch()
         defer { app.terminate() }
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
@@ -629,11 +634,9 @@ final class FollowthroughUITests: XCTestCase {
 
         // iOS hosts the text field over the current app. Test the published
         // action without requiring the user to configure Control Center first.
-        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let input = system.textFields.matching(
             NSPredicate(format: "placeholderValue == %@", "What do you need to do?")
         ).firstMatch
-        let done = system.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
         func showPrompt(_ name: String) {
             action.tap()
             XCTAssertTrue(input.waitForExistence(timeout: 30))
@@ -656,13 +659,50 @@ final class FollowthroughUITests: XCTestCase {
         input.typeText(marker)
         done.tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 10))
-        if #available(iOS 27.0, *) {
-            XCTAssertTrue(done.waitForNonExistence(timeout: 15))
+        if #available(iOS 26.0, *) {
+            let shown = open.waitForExistence(timeout: 20)
+            record("Shortcut saved result", application: system)
+            guard shown else {
+                record("Shortcut host result", application: shortcuts)
+                XCTFail("Missing task preview")
+                return
+            }
+            XCTAssertNotEqual(app.state, .runningForeground)
+            XCTAssertTrue(system.staticTexts[marker].firstMatch.exists)
+            XCTAssertTrue(system.staticTexts["Navigation Studio"].firstMatch.exists)
+            XCTAssertTrue(system.staticTexts["30m"].firstMatch.exists)
+            done.tap()
+            XCTAssertTrue(open.waitForNonExistence(timeout: 10))
         }
         XCTAssertEqual(shortcuts.state, .runningForeground)
         XCTAssertNotEqual(app.state, .runningForeground)
         try await assertCaptureCount(1, for: marker)
         try await assertCaptureCount(0, for: cancelled)
+        if #available(iOS 26.0, *) {
+            let second = "Open shortcut \(UUID().uuidString.prefix(8))"
+            showPrompt("Shortcut repeat")
+            input.typeText(second)
+            done.tap()
+            XCTAssertTrue(input.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(open.waitForExistence(timeout: 20))
+            // SpringBoard reports the snippet button in card-local coordinates.
+            // Its rendered label has the true position in screen coordinates.
+            let label = open.staticTexts["Open Task"].firstMatch
+            let point = label.exists ? label.frame : open.frame
+            system.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: point.midX, dy: point.midY)).tap()
+            guard app.wait(for: .runningForeground, timeout: 15) else {
+                record("Shortcut open task failed", application: system)
+                XCTFail("The task did not open.")
+                return
+            }
+            if open.exists && done.isHittable { done.tap() }
+            let title = app.textFields["taskTitle"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, second)
+            record("Shortcut opened saved task")
+            try await assertCaptureCount(1, for: second)
+        }
     }
 
     func testSingleCaptureCardAndKeyboardPreserveCurrentPage() throws {
