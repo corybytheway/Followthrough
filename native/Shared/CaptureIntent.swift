@@ -131,8 +131,8 @@ struct SavedTasksSnippet: SnippetIntent {
     }
 }
 
-// Shortcuts crops the snippet from the trailing and bottom edges while the
-// sheet shrinks. Let the sheet draw its own corners and leave that area clear.
+// Shortcuts crops the trailing and bottom edges while the sheet shrinks.
+// Keep the rounded background inside the same swipe insets as the content.
 @available(iOS 26.0, *)
 private struct CaptureSurface: ViewModifier {
     func body(content: Content) -> some View {
@@ -142,6 +142,11 @@ private struct CaptureSurface: ViewModifier {
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.followNavy, in: .rect(cornerRadius: 22))
+                .environment(\.colorScheme, .dark)
         }
         .frame(maxWidth: .infinity)
     }
@@ -149,13 +154,11 @@ private struct CaptureSurface: ViewModifier {
 
 @available(iOS 26.0, *)
 private struct CaptureInsets: Layout {
-    private let top: CGFloat = 6
-
     private func contentProposal(_ width: CGFloat) -> ProposedViewSize {
-        // The Duo cover can offer 420 points for a 352-point sheet. Keep
-        // the last column clear of the shrinking edge on narrower sheets.
-        let lineWidth: CGFloat = width > 420 ? 320 : 280
-        return ProposedViewSize(width: max(0, min(width - 28, lineWidth)), height: nil)
+        // Shortcuts can propose 420 points for a 352-point cover sheet.
+        // Allow for the trailing edge to move inward by about 10% on drag.
+        let cardWidth: CGFloat = width > 420 ? 364 : 282
+        return ProposedViewSize(width: max(0, min(width - 28, cardWidth)), height: nil)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -164,11 +167,11 @@ private struct CaptureInsets: Layout {
         // A partial swipe clips about a sixth of the preview. Reserve space
         // proportional to the text, capped for long, scrollable checklists.
         let bottom = min(60, max(15, ceil(height * 0.21)))
-        return CGSize(width: width, height: top + height + bottom)
+        return CGSize(width: width, height: height + bottom)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.minY + top),
+        subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.minY),
                           anchor: .top, proposal: contentProposal(bounds.width))
     }
 }
@@ -177,7 +180,6 @@ private struct CaptureInsets: Layout {
 private struct SavedTaskDetails: View {
     let task: FTTask
     let workspace: Workspace
-    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var scaledBodySize: CGFloat = 14
 
     // Fractional font sizes can lose the last glyphs when Shortcuts renders the snippet.
@@ -188,14 +190,14 @@ private struct SavedTaskDetails: View {
     private var priorityColor: Color {
         switch task.priority {
         case .top: .red
-        case .high: colorScheme == .dark ? Color(hex: "#ffae00") : Color(hex: "#975000")
+        case .high: Color(hex: "#ffae00")
         default: .primary
         }
     }
 
     var body: some View {
         let title = task.displayTitle(project: project, scopedProjectID: task.projectId)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             header(title)
             planning
             if !task.steps.isEmpty {
@@ -207,6 +209,7 @@ private struct SavedTaskDetails: View {
             }
             if let input = task.originalInputForPreview(displayTitle: title) {
                 details("Original input", input)
+                    .font(.system(size: bodySize - 1))
                     .padding(.leading, 10)
                     .overlay(alignment: .leading) {
                         Capsule().fill(Color.followAccent).frame(width: 3)
