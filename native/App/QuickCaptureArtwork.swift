@@ -73,7 +73,7 @@ struct CapturePromptPreview: View {
 enum GuideIllustration: Hashable {
     case addControl, runShortcut, choose, prompt
     case emptySlot, lockShortcut, lockChoose, lockPrompt
-    case saveShortcut, touchSettings, gesture
+    case saveShortcut, shortcutLogo, touchSettings, gesture
 }
 
 struct GuideArtwork: View {
@@ -105,8 +105,8 @@ struct GuideArtwork: View {
                     GuideScreenshot(.guidePrompt, top: 0.13, height: 0.46)
                 case .lockPrompt:
                     GuideScreenshot(.guideLockPrompt, top: 0, height: 0.59)
-                case .saveShortcut:
-                    CaptureShortcutPreview()
+                case .saveShortcut, .shortcutLogo:
+                    CaptureShortcutPreview(showsLogo: illustration == .shortcutLogo)
                 case .touchSettings:
                     BackTapExample(title: "Accessibility", first: "Touch", second: "Back Tap", symbol: "hand.tap")
                 case .gesture:
@@ -162,11 +162,21 @@ private struct GuideScreenshot: View {
 }
 
 private struct CaptureShortcutPreview: View {
+    let showsLogo: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             HStack {
-                Image(systemName: "figure.run")
-                    .font(.title2.weight(.semibold))
+                if showsLogo {
+                    Image(.followthroughMark)
+                        .font(.headline)
+                        .foregroundStyle(Color.followMint)
+                        .frame(width: 30, height: 30)
+                        .background(Color.followNavy, in: .rect(cornerRadius: 7))
+                } else {
+                    Image(systemName: "figure.run")
+                        .font(.title2.weight(.semibold))
+                }
                 Spacer()
                 Image(systemName: "ellipsis")
                     .font(.subheadline.bold())

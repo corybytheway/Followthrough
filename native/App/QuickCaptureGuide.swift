@@ -1,5 +1,6 @@
 // Created by Cory McCabe
 #if os(iOS)
+import AppIntents
 import SwiftUI
 import UIKit
 
@@ -93,8 +94,8 @@ private enum CaptureSource: String, CaseIterable {
                           "Open iPhone Settings → Accessibility → Touch → Back Tap.",
                           "In your iPhone’s Settings app, open Accessibility, then Touch. Scroll down and tap Back Tap."),
                 GuideStep(.gesture, "Choose a gesture",
-                          "Choose Double Tap or Triple Tap, then Followthrough Quick Capture.",
-                          "Tap Double Tap or Triple Tap. Scroll down to Shortcuts and select Followthrough Quick Capture or your existing capture shortcut."),
+                          "Choose Double Tap or Triple Tap, then select your capture shortcut.",
+                          "Tap Double Tap or Triple Tap. Under Shortcuts, select your capture shortcut. Look for “Followthrough Quick Capture” or “Capture a task in Followthrough”."),
                 GuideStep(.prompt, "Try Back Tap",
                           "Keep your current app open.",
                           "While using another app, tap the back of your iPhone two or three times. If asked, tap Allow to run the Followthrough action. Type or dictate a task and tap Done, or tap Cancel to try it without saving.")
@@ -155,7 +156,7 @@ private struct QuickCaptureGuide: View {
                     .multilineTextAlignment(.center)
 
                 if source == .backTap {
-                    AddCaptureShortcutButton()
+                    CaptureShortcutSetup()
                 }
 
                 VStack(spacing: 0) {
@@ -236,38 +237,75 @@ private struct AddCaptureShortcutButton: View {
     }
 }
 
-private struct CaptureShortcutIconTip: View {
+private struct CaptureShortcutSetup: View {
     var body: some View {
-        if let editor = CaptureShortcut.editor {
-            Link(destination: editor) {
-                HStack(alignment: .top, spacing: 12) {
+        VStack(spacing: 6) {
+            AddCaptureShortcutButton()
+            NavigationLink {
+                CaptureShortcutIconGuide()
+            } label: {
+                HStack(spacing: 8) {
                     Image(.followthroughMark)
-                        .font(.title2)
                         .foregroundStyle(Color.followMint)
-                        .frame(width: 40, height: 40)
-                        .background(Color.followNavy, in: .rect(cornerRadius: 10))
+                        .frame(width: 24, height: 24)
+                        .background(Color.followNavy, in: .rect(cornerRadius: 6))
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Use the Followthrough logo")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text("Optional. After adding the shortcut, open it here. Tap Edit if shown, then tap the icon beside the name. Choose Followthrough under Apps.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "arrow.up.forward")
-                        .font(.footnote.bold())
-                        .foregroundStyle(Color.followAccent)
+                    Text("Use the Followthrough logo")
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.bold())
                         .accessibilityHidden(true)
                 }
-                .multilineTextAlignment(.leading)
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.followAccent)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("editCaptureShortcutIcon")
+            .accessibilityIdentifier("captureShortcutLogoOptions")
         }
+    }
+}
+
+private struct CaptureShortcutIconGuide: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GuideArtwork(illustration: .shortcutLogo)
+                if let editor = CaptureShortcut.editor {
+                    Text("Keep the teal tile")
+                        .font(.title3.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Already added **Followthrough Quick Capture**? Open it below. Tap **Edit** if shown, then tap the runner beside the name. Choose **Followthrough** under **Apps**.")
+                        .foregroundStyle(.secondary)
+                    Link(destination: editor) {
+                        Label("Edit Installed Shortcut", systemImage: "arrow.up.forward")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .tint(Color.followPrimaryFill)
+                    .foregroundStyle(Color.followPrimaryText)
+                    .accessibilityIdentifier("editCaptureShortcutIcon")
+                    Divider()
+                }
+                Text("Start with the logo")
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("Open Shortcuts below. Touch and hold **Capture task**, then tap **New Shortcut**. Shortcuts adds the logo and picks the tile color.")
+                    .foregroundStyle(.secondary)
+                ShortcutsLink()
+                    .accessibilityIdentifier("nativeCaptureLink")
+                    .frame(maxWidth: .infinity)
+            }
+            .frame(maxWidth: 520, alignment: .leading)
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Shortcut Icon")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -389,8 +427,7 @@ private struct GuideStepPage: View {
                 Text(item.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Text(item.instructions).foregroundStyle(.secondary)
                 if item.id == .saveShortcut {
-                    AddCaptureShortcutButton()
-                    CaptureShortcutIconTip()
+                    CaptureShortcutSetup()
                 }
             }
             .frame(maxWidth: 520, alignment: .leading)

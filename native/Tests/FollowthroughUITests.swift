@@ -441,6 +441,7 @@ final class FollowthroughUITests: XCTestCase {
         let picker = openQuickCaptureGuide()
         let next = app.buttons["quickCaptureNext"]
         let previous = app.buttons["quickCapturePrevious"]
+        let logo = app.buttons["captureShortcutLogoOptions"]
         let sources = [
             ("Control Center", ["Add a control", "Pick Run Shortcut", "Set the shortcut", "Try it from another app"]),
             ("Lock Screen", ["Customize the Lock Screen", "Pick Run Shortcut", "Set the shortcut", "Try it from the Lock Screen"]),
@@ -451,6 +452,7 @@ final class FollowthroughUITests: XCTestCase {
             picker.buttons[source].tap()
             XCTAssertFalse(app.buttons["Why does Followthrough open?"].exists)
             XCTAssertEqual(app.buttons["addCaptureShortcut"].exists, source == "Back Tap")
+            XCTAssertEqual(logo.exists, source == "Back Tap")
             let first = app.buttons["quickCaptureStep1"]
             XCTAssertTrue(first.waitForExistence(timeout: 5))
             XCTAssertTrue(first.label.contains(titles[0]))
@@ -463,8 +465,7 @@ final class FollowthroughUITests: XCTestCase {
                 XCTAssertEqual(next.label, index == 3 ? "Done" : "Next")
                 if index == 0 {
                     XCTAssertEqual(app.buttons["addCaptureShortcut"].exists, source == "Back Tap")
-                    XCTAssertEqual(app.descendants(matching: .any)["editCaptureShortcutIcon"].firstMatch.exists,
-                                   source == "Back Tap")
+                    XCTAssertEqual(logo.exists, source == "Back Tap")
                 }
                 record("Guide \(source) \(index + 1)")
                 if index == 1 {
@@ -505,6 +506,41 @@ final class FollowthroughUITests: XCTestCase {
     }
 
     #if targetEnvironment(simulator)
+    func testBackTapAppShortcutLink() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Back Tap requires iPhone.") }
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
+        shortcuts.terminate()
+        let picker = openQuickCaptureGuide()
+        picker.buttons["Back Tap"].tap()
+        app.buttons["quickCaptureStep1"].tap()
+        let logo = app.buttons["captureShortcutLogoOptions"].firstMatch
+        scrollTo(logo)
+        logo.tap()
+        let edit = app.descendants(matching: .any)["editCaptureShortcutIcon"].firstMatch
+        let create = app.buttons["nativeCaptureLink"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        scrollTo(create)
+        record("Back Tap logo options")
+        create.tap()
+        XCTAssertTrue(shortcuts.wait(for: .runningForeground, timeout: 10))
+        if shortcuts.buttons["Continue"].exists { shortcuts.buttons["Continue"].tap() }
+        XCTAssertTrue(shortcuts.navigationBars["Followthrough Local"].waitForExistence(timeout: 10))
+        XCTAssertTrue(shortcuts.otherElements["Capture task"].firstMatch.waitForExistence(timeout: 10))
+        record("Back Tap app shortcuts", application: shortcuts)
+        // Leave the user's library unchanged and return to the same step.
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let back = app.navigationBars["Shortcut Icon"].buttons.firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        back.tap()
+        XCTAssertTrue(app.staticTexts["Step 1 of 4"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(logo.exists)
+        app.buttons["quickCaptureNext"].tap()
+        XCTAssertTrue(app.staticTexts["Find Back Tap"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     func testBackTapShortcutConfirmation() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Back Tap requires iPhone.") }
         try await prepareCaptureLaunch()
