@@ -220,7 +220,7 @@ Task completion in Today and Tasks uses a 44-point hit target and immediate loca
 
 ### Followthrough artwork
 
-Today, Tasks and Projects in the Mac sidebar always use `followAccent` (mint `#35EAB1` in Dark, deep green `#006D49` in Light). A SwiftUI sidebar list handles row selection. Opening a project keeps Projects highlighted. Selecting a section again returns to its top level. The Mac menu bar and Today use the same symbol. Keep the Regular S, M and L outlines in sync so the mark appears at every sidebar size.
+The Today, Tasks and Projects icons in the Mac sidebar use the same `followBlue` as selected iOS tabs. The selected row uses that blue at 14% opacity, including when the list has keyboard focus. The up and down arrows move between sections. Opening a project keeps Projects highlighted. Selecting a section again returns to its top level. The Mac menu bar and Today use the same symbol. Keep the Regular S, M and L outlines in sync so the mark appears at every sidebar size.
 
 Use the opaque 1024 × 1024 Satin artwork in `native/Assets.xcassets/AppIcon.appiconset/ios-1024.png` as the installed icon master. Run `swift native/Scripts/generate-icons.swift` from the repository root on macOS to regenerate the Mac sizes and Watch icon. The web home screen uses `public/apple-touch-icon.png` at 180 × 180.
 
