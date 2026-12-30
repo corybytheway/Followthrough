@@ -18,6 +18,7 @@ struct SettingsView: View {
             WorkHoursSettings(store: store, settings: settings)
             AIAssistantSettings(store: store)
             #if os(iOS)
+            QuickCaptureSettings()
             // ControlCaptureSettings()
             #endif
             if store.suggestions?.status.available == true {

@@ -417,6 +417,62 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertEqual(attempts.filter { $0["source"] as? String == marker }.count, expected)
     }
 
+    func testQuickCaptureGuide() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        tapTab("Settings")
+        let guide = app.buttons["quickCaptureSettings"].firstMatch
+        scrollTo(guide)
+        XCTAssertFalse(app.buttons["allowCaptureNotifications"].exists)
+        guide.tap()
+
+        let picker = app.segmentedControls["quickCaptureSource"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let next = app.buttons["quickCaptureNext"]
+        let previous = app.buttons["quickCapturePrevious"]
+        let sources = [
+            ("Control Center", ["Add a control", "Pick Run Shortcut", "Set the shortcut", "Try it from another app"]),
+            ("Lock Screen", ["Customize the Lock Screen", "Pick Run Shortcut", "Set the shortcut", "Try it from the Lock Screen"]),
+            ("Back Tap", ["Save a shortcut", "Find Back Tap", "Choose a gesture", "Try Back Tap"])
+        ]
+        for (source, titles) in sources {
+            if source == "Back Tap", UIDevice.current.userInterfaceIdiom != .phone { continue }
+            picker.buttons[source].tap()
+            XCTAssertFalse(app.buttons["Why does Followthrough open?"].exists)
+            let first = app.buttons["quickCaptureStep1"]
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            XCTAssertTrue(first.label.contains(titles[0]))
+            XCTAssertLessThanOrEqual(app.buttons["quickCapturePreview"].frame.maxY, first.frame.minY)
+            record("Quick Capture \(source)")
+            first.tap()
+            for (index, title) in titles.enumerated() {
+                XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.staticTexts["Step \(index + 1) of 4"].exists)
+                XCTAssertEqual(next.label, index == 3 ? "Done" : "Next")
+                record("Guide \(source) \(index + 1)")
+                if index == 1 {
+                    previous.tap()
+                    XCTAssertTrue(app.staticTexts[titles[0]].waitForExistence(timeout: 4))
+                    next.tap()
+                    XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 4))
+                }
+                next.tap()
+            }
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            XCTAssertTrue(picker.buttons[source].isSelected)
+        }
+        app.buttons["quickCaptureStep3"].tap()
+        XCTAssertTrue(app.staticTexts["Step 3 of 4"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        app.buttons["quickCapturePreview"].tap()
+        XCTAssertTrue(app.staticTexts["Step 4 of 4"].waitForExistence(timeout: 5))
+        next.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        app.navigationBars["Quick Capture"].buttons.firstMatch.tap()
+        XCTAssertTrue(guide.waitForExistence(timeout: 5))
+    }
+
     func testDirectTaskCaptureLaunch() async throws {
         try await prepareCaptureLaunch()
         defer { app.terminate() }

@@ -1,0 +1,283 @@
+// Created by Cory McCabe
+#if os(iOS)
+import SwiftUI
+
+struct QuickCaptureSettings: View {
+    var body: some View {
+        Section {
+            NavigationLink {
+                QuickCaptureGuide()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.followMint)
+                        .frame(width: 32, height: 32)
+                        .background(Color.followNavy, in: .rect(cornerRadius: 9))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Quick Capture").font(.headline).foregroundStyle(Color.primary)
+                        if UIDevice.current.userInterfaceIdiom == .phone {
+                            Text("Control Center, Lock Screen and Back Tap")
+                        } else {
+                            Text("Control Center and Lock Screen")
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("quickCaptureSettings")
+        }
+    }
+}
+
+private enum CaptureSource: String, CaseIterable {
+    case controlCenter, lockScreen, backTap
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .controlCenter: "Control Center"
+        case .lockScreen: "Lock Screen"
+        case .backTap: "Back Tap"
+        }
+    }
+
+    var tagline: LocalizedStringResource {
+        switch self {
+        case .controlCenter: "Type a task without leaving your app."
+        case .lockScreen: "Capture a task right from your Lock Screen."
+        case .backTap: "Tap the back of your iPhone to start typing."
+        }
+    }
+
+    var steps: [GuideStep] {
+        switch self {
+        case .controlCenter:
+            [
+                GuideStep(.addControl, "Add a control",
+                          "Swipe down from the top right. Tap +, then Add a Control.",
+                          "Open Control Center by swiping down from the top-right corner. Tap + at the top left, then Add a Control at the bottom."),
+                GuideStep(.runShortcut, "Pick Run Shortcut",
+                          "Search for “Shortcut” and tap the stacked shapes under Shortcuts.",
+                          "Search for “Shortcut”. In the Shortcuts section, tap Run Shortcut with the stacked shapes icon."),
+                GuideStep(.choose, "Set the shortcut",
+                          "Tap Choose, then Followthrough → Capture task.",
+                          "Tap Choose. Find Followthrough in the app list and select Capture task. Tap outside the card to finish editing."),
+                GuideStep(.prompt, "Try it from another app",
+                          "Your current app stays open.",
+                          "Open Control Center and tap Capture task. Type or dictate a task and tap Done. To try it without saving, tap Cancel.")
+            ]
+        case .lockScreen:
+            [
+                GuideStep(.emptySlot, "Customize the Lock Screen",
+                          "Touch and hold, then tap Customize. Tap − on a bottom control, then +.",
+                          "Touch and hold your Lock Screen and tap Customize. Unlock if asked. Tap − on the bottom control you want to replace, then tap + in the empty slot."),
+                GuideStep(.lockShortcut, "Pick Run Shortcut",
+                          "Look for the stacked shapes icon or search for “Shortcut”.",
+                          "Tap Run Shortcut with the stacked shapes icon. If you don’t see it, enter “Shortcut” in Search Controls."),
+                GuideStep(.lockChoose, "Set the shortcut",
+                          "Choose → Followthrough → Capture task. Tap Done.",
+                          "Tap Choose, then Followthrough, then Capture task. Tap outside the card and tap Done to save your Lock Screen."),
+                GuideStep(.lockPrompt, "Try it from the Lock Screen",
+                          "Unlock if asked.",
+                          "Press and hold your new control. Unlock if asked, then type or dictate a task and tap Done. Tap Cancel to try it without saving.")
+            ]
+        case .backTap:
+            [
+                GuideStep(.saveShortcut, "Save a shortcut",
+                          "Use your capture shortcut or create one in Shortcuts.",
+                          "Use a shortcut with just Followthrough’s Capture a task action. To make one, tap + in Shortcuts, search for Followthrough and add Capture a task. Leave the text blank so it asks each time. Save it as “Capture a task”."),
+                GuideStep(.touchSettings, "Find Back Tap",
+                          "Open iPhone Settings → Accessibility → Touch → Back Tap.",
+                          "In your iPhone’s Settings app, open Accessibility, then Touch. Scroll down and tap Back Tap."),
+                GuideStep(.gesture, "Choose a gesture",
+                          "Pick Double Tap or Triple Tap, then select your shortcut.",
+                          "Tap Double Tap or Triple Tap. Scroll down to Shortcuts, select the capture shortcut you saved, then tap Back Tap to go back."),
+                GuideStep(.prompt, "Try Back Tap",
+                          "Keep your current app open.",
+                          "While using another app, tap the back of your iPhone two or three times to match your gesture. Type or dictate a task and tap Done, or tap Cancel to try it without saving.")
+            ]
+        }
+    }
+}
+
+private struct GuideStep: Identifiable {
+    let id: GuideIllustration
+    let title: LocalizedStringResource
+    let summary: LocalizedStringResource
+    let instructions: LocalizedStringResource
+
+    init(_ id: GuideIllustration, _ title: LocalizedStringResource, _ summary: LocalizedStringResource,
+         _ instructions: LocalizedStringResource) {
+        self.id = id
+        self.title = title
+        self.summary = summary
+        self.instructions = instructions
+    }
+}
+
+private struct QuickCaptureGuide: View {
+    @State private var source = CaptureSource.controlCenter
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let steps = source.steps
+        ScrollView {
+            VStack(spacing: 18) {
+                let picker = Picker("Capture from", selection: $source) {
+                    ForEach(CaptureSource.allCases, id: \.self) { item in
+                        if item != .backTap || UIDevice.current.userInterfaceIdiom == .phone {
+                            Text(item.title).tag(item)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("quickCaptureSource")
+                if typeSize.isAccessibilitySize {
+                    picker.pickerStyle(.menu)
+                } else {
+                    picker.pickerStyle(.segmented)
+                }
+
+                NavigationLink {
+                    GuideWalkthrough(source: source, step: steps.count - 1)
+                } label: {
+                    CapturePromptPreview()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview the typing prompt")
+                .accessibilityIdentifier("quickCapturePreview")
+
+                Text(source.tagline)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(steps.dropLast().enumerated()), id: \.element.id) { number, step in
+                        if number > 0 { Divider().padding(.leading, 56) }
+                        NavigationLink {
+                            GuideWalkthrough(source: source, step: number)
+                        } label: {
+                            GuideRow(step: step, number: number + 1)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("quickCaptureStep\(number + 1)")
+                    }
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
+            }
+            .frame(maxWidth: 520)
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Quick Capture")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct GuideRow: View {
+    let step: GuideStep
+    let number: Int
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(number, format: .number)
+                .font(.subheadline.bold())
+                .foregroundStyle(Color.followAccent)
+                .frame(minWidth: 30, minHeight: 30)
+                .background(Color.followSettingsAccent.opacity(0.12), in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(step.title).font(.body.weight(.semibold))
+                Text(step.summary).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.forward")
+                .font(.footnote.bold())
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .padding(14)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct GuideWalkthrough: View {
+    let source: CaptureSource
+    @State var step: Int
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let steps = source.steps
+        let current = steps[step]
+        let last = step == steps.count - 1
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GuideArtwork(illustration: current.id)
+                if last {
+                    Text(current.summary)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+                HStack {
+                    Text("Step \(step + 1) of \(steps.count)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.followAccent)
+                    Spacer()
+                    HStack(spacing: 5) {
+                        ForEach(steps) { item in
+                            Capsule()
+                                .fill(item.id == current.id ? Color.followAccent : Color.secondary.opacity(0.35))
+                                .frame(width: item.id == current.id ? 18 : 7, height: 7)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+                Text(current.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(current.instructions).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: 520, alignment: .leading)
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
+        .id(current.id)
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 12) {
+                if step > 0 {
+                    Button("Back") { step -= 1 }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("quickCapturePrevious")
+                }
+                Button {
+                    if last { dismiss() } else { step += 1 }
+                } label: {
+                    HStack {
+                        if last {
+                            Text("Done")
+                        } else {
+                            Text("Next")
+                            Image(systemName: "arrow.forward")
+                        }
+                    }
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.followPrimaryFill)
+                .foregroundStyle(Color.followPrimaryText)
+                .accessibilityIdentifier("quickCaptureNext")
+            }
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .frame(maxWidth: 520)
+            .padding()
+            .background(.regularMaterial)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(Text(source.title))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+#endif
