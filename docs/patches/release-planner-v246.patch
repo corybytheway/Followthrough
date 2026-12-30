@@ -29,6 +29,97 @@ index 30e7fa4ee59001aa8f6f64fbf1208e6405456f19..57e1d1f907b499196b299b7e66bd3abf
      if (input.confirm !== 'DELETE')
        throw new InputError('Type DELETE to erase your Followthrough data.');
      let calendarCleanupPending = false;
+diff --git a/app/api/app-review/route.ts b/app/api/app-review/route.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..737d1003f189823fde8f73f78dad347313967d93
+--- /dev/null
++++ b/app/api/app-review/route.ts
+@@ -0,0 +1,85 @@
++// Created by Cory McCabe
++import { timingSafeEqual } from 'node:crypto';
++import { env } from 'cloudflare:workers';
++import { accountAuthConfig } from '@/app/account-auth';
++import { supabaseAccountStore } from '@/lib/supabase-account-store';
++import { issueNativeCode } from '@/lib/native-auth';
++import { digest, nativeCallback, validatePairing } from '@/lib/native-security';
++import { newAccountWorkspace } from '@/lib/model';
++import { projectInput, taskInput } from '@/lib/validation';
++
++export const dynamic = 'force-dynamic';
++const headers = {
++  'Cache-Control': 'no-store',
++  'Referrer-Policy': 'no-referrer',
++  'X-Robots-Tag': 'noindex, nofollow',
++  'Content-Type': 'text/html; charset=utf-8',
++  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' followthrough:",
++};
++const disabled = () => new Response(null,{status:404,headers});
++function context(req: Request) {
++  const url = new URL(req.url);
++  const config = accountAuthConfig();
++  const vars = env as unknown as Record<string, string>;
++  if (!config?.supabase || config.origin !== url.origin || !vars.FT_NATIVE_REVIEW_DIGEST) return;
++  try {
++    const pairing = validatePairing(url.searchParams.get('challenge'), url.searchParams.get('state'));
++    return { config: config.supabase, origin: config.origin, vars, ...pairing };
++  } catch { return; }
++}
++
++function page(invalid = false) {
++  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
++  <title>App Review · Followthrough</title>
++  <style>body{font:17px/1.45 system-ui;color:#15243b;background:#f4f6fa;margin:0;padding:5vh 18px}main{max-width:370px;margin:auto;padding:28px;border-radius:24px;background:white}
++  h1{font-size:26px;margin:0}strong{color:#2455bb}input,button{box-sizing:border-box;display:block;width:100%;padding:12px;font:inherit;border-radius:12px;border:1px solid #a5b2c8;margin:4px 0 16px}
++  button{font-weight:650;border:none;color:#15243b;background:#35eab1}small{color:#526079}[role=alert]{color:#a51730}</style>
++  <main><strong>Followthrough</strong><h1>App Review sign-in</h1><p>Use the credentials from App Review Information to connect this device to a sample workspace.</p>
++  ${invalid ? '<p role="alert">Check your review credentials and try again.</p>' : ''}
++  <form method="post"><label>Username<input name="username" autocomplete="username" autocapitalize="none" maxlength="32" required></label>
++  <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
++  <button>Connect this device</button></form>
++  <small>Use fictional tasks only. Don’t connect personal calendars or mail. Use the separate deletion account to test Delete Account.</small></main></html>`,
++  {headers,status:invalid ? 401 : 200});
++}
++
++export async function GET(req: Request) { return context(req) ? page() : disabled(); }
++
++export async function POST(req: Request) {
++  const ctx = context(req);
++  if (!ctx) return disabled();
++  if (req.headers.get('origin') !== ctx.origin ||
++      req.headers.get('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded' ||
++      Number(req.headers.get('content-length')) > 1024) return new Response(null,{status:403,headers});
++  const content = await req.text();
++  if (content.length > 1024) return page(true);
++  const form = new URLSearchParams(content);
++  const name = form.get('username');
++  const expected = name === 'ft-apple-review' ? ctx.vars.FT_NATIVE_REVIEW_DIGEST :
++    name === 'ft-deletion-test' ? ctx.vars.FT_NATIVE_DELETE_DIGEST : undefined;
++  const password = form.get('password') || '';
++  const encode = new TextEncoder();
++  if (!expected || !/^[A-Za-z0-9_-]{43}$/.test(expected) || !password ||
++      !timingSafeEqual(encode.encode(await digest(password)), encode.encode(expected)) ||
++      (name !== 'ft-apple-review' && name !== 'ft-deletion-test')) return page(true);
++
++  // The two reserved identities are the only possible targets. Never use an
++  // existing browser login, a caller-supplied workspace or a web session cookie.
++  try {
++    const owner = await supabaseAccountStore(ctx.config).reviewOwner(name);
++    if (!owner || !/^app_review_[a-f0-9-]{36}$/.test(owner)) return disabled();
++    const w = newAccountWorkspace();
++    const project = projectInput({name:'Studio launch',shortName:'SL'},w);
++    w.projects.push(project);
++    for (const [title,minutes] of [['Review the sample storyboard',20],['Choose a recording time',15]] as const)
++      w.tasks.push(taskInput({title, estimateMinutes:minutes, projectId:project.id},w));
++    await env.DB.prepare(
++      'INSERT INTO workspaces(owner_id,revision,document,updated_at) VALUES (?,1,?,?) ON CONFLICT(owner_id) DO NOTHING',
++    ).bind(owner,JSON.stringify(w),new Date().toISOString()).run();
++    const code = await issueNativeCode(owner,ctx.challenge);
++    const location = nativeCallback+'?'+new URLSearchParams({code,state:ctx.state});
++    return new Response(null,{status:303,headers:{...headers,Location:location}});
++  } catch {
++    return new Response('Review sign-in is unavailable. Please try again.',{status:503,headers});
++  }
++}
 diff --git a/app/api/native/calendar-onboarding/route.ts b/app/api/native/calendar-onboarding/route.ts
 index fc07a64650b95fc6a73d08ba42e79519ce76676b..b9e28cff9ccfa21076764c9978187cb11499c498 100644
 --- a/app/api/native/calendar-onboarding/route.ts
@@ -211,7 +302,7 @@ index 25d0f8a389fa7394ebefcccadc94d577d2799c49..5a7e076d6d6525eef2b45634b4bdc530
      const owner = await requireOwner(request, true);
      const body = object(await jsonBody(request));
 diff --git a/components/account-data-settings.tsx b/components/account-data-settings.tsx
-index 84028fe8d24201ce0fbe986c4ca58e08926040b6..dcfe2910720d803e0ea273a20596b449af732f9f 100644
+index 84028fe8d24201ce0fbe986c4ca58e08926040b6..8eb22f199e9815017736789b4bd0c42b05ac130a 100644
 --- a/components/account-data-settings.tsx
 +++ b/components/account-data-settings.tsx
 @@ -41,8 +41,8 @@ export default function AccountDataSettings() {
@@ -239,7 +330,7 @@ index 84028fe8d24201ce0fbe986c4ca58e08926040b6..dcfe2910720d803e0ea273a20596b449
            <AlertDialogDescription>
              {result?.success ? result.message :
 -              'Permanently erases your Followthrough data. Some task blocks may remain in Google Calendar.'}
-+              'This permanently deletes your account, tasks, projects and connections. Your Apple subscription must be canceled separately. Some calendar blocks may remain.'}
++              'This permanently deletes your account, tasks, projects and connections. Cancel Apple subscriptions separately. Restore Lifetime with the same Apple Account. Deleted data stays deleted. Some calendar blocks may remain.'}
            </AlertDialogDescription>
 +          {!result?.success && <a className="download-link" href="https://apps.apple.com/account/subscriptions" target="_blank" rel="noreferrer">Manage Apple subscriptions</a>}
          </AlertDialogHeader>
@@ -2018,7 +2109,7 @@ index e8dc5702efe86c9fe8f02c86f60767ec4d735003..1114ad1e1b1e7bc07a28b3e158c412e4
  }
 \ No newline at end of file
 diff --git a/lib/apple-purchases.ts b/lib/apple-purchases.ts
-index faf351f2eb565886dd04eb73e5f9663ea3c85547..a1b1f949997acbd1ab36a5819aa87881d221b0e8 100644
+index faf351f2eb565886dd04eb73e5f9663ea3c85547..8f6e203e8c4784bbfe61ca57f68abcbed80c39dd 100644
 --- a/lib/apple-purchases.ts
 +++ b/lib/apple-purchases.ts
 @@ -1,4 +1,5 @@
@@ -2048,12 +2139,12 @@ index faf351f2eb565886dd04eb73e5f9663ea3c85547..a1b1f949997acbd1ab36a5819aa87881
 -    input.expectedEnvironment !== undefined &&
 -    input.expectedEnvironment !== store
 -  )
+-    unavailable();
+-  if (store === 'Production' && env.FT_MEMBERSHIP_ENABLED !== 'true')
 +  if (dual && !currentSession(ownerId)) unavailable();
 +  if ((dual || store === 'Production') && !storeAllowed(env, store)) unavailable();
 +  if ((dual || input.expectedEnvironment !== undefined) && input.expectedEnvironment !== store)
      unavailable();
--  if (store === 'Production' && env.FT_MEMBERSHIP_ENABLED !== 'true')
--    unavailable();
 -  const { action, attemptId, signedTransaction, signedAppTransaction } = input;
 -  if (action === 'testflight') {
 -    if (!testingEnabled(env) || input.expectedEnvironment !== 'Sandbox')
@@ -2092,7 +2183,7 @@ index faf351f2eb565886dd04eb73e5f9663ea3c85547..a1b1f949997acbd1ab36a5819aa87881
        !(await enrollTester(env, ownerId, signedAppTransaction, proof.issuedAt))
      )
        throw Object.assign(
-@@ -75,6 +81,8 @@ export async function purchaseRequest(
+@@ -75,9 +81,18 @@ export async function purchaseRequest(
          ),
          { status: 409 },
        );
@@ -2100,8 +2191,30 @@ index faf351f2eb565886dd04eb73e5f9663ea3c85547..a1b1f949997acbd1ab36a5819aa87881
 +        !(await bindInstallation(env, ownerId, store, proof.issuedAt))) unavailable();
      return { status: 'verified', environment: store };
    }
-   if (action === 'verify') {
-@@ -139,7 +147,7 @@ export async function purchaseRequest(
+-  if (action === 'verify') {
++  const restoring = action === 'restoreLifetime';
++  if (restoring || action === 'verify') {
++    if (restoring) {
++      if (sessionStore(env, ownerId) !== store) unavailable();
++      if (typeof signedAppTransaction !== 'string' || signedAppTransaction.length > 96_000 ||
++          !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(signedAppTransaction))
++        throw new InputError('Provide a signed Apple app transaction.');
++    }
+     if (
+       typeof signedTransaction !== 'string' ||
+       signedTransaction.length > 96_000 ||
+@@ -94,7 +109,9 @@ export async function purchaseRequest(
+       headers,
+       redirect: 'error',
+       signal: AbortSignal.timeout(10_000),
+-      body: JSON.stringify({ ownerId, signedTransaction }),
++      body: JSON.stringify({ ownerId, signedTransaction,
++        ...(restoring ? { restoreLifetime: true, signedAppTransaction } : {}),
++      }),
+     }).catch(unavailable);
+     if (result.status === 400)
+       throw new InputError('Apple could not verify this purchase.');
+@@ -139,7 +156,7 @@ export async function purchaseRequest(
    // A signed transaction can always be delivered. Never open a sandbox
    // payment sheet until this workspace can actually use the test purchase.
    if (
@@ -2257,6 +2370,28 @@ index 0000000000000000000000000000000000000000..df8f7a1a6cc9b24645dd9524cd1fc225
 +  ).bind(store, until, session.id, owner, now).run();
 +  return result.meta.changes === 1;
 +}
+diff --git a/lib/supabase-account-store.ts b/lib/supabase-account-store.ts
+index b741314caf9a767926fc6418171f1de15e6dfade..68998afe6c1c74283bdc2a88d1a54dc237688897 100644
+--- a/lib/supabase-account-store.ts
++++ b/lib/supabase-account-store.ts
+@@ -30,6 +30,7 @@ export function readSupabaseAccountConfig(env: Record<string, string | undefined
+ }
+
+ export function supabaseAccountStore(config: SupabaseAccountConfig): AccountStore & {
++  reviewOwner(subject: 'ft-apple-review' | 'ft-deletion-test'): Promise<string | null>;
+   beginDeletion(owner: string): Promise<AppleCredential[]>;
+   finishDeletion(owner: string): Promise<void>;
+ } {
+@@ -137,6 +138,9 @@ export function supabaseAccountStore(config: SupabaseAccountConfig): AccountStor
+         deletion_pending: 'eq.false',
+       }, profile);
+     },
++    reviewOwner(subject) {
++      return request<string | null>('rpc/followthrough_review_owner', 'POST', {}, { p_subject: subject });
++    },
+     beginDeletion(owner) {
+       return request<AppleCredential[]>('rpc/followthrough_begin_account_deletion', 'POST', {}, { p_owner_id: owner });
+     },
 diff --git a/lib/validation.ts b/lib/validation.ts
 index 3e6da19ee08fa5413b4c1596b72400dae1ed61f6..5d4b9fb177c1bae21f27d5ba5b6865a4f1b90a09 100644
 --- a/lib/validation.ts
@@ -2270,16 +2405,18 @@ index 3e6da19ee08fa5413b4c1596b72400dae1ed61f6..5d4b9fb177c1bae21f27d5ba5b6865a4
  export function object(value: unknown): Record<string, unknown> {
    if (!value || typeof value !== 'object' || Array.isArray(value))
 diff --git a/tests/account-auth.test.ts b/tests/account-auth.test.ts
-index 50b778d1bb91c97de02ff2840f10dee3fda9f22e..6db2eafcd8e9ee2c157d7a3c04406ffc014c0092 100644
+index 50b778d1bb91c97de02ff2840f10dee3fda9f22e..1964737437f60a1db6b9c91131573f7d5ded8295 100644
 --- a/tests/account-auth.test.ts
 +++ b/tests/account-auth.test.ts
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,7 @@
  // Created by Cory McCabe
++import * as cryptoModule from "node:crypto";
++import * as model from "../lib/model";
 +import * as nativeStore from '../lib/native-store';
  import assert from 'node:assert/strict';
  import { readFileSync } from 'node:fs';
  import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-@@ -73,7 +74,7 @@ function fixture(overrides: Record<string, string> = {}) {
+@@ -73,7 +76,7 @@ function fixture(overrides: Record<string, string> = {}) {
      './chatgpt-auth': chatgpt,
    });
    const native = load<typeof import('../lib/native-auth')>('../lib/native-auth.ts', {
@@ -2288,7 +2425,7 @@ index 50b778d1bb91c97de02ff2840f10dee3fda9f22e..6db2eafcd8e9ee2c157d7a3c04406ffc
    });
    const calendar = { googleConnected: false, icloudConnected: false };
    const handlers = load<typeof import('../app/account-auth-handlers')>('../app/account-auth-handlers.ts', {
-@@ -394,6 +395,7 @@ test('device calendar endpoint imports busy intervals without event details', as
+@@ -394,6 +397,7 @@ test('device calendar endpoint imports busy intervals without event details', as
    let saved: { owner: string; busy: unknown[]; device: string } | undefined;
    const device = crypto.randomUUID();
    const route = load<typeof import('../app/api/native/device-availability/route')>('../app/api/native/device-availability/route.ts', {
@@ -2296,6 +2433,53 @@ index 50b778d1bb91c97de02ff2840f10dee3fda9f22e..6db2eafcd8e9ee2c157d7a3c04406ffc
      '@/lib/http': {
        requireOwner: async () => 'verified-workspace',
        jsonBody: (request: Request) => request.json(),
+@@ -435,3 +439,46 @@ test('ID tokens require the correct issuer, audience, signature, and nonce', asy
+   await assert.rejects(providers.verifyProviderToken('google', token, 'apple-service', 'expected', key));
+   await assert.rejects(providers.verifyProviderToken('apple', forgery, 'apple-service', 'expected', key));
+ });
++
++test('native review sign-in binds only a dedicated sample account and a single-use device authorization', async t => {
++  const primary = nativeSecurity.secretToken();
++  const deletion = nativeSecurity.secretToken();
++  const f = fixture({
++    FT_NATIVE_REVIEW_DIGEST: await nativeSecurity.digest(primary),
++    FT_NATIVE_DELETE_DIGEST: await nativeSecurity.digest(deletion),
++  });
++  t.after(() => f.sqlite.close());
++  const verifier = nativeSecurity.secretToken();
++  const state = nativeSecurity.secretToken();
++  const path = '/api/app-review?' + new URLSearchParams({state,challenge:await nativeSecurity.digest(verifier)});
++  const owners: Record<string,string> = {
++    'ft-apple-review':'app_review_'+crypto.randomUUID(),
++    'ft-deletion-test':'app_review_'+crypto.randomUUID(),
++  };
++  const route = load<typeof import('../app/api/app-review/route')>('../app/api/app-review/route.ts', {
++    'cloudflare:workers': { env:f.env }, 'node:crypto':cryptoModule,
++    '@/app/account-auth':{accountAuthConfig:()=>({origin,supabase:{}})},
++    '@/lib/supabase-account-store':{supabaseAccountStore:()=>({reviewOwner:(id:string)=>owners[id]})},
++    '@/lib/model':model, '@/lib/native-auth':f.native, '@/lib/native-security':nativeSecurity, '@/lib/validation':validation,
++  });
++  assert.equal((await route.GET(new Request(origin+'/api/app-review'))).status,404);
++  assert.equal((await route.GET(new Request(origin+path))).status,200);
++  const form = {username:'ft-apple-review',password:primary,ownerId:'real-customer'};
++  assert.equal((await route.POST(f.post(path,form,undefined,'https://invalid.test'))).status,403);
++  for (const patch of [{username:'other'},{password:deletion},{username:'ft-deletion-test'}]) {
++    assert.equal((await route.POST(f.post(path,{...form,...patch}))).status,401);
++  }
++  assert.equal(f.sqlite.prepare('select * from workspaces').all().length,0);
++  for (const [username,password] of [['ft-apple-review',primary],['ft-apple-review',primary],['ft-deletion-test',deletion]]) {
++    const result = await route.POST(f.post(path,{...form,username,password},'unrelated=other'));
++    assert.equal(result.status,303);
++    assert.equal(result.headers.has('Set-Cookie'),false);
++    const callback = new URL(result.headers.get('location')!);
++    assert.equal(callback.searchParams.get('state'),state);
++    const code = callback.searchParams.get('code')!;
++    const login = await f.native.exchangeNativeCode(code,verifier,'Review');
++    assert.equal(login.ownerId,owners[username]);
++    await assert.rejects(f.native.exchangeNativeCode(code,verifier,'Review'));
++  }
++  assert.equal(f.sqlite.prepare('select * from workspaces').all().length,2);
++});
 diff --git a/tests/google-disconnect-contention.test.ts b/tests/google-disconnect-contention.test.ts
 index 50a13575987ec2402ec412db074c97bdfc4da9ad..662f446818bfa5e421d04c2277a23af546853b1a 100644
 --- a/tests/google-disconnect-contention.test.ts
@@ -2335,10 +2519,10 @@ index 16c03bcec53bca635e003c9904b1c53d7fce967a..9a973f1bf4434e32c8681ffb64a3299e
          if (!request.headers.has('Authorization'))
 diff --git a/tests/release-controls.test.ts b/tests/release-controls.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9aa15d2e9f5bbfa7c8870fcecf1ee6cf1dbf3053
+index 0000000000000000000000000000000000000000..70b07978872bf4fd1edad60642794fca6465ab22
 --- /dev/null
 +++ b/tests/release-controls.test.ts
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,126 @@
 +// Created by Cory McCabe
 +import assert from 'node:assert/strict';
 +import { readFileSync } from 'node:fs';
@@ -2422,6 +2606,17 @@ index 0000000000000000000000000000000000000000..9aa15d2e9f5bbfa7c8870fcecf1ee6cf
 +          assert.equal(result.environment, store);
 +        }
 +        await purchaseRequest(env, 'member', {
++          action: 'restoreLifetime', expectedEnvironment: store, signedTransaction: 'x.y.z', signedAppTransaction: 'a.b.c',
++        }, async (url, init) => {
++          assert.ok(String(url).endsWith('/verify/' + store.toLowerCase()));
++          const proof = JSON.parse(String(init?.body));
++          assert.deepEqual(proof, { ownerId: 'member', signedTransaction: 'x.y.z', signedAppTransaction: 'a.b.c', restoreLifetime: true });
++          return Response.json({ status: 'recorded' });
++        });
++        await assert.rejects(purchaseRequest(env, 'member', {
++          action: 'restoreLifetime', expectedEnvironment: store, signedTransaction: 'x.y.z',
++        }, async () => assert.fail('missing app proof')), /signed Apple app transaction/);
++        await purchaseRequest(env, 'member', {
 +          action: 'verify', expectedEnvironment: store, signedTransaction: 'x.y.z',
 +        }, async (url) => {
 +          assert.ok(String(url).endsWith('/verify/' + store.toLowerCase()));
@@ -2442,7 +2637,7 @@ index 0000000000000000000000000000000000000000..9aa15d2e9f5bbfa7c8870fcecf1ee6cf
 +  env.FT_MEMBERSHIP_ENABLED = 'false';
 +  assert.equal(await membershipMode(env, 'outsider'), undefined);
 +  await run('mac', 'Production', async () => {
-+    for (const action of ['installation','verify','reserve','begin','cancel','offer'])
++    for (const action of ['installation','verify','restoreLifetime','reserve','begin','cancel','offer'])
 +      await assert.rejects(purchaseRequest(env,'member',{action,expectedEnvironment:'Production'},
 +        async () => assert.fail('production request escaped the switch')), {status:503});
 +  });

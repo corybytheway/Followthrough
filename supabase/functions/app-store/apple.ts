@@ -146,11 +146,26 @@ export async function verifyApple(
   type: "verify" | "notifications",
   signed: unknown,
   verifier = appleVerifier(store),
+  restoreProof?: unknown,
 ) {
   try {
     if (type === "verify") {
       const tx = await verifier.verifyAndDecodeTransaction(jws(signed));
-      return purchaseEvent(store, tx);
+      const event = purchaseEvent(store, tx);
+      if (restoreProof !== undefined) {
+        requireValid(
+          event.productId === bundle + ".pro.lifetime" &&
+            event.revokedAt === null && !!tx.appTransactionId,
+        );
+        await verifyInstallation(
+          store,
+          restoreProof,
+          verifier,
+          tx.appTransactionId,
+        );
+        return { ...event, event: "RESTORE_LIFETIME" };
+      }
+      return event;
     }
     const envelope = await verifier.verifyAndDecodeNotification(jws(signed));
     const data = envelope.data;
@@ -254,10 +269,17 @@ export async function verifyInstallation(
   store: Store,
   signed: unknown,
   verifier = appleVerifier(store),
+  expectedAppTransaction?: string,
 ) {
   try {
     const app = await verifier.verifyAndDecodeAppTransaction(jws(signed));
     const now = Date.now();
+    if (
+      expectedAppTransaction !== undefined &&
+      app.appTransactionId !== expectedAppTransaction
+    ) {
+      rejectInstallation("different Apple account");
+    }
     if (app.bundleId !== bundle || app.receiptType !== store) {
       rejectInstallation("wrong app or environment");
     }

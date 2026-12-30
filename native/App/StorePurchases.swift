@@ -328,7 +328,7 @@ enum StorePurchaseError: LocalizedError {
             var restored = false
             for await result in Transaction.currentEntitlements {
                 guard ProPlan.product(result.unsafePayloadValue.productID) != nil else { continue }
-                try await deliver(result, store: store, workspace: workspace)
+                try await deliver(result, store: store, workspace: workspace, restoring: true)
                 restored = true
             }
             let updated = try await readOffer(store, workspace: workspace)
@@ -342,7 +342,7 @@ enum StorePurchaseError: LocalizedError {
     }
 
     private func deliver(_ result: VerificationResult<Transaction>, store: WorkspaceStore,
-                         workspace: String) async throws {
+                         workspace: String, restoring: Bool = false) async throws {
         guard case .verified(let transaction) = result else { throw StorePurchaseError.unverified }
         let target = try verifiedEnvironment(transaction.environment)
         guard environment == nil || environment == target,
@@ -351,11 +351,22 @@ enum StorePurchaseError: LocalizedError {
         guard store.purchaseWorkspace == workspace else { throw StorePurchaseError.accountChanged }
         // Collapse the same purchase result and listener delivery. A later
         // signed change (such as a refund) must be verified independently.
-        let key = workspace + ":" + target.rawValue + ":" + String(transaction.id) + ":" + String(transaction.signedDate.timeIntervalSince1970)
+        let reclaim = restoring && plan == .lifetime
+        let key = (reclaim ? "restore:" : "verify:") + workspace + ":" + target.rawValue + ":" + String(transaction.id) + ":" + String(transaction.signedDate.timeIntervalSince1970)
         if let existing = delivery[key] { try await existing.value; return }
         let task = Task {
-            let ack = try await store.purchaseRequest("verify", workspaceID: workspace,
-                                                      signedTransaction: result.jwsRepresentation, verifiedStore: target)
+            var proof: String?
+            if reclaim {
+                // The server checks both Apple signatures and the common App
+                // Transaction ID before reattaching a deleted account's spot.
+                let download = try await AppTransaction.shared
+                guard case .verified(let app) = download,
+                      app.bundleID == "com.ethos.followthrough",
+                      try verifiedEnvironment(app.environment) == target else { throw StorePurchaseError.unverified }
+                proof = download.jwsRepresentation
+            }
+            let ack = try await store.purchaseRequest(reclaim ? "restoreLifetime" : "verify", workspaceID: workspace,
+                signedTransaction: result.jwsRepresentation, signedAppTransaction: proof, verifiedStore: target)
             guard ack.accepted else { throw StorePurchaseError.unverified }
             await transaction.finish()
             if plan == .lifetime, let token = transaction.appAccountToken {

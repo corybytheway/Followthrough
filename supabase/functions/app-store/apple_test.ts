@@ -192,6 +192,40 @@ Deno.test("verify signed transactions, V2 envelope and renewal separately with A
       await verifyInstallation("Sandbox", signed(download), verifier),
       t,
     );
+    const restore = signed({ ...lifetime, appTransactionId: "100500" });
+    const proof = signed({ ...download, appTransactionId: "100500" });
+    assert.equal(
+      (await verifyApple("Sandbox", "verify", restore, verifier, proof))?.event,
+      "RESTORE_LIFETIME",
+    );
+    assert.equal(
+      (await verifyApple("Sandbox", "verify", restore, verifier))?.event,
+      "transaction",
+    );
+    for (
+      const bad of [
+        signed(download),
+        signed({ ...download, appTransactionId: "222" }),
+        "bad",
+      ]
+    ) {
+      await assert.rejects(
+        () => verifyApple("Sandbox", "verify", restore, verifier, bad),
+        InvalidPurchase,
+      );
+    }
+    for (
+      const bad of [
+        signed(lifetime),
+        signed({ ...monthly, appTransactionId: "100500" }),
+        signed({ ...lifetime, appTransactionId: "100500", revocationDate: t }),
+      ]
+    ) {
+      await assert.rejects(
+        () => verifyApple("Sandbox", "verify", bad, verifier, proof),
+        InvalidPurchase,
+      );
+    }
     const publicVerifier = new EdgeSignedDataVerifier(
       [Buffer.from(chain[2], "base64")],
       false,

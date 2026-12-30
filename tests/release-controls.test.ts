@@ -81,6 +81,17 @@ void test('two signed installations for one account use separate offers, slots, 
           assert.equal(result.environment, store);
         }
         await purchaseRequest(env, 'member', {
+          action: 'restoreLifetime', expectedEnvironment: store, signedTransaction: 'x.y.z', signedAppTransaction: 'a.b.c',
+        }, async (url, init) => {
+          assert.ok(String(url).endsWith('/verify/' + store.toLowerCase()));
+          const proof = JSON.parse(String(init?.body));
+          assert.deepEqual(proof, { ownerId: 'member', signedTransaction: 'x.y.z', signedAppTransaction: 'a.b.c', restoreLifetime: true });
+          return Response.json({ status: 'recorded' });
+        });
+        await assert.rejects(purchaseRequest(env, 'member', {
+          action: 'restoreLifetime', expectedEnvironment: store, signedTransaction: 'x.y.z',
+        }, async () => assert.fail('missing app proof')), /signed Apple app transaction/);
+        await purchaseRequest(env, 'member', {
           action: 'verify', expectedEnvironment: store, signedTransaction: 'x.y.z',
         }, async (url) => {
           assert.ok(String(url).endsWith('/verify/' + store.toLowerCase()));
@@ -101,7 +112,7 @@ void test('public switch blocks production even with a session, while verified b
   env.FT_MEMBERSHIP_ENABLED = 'false';
   assert.equal(await membershipMode(env, 'outsider'), undefined);
   await run('mac', 'Production', async () => {
-    for (const action of ['installation','verify','reserve','begin','cancel','offer'])
+    for (const action of ['installation','verify','restoreLifetime','reserve','begin','cancel','offer'])
       await assert.rejects(purchaseRequest(env,'member',{action,expectedEnvironment:'Production'},
         async () => assert.fail('production request escaped the switch')), {status:503});
   });

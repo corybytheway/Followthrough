@@ -56,12 +56,12 @@ The hosted planner and relay have separate source histories. Apply these patches
 
 | Patch | Base | Scope |
 | --- | --- | --- |
-| [Website policies](patches/website-policies-v246.patch) | Planner 246, `6402565025cf38560dccd578de341795931abbfe` | Terms and Privacy pages with links on sign-in and support. Can be applied independently. |
-| [Hosted planner](patches/release-planner-v246.patch) | Same planner 246 | Account deletion, verified store on sessions, D1 migration and tests. |
+| [Website policies](patches/website-policies-v246.patch) | Planner 246, `6402565025cf38560dccd578de341795931abbfe` | Terms and Privacy pages, support links and the entry to native review sign-in. Apply together with the planner patch. |
+| [Hosted planner](patches/release-planner-v246.patch) | Same planner 246 | Account deletion, native review sign-in, Lifetime recovery, verified store on sessions, D1 migration and tests. |
 | [Actions relay](patches/release-relay-v44.patch) | Relay 44, `4246a28884ceb422da56a23d37a0685329709eaa` | Allow authenticated JSON POST to the deletion endpoint and pass the validated store header. |
 
 1. Check each patch with `git apply --check` on its own repository. The website and planner patches touch distinct files. Use the hosted planner for deployment. It includes the existing account provider, Sign in with Apple revocation and Supabase account deletion paths. The GitHub planner uses the earlier beta identity model.
-2. Keep the existing production and test membership migrations. The only new schema fields are nullable `verified_store` and `store_expires` on D1 native sessions. Apply the hosted planner’s `0018_release_controls` once before deploying its worker. GitHub uses [0015_release_controls](../drizzle/0015_release_controls.sql) for its separate D1 history. Never run both on the same database.
+2. Keep the existing production and test membership migrations. Apply the Supabase migrations for deleted Lifetime receipts and isolated native review identities before the new verifier. Configure the two review digests as planner secrets. The new D1 fields are nullable `verified_store` and `store_expires` on D1 native sessions. Apply the hosted planner’s `0018_release_controls` once before deploying its worker. GitHub uses [0015_release_controls](../drizzle/0015_release_controls.sql) for its separate D1 history. Never run both on the same database.
 3. Deploy the [Apple verifier](../supabase/functions/app-store/handler.ts), actions relay and planner with the current beta flags unchanged. Preserve the two notification URLs. Keep the signed verification endpoints private to the planner. Never copy a server key into native apps.
 4. Distribute updated TestFlight builds to both platforms. Confirm the relay forwards `X-Followthrough-Store` and the planner rejects unverified or mismatched environments. Older clients omit that header. Keep Sandbox mode until those clients have been replaced.
 5. Validate Dual on an isolated deployment first. Use disposable accounts and no-charge Apple tests. Confirm two sessions on the same account can use opposite stores without sharing trial start dates, usage, receipts or Lifetime inventory. Swap which device runs the beta. Confirm the first save in a sandbox can never start a production trial.
@@ -69,7 +69,7 @@ The hosted planner and relay have separate source histories. Apply these patches
 
 | Intended behavior | FT_APP_STORE_ENVIRONMENT | FT_MEMBERSHIP_ENABLED | FT_TESTFLIGHT_MEMBERSHIPS |
 | --- | --- | --- | --- |
-| Current beta, compatible with build 55 | Sandbox | false | true |
+| Current beta, builds 55 and 56 | Sandbox | false | true |
 | New clients in a closed beta, production checkout blocked | Dual | false | true |
 | Public sales with continued TestFlight testing, after approval | Dual | true | true |
 | Public sales only | Production | true | false |

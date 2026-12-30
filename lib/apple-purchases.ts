@@ -85,7 +85,14 @@ export async function purchaseRequest(
         !(await bindInstallation(env, ownerId, store, proof.issuedAt))) unavailable();
     return { status: 'verified', environment: store };
   }
-  if (action === 'verify') {
+  const restoring = action === 'restoreLifetime';
+  if (restoring || action === 'verify') {
+    if (restoring) {
+      if (sessionStore(env, ownerId) !== store) unavailable();
+      if (typeof signedAppTransaction !== 'string' || signedAppTransaction.length > 96_000 ||
+          !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(signedAppTransaction))
+        throw new InputError('Provide a signed Apple app transaction.');
+    }
     if (
       typeof signedTransaction !== 'string' ||
       signedTransaction.length > 96_000 ||
@@ -102,7 +109,9 @@ export async function purchaseRequest(
       headers,
       redirect: 'error',
       signal: AbortSignal.timeout(10_000),
-      body: JSON.stringify({ ownerId, signedTransaction }),
+      body: JSON.stringify({ ownerId, signedTransaction,
+        ...(restoring ? { restoreLifetime: true, signedAppTransaction } : {}),
+      }),
     }).catch(unavailable);
     if (result.status === 400)
       throw new InputError('Apple could not verify this purchase.');

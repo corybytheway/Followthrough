@@ -4,7 +4,7 @@
 
 For the [iOS version](https://appstoreconnect.apple.com/apps/6823012880/distribution/ios/version/inflight) and [Mac version](https://appstoreconnect.apple.com/apps/6823012880/distribution/macos/version/inflight). English (U.S.) copy. No forms have been submitted.
 
-**Hold public release.** Choose manual release on both platforms before sending either version for review. The current records use automatic release. Keep production memberships off. The key open items are permission for third-party AI, independent reviewer access, real-device purchase testing and final signed builds.
+**Hold public release.** Choose manual release on both platforms before sending either version for review. The current records use automatic release. Keep production memberships off. The key open items are testing reviewer access on both devices, real-device purchase testing and final build selection. See the [AI disclosure decision](#ai-disclosure-and-permission) for the review risk.
 
 ## Store listing
 
@@ -141,7 +141,9 @@ Verify actual retention of calendar data, deleted-account transaction records, p
 
 ### AI disclosure and permission
 
-The website explains which task, scheduling, shared and forwarded-email details may go to OpenAI. No new consent dialog or permission switch ships in these changes. The website links alone do not record explicit permission. Resolve this before App Review for any personal data sent to third-party AI, including background calls. A possible follow-up is a short, contextual choice at first use. It has not been added. See [App Review Guideline 5.1.2(i)](https://developer.apple.com/app-store/review/guidelines/#privacy).
+**Decision for the first review.** Keep the OpenAI disclosure on the website’s Terms and Privacy pages. Leave the AI prompt and permission switch out of both apps. If App Review raises this issue, revisit a brief choice before the first AI request, including requests triggered by email forwarding or background processing.
+
+**Known risk.** [App Review Guideline 5.1.2(i)](https://developer.apple.com/app-store/review/guidelines/#privacy) requires explicit permission before sharing personal data with third-party AI. Website links alone do not obtain that permission. Describe the actual data flow accurately in the privacy answers and any correspondence with Apple.
 
 ## Age rating questionnaire
 
@@ -162,12 +164,12 @@ Use the same answers for the shared record. These are proposed answers for the a
 
 Use **Cory McCabe**, **hello@ethosapps.dev** if monitored for review, and a reachable phone number with country code. Confirm the number privately in App Store Connect. Sign-in is required. Supply credentials only in the private App Review fields.
 
-Prepare a reusable, isolated reviewer account with sample tasks and a separate disposable account for deletion. Test a fresh browser session on both platforms. The reviewer must be able to authenticate and approve the device without a personal Apple ID, an employee’s phone, an expiring code or access to a real inbox. The existing plugin demo only covers plugin authorization. Verify a native-compatible path before claiming one. If review access needs a new sign-in path, implement and test it before submitting.
+Two native review accounts use fictional sample tasks. Use the primary account for ordinary review and the separate disposable account for deletion. Retrieve the matching credentials from the release Mac’s login keychain under **Followthrough App Review**. Keep them out of source, screenshots and TestFlight notes. Test the native browser callback from a fresh session on each platform before filling the private review fields. The plugin demo is separate.
 
 ### Reviewer notes to paste after access is verified
 
 ```text
-Followthrough plans tasks around available time. Choose Connect your workspace, use the review sign-in supplied in App Review Information, and approve this device in the browser. Return to Followthrough.
+Followthrough plans tasks around available time. Choose Connect your workspace, then App Review sign-in in the browser. Enter the credentials in App Review Information and choose Connect this device. Return to Followthrough.
 
 In Today, enter “Draft the proposal Friday and schedule a 20-minute review tomorrow.” Choose Add to plan. Open Tasks to inspect the results. Calendar access is optional. On Mac you can also use the menu bar to capture a task.
 
@@ -185,7 +187,7 @@ For account deletion, use the separate disposable account supplied for this test
 | iOS | 10 | 55 | New signed build from the final release commit, 56 or the next available number |
 | macOS | 15 | 55 | Matching signed build from the same commit, 56 or the next available number |
 
-1. Resolve AI permission, reviewer access, account deletion and purchase restore behavior after deletion. Confirm how support will handle deleted-account Lifetime purchases. Verify Sign in with Apple revocation, linked sign-ins, saved connections, and any calendar cleanup failures using disposable accounts. See [Apple’s account deletion guidance](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion).
+1. Test native review sign-in and account deletion. For Lifetime after deletion, use the original Apple Account and choose Restore Purchases in a new workspace. Check that the same spot is used and deleted data stays deleted. Verify Sign in with Apple revocation, linked sign-ins, saved connections, and any calendar cleanup failures using disposable accounts. See [Apple’s account deletion guidance](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion).
 2. Validate the [staged deployment](membership.md#release-and-verification) before selecting either build. Keep the beta in Sandbox until old clients have been replaced. Confirm that App Review can use the sandbox with production checkout disabled. Verify that signed server notifications reach both endpoints.
 3. On a physical iPhone and Mac, exercise a new trial, expiry, purchase, cancellation, renewal, pending payment, restore in both directions, revocation and refund. Confirm the Free limits, saved forwarding rules, paused email processing, Lock Screen fallback and Control Center capture after expiry. Test the last Lifetime slot under contention in an isolated environment.
 4. Check support, policy and EULA links without a session. Confirm the live copy, contact number, copyright holder, content rights, privacy and age answers, developer agreements, banking, tax and regional trader requirements. Verify export compliance against the signed binaries and SDKs. The local Release apps declare no non-exempt encryption.

@@ -22,7 +22,7 @@ struct DeleteAccountScreen: View {
                     Text("You’ll also lose unsynced changes and shared drafts on this device.")
                         .foregroundStyle(Color.followError)
                 }
-                Text("Deletion won’t cancel a subscription with Apple. Cancel it separately to stop future charges. You’ll lose access to purchases linked to this account, including Lifetime.")
+                Text("Cancel subscriptions separately with Apple to stop future charges. You can restore Lifetime with the same Apple Account. Deleted data stays deleted.")
                     .font(.callout).foregroundStyle(.secondary)
                 Link("Manage Apple subscriptions", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
                     .tint(.followLink)

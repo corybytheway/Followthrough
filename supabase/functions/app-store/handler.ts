@@ -92,6 +92,10 @@ export async function handle(
       route[2] === "production" ? "Production" : "Sandbox",
       service ? "verify" : "notifications",
       service ? data.signedTransaction : data.signedPayload,
+      undefined,
+      service && data.restoreLifetime === true
+        ? data.signedAppTransaction ?? null
+        : undefined,
     );
     if (!event) return response(200, "acknowledged");
     const key = settings.keys[0];

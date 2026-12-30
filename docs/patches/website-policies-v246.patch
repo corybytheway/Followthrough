@@ -66,14 +66,32 @@ index 3c1c7376914c122c6396bad326602d33fe458e04..f10bd83cba3bf50d7acdd928d8e43c66
            You can export your workspace as JSON in Settings. If your account
            has the option to erase Followthrough data, you’ll find it there too.
 diff --git a/app/sign-in/page.tsx b/app/sign-in/page.tsx
-index 4460f513b974a8c9a6cf28910626cc0d925cca90..6fc85a605d8321f6b933fd6c49bf3545e586191c 100644
+index 4460f513b974a8c9a6cf28910626cc0d925cca90..e319fcd254a6f65c436dbbff1e4775a24e742ee7 100644
 --- a/app/sign-in/page.tsx
 +++ b/app/sign-in/page.tsx
-@@ -22,6 +22,7 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<R
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import { env } from 'cloudflare:workers';
+ import { redirect } from 'next/navigation';
+ import { accountAuthConfig } from '@/app/account-auth';
+ import { chatGPTSignInPath } from '@/app/chatgpt-auth';
+@@ -12,6 +13,10 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<R
+   const returnTo = accountReturnPath(value);
+   const config = accountAuthConfig();
+   if (!config) redirect(chatGPTSignInPath(returnTo));
++  const native = returnTo.startsWith('/native/connect?') ? new URL(returnTo, config.origin) : null;
++  const review = config.supabase && native && (env as unknown as Record<string,string>).FT_NATIVE_REVIEW_DIGEST
++    ? '/api/app-review?' + new URLSearchParams({challenge:native.searchParams.get('challenge') || '',state:native.searchParams.get('state') || ''})
++    : null;
+   const hasProvider = config.google || config.apple || config.chatgpt;
+   return <AccountScreen title="Access Followthrough" signIn>
+     <p>Create an account or sign in to your workspace.</p>
+@@ -22,6 +27,8 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<R
        {config.chatgpt && <ProviderButton provider="chatgpt" returnTo={returnTo} />}
      </div> : <AccountMessage error="unavailable" />}
      {returnTo.startsWith('/api/plugin/authorize?') && <a className="account-secondary" href={'/api/plugin/demo?returnTo='+encodeURIComponent(returnTo)}>Sign in to review workspace</a>}
 -    <a className="account-secondary" href="/privacy">Privacy</a>
++    {review && <a className="account-secondary" href={review}>App Review sign-in</a>}
 +    <a className="account-secondary" href="/terms">Terms of Use</a>
 +    <a className="account-secondary" href="/privacy">Privacy Policy</a>
    </AccountScreen>;
