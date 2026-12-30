@@ -3,6 +3,7 @@ export const MAX_GOOGLE_ACCOUNTS = 5;
 export type GoogleCalendarAccount = {
   id: string;
   email: string;
+  needsReconnect?: boolean;
   calendars: CalendarChoice[];
   selected: string[];
   ignoreAllDay: string[];
@@ -11,8 +12,15 @@ export type GoogleCredentials = {
   clientId: string;
   clientSecret: string;
   refreshToken?: string;
+  needsReconnect?: boolean;
   scopes?: string[];
 };
+export function includesMailScope(scopes?: string[]) {
+  return !!scopes?.some(scope => /^(?:https:\/\/www\.googleapis\.com\/auth\/)?gmail\.|^https:\/\/mail\.google\.com\/?$/.test(scope));
+}
+export function needsGoogleReconnect(secret?: GoogleCredentials) {
+  return secret?.needsReconnect === true || includesMailScope(secret?.scopes);
+}
 export type CalendarChoice = { id: string; name: string; primary?: boolean };
 export type PendingCalendarMove = {
   id: string;
@@ -37,6 +45,7 @@ export type CalendarCredentials = {
 };
 export type CalendarConnection = {
   marker: string;
+  mailGrantsRetired?: boolean;
   googleAccounts?: GoogleCalendarAccount[];
   outputGoogleAccountId?: string | null;
   googleCalendars: CalendarChoice[];
@@ -119,7 +128,7 @@ export function calendarAccountIdentities(
   connection: CalendarConnection,
   credentials: CalendarCredentials,
 ): Pick<CalendarStatus, 'googleAccount' | 'icloudAccount' | 'zohoAccount'> {
-  const primary = credentials.google?.refreshToken
+  const primary = credentials.google?.refreshToken && !needsGoogleReconnect(credentials.google)
     ? connection.googleCalendars.find((calendar) => calendar.primary)?.id
     : undefined;
   return {
@@ -197,7 +206,7 @@ export function connectedGoogleAccounts(connection: CalendarConnection, credenti
   normalizeGoogleAccounts(connection, credentials);
   return (connection.googleAccounts || []).flatMap((account) => {
     const secret = credentials.googleAccounts?.[account.id];
-    return secret?.refreshToken ? [{ ...account, secret }] : [];
+    return secret?.refreshToken && !needsGoogleReconnect(secret) ? [{ ...account, secret }] : [];
   });
 }
 export function googleOutputAccount(connection: CalendarConnection, credentials: CalendarCredentials) {

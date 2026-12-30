@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import * as membershipMode from '../lib/membership-mode';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -85,6 +86,7 @@ function fixture(message: Parameters<typeof emailTaskSource>[0] = REPLY) {
   const store = load<typeof Store>('../lib/store.ts', {
     'cloudflare:workers': { env: { DB: { prepare: (sql: string) => new Query(sql) } } },
     './model': model, './actions': actions, './scheduler': scheduler, './validation': validation,
+    './membership-mode': membershipMode,
     './capture-status': captureStatus,
     './calendar-store': { calendarConfig: () => ({}), calendarFlags: async () => ({}) },
     './openai-connection': { hasOpenAIConnection: async () => false },

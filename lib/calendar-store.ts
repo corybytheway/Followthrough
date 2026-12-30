@@ -3,6 +3,8 @@ import { env, waitUntil } from 'cloudflare:workers';
 import {
   emptyCalendarConnection,
   normalizeGoogleAccounts,
+  includesMailScope,
+  needsGoogleReconnect,
   connectedGoogleAccounts,
   calendarAccountIdentities,
   type CalendarConnection,
@@ -84,15 +86,56 @@ export async function saveCalendar(
     )
     .run();
 }
+// Called under the calendar lease. Only the original pilot owner could opt
+// into mail. Keep the encrypted token for retry on a temporary Google error.
+export async function retireMailGrants(owner: string, connection: CalendarConnection, credentials: CalendarCredentials) {
+  if (owner !== calendarConfig().CALENDAR_BACKGROUND_OWNER_ID) return;
+  normalizeGoogleAccounts(connection, credentials);
+  let revoked = 0, pending = 0;
+  if (credentials.oauth?.purpose === 'gmail') delete credentials.oauth;
+  for (const google of Object.values(credentials.googleAccounts || {})) {
+    if (!includesMailScope(google.scopes)) continue;
+    if (google.refreshToken) {
+      try {
+        const result = await fetch('https://oauth2.googleapis.com/revoke', {
+          method: 'POST',
+          redirect: 'manual',
+          body: new URLSearchParams({ token: google.refreshToken }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (result.status === 200) revoked++;
+        else if (result.status !== 400 || (await result.json() as { error?: string }).error !== 'invalid_token') {
+          pending++;
+          continue;
+        }
+      } catch {
+        pending++;
+        continue;
+      }
+    }
+    delete google.refreshToken;
+    delete google.scopes;
+    google.needsReconnect = true;
+  }
+  connection.mailGrantsRetired = pending === 0;
+  await saveCalendar(owner, connection, credentials);
+  console.info(`Calendar-only migration: revoked=${revoked} pending=${pending}`);
+}
+
 export async function calendarStatus(owner: string): Promise<CalendarStatus> {
   const { connection, credentials } = await readCalendar(owner);
   const sharedApp = await sharedGoogleApp(owner);
   return {
     ...connection,
+    googleAccounts: connection.googleAccounts?.map((account) => ({
+      ...account,
+      needsReconnect: needsGoogleReconnect(credentials.googleAccounts?.[account.id]),
+    })),
     taskOutputProviders: ['google', 'icloud'],
     backgroundConfigured: backgroundConfigured(calendarConfig(), owner),
     backgroundHealthy:
       connection.syncEnabled &&
+      !Object.values(credentials.googleAccounts || {}).some(needsGoogleReconnect) &&
       backgroundConfigured(calendarConfig(), owner) &&
       backgroundHealthy(connection.lastBackgroundSync),
     available: !!secret(),

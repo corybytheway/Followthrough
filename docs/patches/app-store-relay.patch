@@ -1,0 +1,48 @@
+diff --git a/native-api.mjs b/native-api.mjs
+--- a/native-api.mjs
++++ b/native-api.mjs
+@@ -5,6 +5,7 @@
+   ['/api/native/workspace', new Set(['GET', 'POST'])],
+   ['/api/native/inbox', new Set(['POST'])],
+   ['/api/native/capture', new Set(['POST'])],
++  ['/api/native/purchases', new Set(['POST'])],
+   ['/api/native/handoff', new Set(['POST'])],
+   ['/api/native/calendars', new Set(['GET', 'POST'])],
+   ['/api/native/suggestions', new Set(['GET', 'POST'])],
+diff --git a/tests/native-api.test.mjs b/tests/native-api.test.mjs
+--- a/tests/native-api.test.mjs
++++ b/tests/native-api.test.mjs
+@@ -185,3 +185,33 @@
+     assert.equal(calls, 1);
+   } finally { globalThis.fetch = original; }
+ });
++
++test('purchases require the device token and POST through the private planner', async () => {
++  const original = globalThis.fetch;
++  const route = '/api/native/purchases';
++  const body = { action: 'verify', signedTransaction: 'a.b.c' };
++  let calls = 0;
++  globalThis.fetch = async (url, init) => {
++    calls++;
++    assert.equal(String(url), 'https://followthrough.link' + route);
++    assert.equal(init.method, 'POST');
++    assert.equal(init.headers.get('Authorization'), bearer);
++    assert.equal(init.headers.get('apikey'), null);
++    assert.deepEqual(JSON.parse(new TextDecoder().decode(init.body)), body);
++    return Response.json({ status: 'review' }, { status: 409 });
++  };
++  try {
++    const missing = request(route, 'POST', body);
++    missing.headers.delete('Authorization');
++    assert.equal((await worker.fetch(missing, env)).status, 401);
++    assert.equal((await worker.fetch(request(route), env)).status, 405);
++    assert.equal((await worker.fetch(request(route + '?owner=other', 'POST', body), env)).status, 404);
++    assert.equal(calls, 0);
++    const input = request(route, 'POST', body);
++    input.headers.set('apikey', 'untrusted');
++    const result = await worker.fetch(input, env);
++    assert.equal(result.status, 409);
++    assert.equal(result.headers.get('Cache-Control'), 'no-store');
++    assert.equal(calls, 1);
++  } finally { globalThis.fetch = original; }
++});

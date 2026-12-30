@@ -5,7 +5,6 @@ import {
   refreshWorkspaceSuggestions,
   suggestionsAvailable,
 } from '@/lib/suggestion-store';
-import { refreshGmailSuggestions } from '@/lib/gmail-suggestions';
 export async function POST(request: Request) {
   try {
     const config = calendarConfig();
@@ -13,7 +12,6 @@ export async function POST(request: Request) {
     const owner = config.CALENDAR_BACKGROUND_OWNER_ID;
     if (owner && suggestionsAvailable(owner)) {
       await refreshWorkspaceSuggestions(owner);
-      await refreshGmailSuggestions(owner);
     }
     return Response.json(
       { ok: true },

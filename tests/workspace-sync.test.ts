@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import * as membershipMode from '../lib/membership-mode';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -48,6 +49,7 @@ function workspaceStore(workspace: Workspace, race: (attempt: number, stored: Wo
     './actions': { applyAction },
     './validation': { InputError, object, text },
     './scheduler': { plan, localDay },
+    './membership-mode': membershipMode,
     './capture-status': { normalizeCaptureStatus },
     './calendar-store': { calendarConfig: () => ({}), calendarFlags: async () => ({}) },
     './openai-connection': { hasOpenAIConnection: async () => false },

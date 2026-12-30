@@ -3,6 +3,115 @@ import XCTest
 
 final class FollowthroughMacUITests: XCTestCase {
 
+    @MainActor private func membershipApplication() async throws -> XCUIApplication {
+        continueAfterFailure = false
+        let server = "http://127.0.0.1:4578"
+        guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/limit")!),
+              let session = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (session["ownerId"] as? String)?.hasPrefix("mac-membership-") == true else {
+            throw XCTSkip("Start native/Scripts/serve-mac-membership.py first.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-server", server, "-ApplePersistenceIgnoreState", "YES",
+                               "-followthrough.menuBar.visible", "YES"]
+        app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = data.base64EncodedString()
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "membership-" + UUID().uuidString
+        app.launchEnvironment["FOLLOWTHROUGH_MEMBERSHIP_PREVIEW"] = "1"
+        return app
+    }
+
+    @MainActor func testMacFoundingOffer() async throws {
+        let app = try await membershipApplication()
+        app.launch()
+        defer { app.terminate() }
+
+        let annual = app.buttons["membershipPlan-annual"]
+        XCTAssertTrue(annual.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Unlimited AI task captures"].exists)
+        XCTAssertTrue(app.staticTexts["Renews at $59.99 a year until canceled."].exists)
+        let lifetime = app.buttons["membershipPlan-lifetime"]
+        XCTAssertTrue(lifetime.label.contains("$199"), lifetime.debugDescription)
+        XCTAssertTrue(lifetime.label.contains("one time"), lifetime.debugDescription)
+        XCTAssertFalse(lifetime.label.contains("100"), lifetime.debugDescription)
+        XCTAssertTrue(app.buttons["membershipPlan-monthly"].exists)
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.exists)
+        app.activate()
+        XCTAssertTrue(annual.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(lifetime.isHittable)
+        let attachment = XCTAttachment(screenshot: sheet.screenshot())
+        attachment.name = "Mac membership founding"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor func testMacMembershipAndLifetime() async throws {
+        let app = try await membershipApplication()
+        let interruption = addUIInterruptionMonitor(withDescription: "Stop if the preview is obscured") { _ in
+            XCTFail("An unexpected dialog interrupted the membership preview.")
+            return true
+        }
+        defer { removeUIInterruptionMonitor(interruption) }
+        app.launch()
+        defer { app.terminate() }
+
+        func click(_ name: String) {
+            let button = app.descendants(matching: .any)[name].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 6), "Missing " + name + " " + app.debugDescription)
+            XCTAssertEqual(app.state, .runningForeground)
+            button.click()
+        }
+
+        let annual = app.buttons["membershipPlan-annual"]
+        XCTAssertTrue(annual.waitForExistence(timeout: 15), app.debugDescription)
+        record(app, "Mac membership plans")
+        click("membershipPlan-monthly")
+        XCTAssertTrue(app.staticTexts["Renews at $6.99 a month until canceled."].exists)
+        click("membershipPlan-lifetime")
+        XCTAssertTrue(app.staticTexts["One payment of $199. No recurring charges."].exists)
+        record(app, "Mac membership lifetime")
+        click("membershipPurchase")
+        XCTAssertTrue(app.buttons["membershipConfirmPreview"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "value CONTAINS[c] %@", "first 100")).firstMatch.exists)
+        click("membershipConfirmPreview")
+        XCTAssertTrue(app.staticTexts["Lifetime Pro"].waitForExistence(timeout: 7))
+        record(app, "Mac membership lifetime active")
+        click("membershipDone")
+        click("Trial ending")
+        XCTAssertTrue(app.buttons["membershipNotice"].waitForExistence(timeout: 7))
+        click("membershipNotice")
+        XCTAssertTrue(app.staticTexts["3 days of Pro left"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["Lock Screen"].exists)
+        XCTAssertFalse(app.staticTexts["Control Center"].exists)
+        record(app, "Mac membership trial")
+        click("membershipDone")
+        click("Day 31")
+        XCTAssertTrue(app.buttons["membershipNotice"].waitForExistence(timeout: 6))
+        click("membershipNotice")
+        XCTAssertTrue(app.staticTexts["0 of 7"].waitForExistence(timeout: 6))
+        record(app, "Mac membership free")
+        click("membershipSeePro")
+        click("membershipRestore")
+        XCTAssertTrue(app.staticTexts["Restore the last plan you tried in this preview."].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["App Store purchase preview"].exists)
+        click("membershipConfirmPreview")
+        XCTAssertTrue(app.staticTexts["Lifetime Pro"].waitForExistence(timeout: 6))
+        click("membershipDone")
+        click("8th capture")
+        let input = app.textFields["menuBarCaptureInput"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(app.state, .runningForeground)
+        input.typeText("Send Alex the cut by Friday")
+        click("menuBarCaptureSubmit")
+        XCTAssertTrue(app.staticTexts["Saved as a basic task"].waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Send Alex the cut by Friday"].firstMatch.exists)
+        click("menuBarCaptureAnother")
+        click("menuBarHandoff")
+        click("handoffSeePro")
+        XCTAssertTrue(app.staticTexts["Hand off another task"].firstMatch.waitForExistence(timeout: 6))
+        click("membershipDone")
+    }
+
     @MainActor func testMenuBarUpNextHidesDistantTaskOutsideWorkHours() async throws {
         continueAfterFailure = false
         let (app, _) = try await menuBarCaptureApplication(mode: "late-night")

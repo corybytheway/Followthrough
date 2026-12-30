@@ -10,7 +10,6 @@ import {
   normalizedAction,
   suggestionScore,
 } from './suggestion-engine';
-import { hasExistingSuggestionProjects } from './suggestion-model';
 import { acceptedSuggestionDraft, easierStartSteps } from './suggestion-acceptance';
 import { splitSuggestionCandidate, partitionSuggestionDrafts } from './suggestion-groups';
 import type {
@@ -99,13 +98,17 @@ export async function readSuggestions(owner: string): Promise<SuggestionState> {
   )
     .bind(owner)
     .first<{ payload: string }>();
-  return row
-    ? unseal<SuggestionState>(
+  const state = row
+    ? await unseal<SuggestionState>(
         row.payload,
         encryptionKey(),
         `suggestions:${owner}`,
       )
     : emptyState();
+  // Scrub legacy mail before display, acceptance, exports or AI title refresh.
+  // Accepted tasks are stored in the workspace and are independent of this queue.
+  clearGmailSuggestions(state);
+  return state;
 }
 export async function saveSuggestions(owner: string, state: SuggestionState, lease: string) {
   const now = Date.now(),
@@ -117,6 +120,7 @@ export async function saveSuggestions(owner: string, state: SuggestionState, lea
         (item.state === 'pending' ? 30 : 90) * DAY,
     )
     .slice(-250);
+  clearGmailSuggestions(state);
   const payload = await seal(state, encryptionKey(), `suggestions:${owner}`);
   const saved = await env.DB.prepare(
     'INSERT INTO task_suggestion_states (owner_id, payload) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM task_suggestion_locks WHERE owner_id = ? AND token = ? AND expires_at > ?) ON CONFLICT(owner_id) DO UPDATE SET payload = excluded.payload',
@@ -245,10 +249,14 @@ export async function mergeCandidates(
     } else state.items.push(next);
   }
 }
+async function suggestionAccess(owner: string) {
+  if ((calendarConfig().FT_MEMBERSHIP_ENABLED !== 'true' && calendarConfig().FT_TESTFLIGHT_MEMBERSHIPS !== 'true')) return true;
+  return (await import('./membership-policy')).allowSmartSuggestions(owner);
+}
 export async function suggestionResponse(
   owner: string,
 ): Promise<SuggestionResponse> {
-  if (!suggestionsAvailable(owner))
+  if (!suggestionsAvailable(owner) || !(await suggestionAccess(owner)))
     return {
       suggestions: [],
       status: {
@@ -264,7 +272,6 @@ export async function suggestionResponse(
       },
     };
   const state = await readSuggestions(owner),
-    { connection, credentials } = await readCalendar(owner),
     { workspace } = await readWorkspace(owner);
   const suppressed = await suppressedIds(
     owner,
@@ -275,25 +282,12 @@ export async function suggestionResponse(
   const active = workspace.tasks.filter(
     (t) => !t.deletedAt && !['done', 'archived'].includes(t.status),
   );
-  const accounts = connectedGoogleAccounts(connection, credentials);
-  const googleAccounts = accounts.map((account) => {
-    const review = gmailReviewFor(state, account.email, accounts[0]?.email);
-    return { id: account.id, email: account.email, gmailEnabled: review.enabled && !!account.secret.scopes?.includes('https://www.googleapis.com/auth/gmail.readonly'), lastChecked: review.lastChecked, error: review.error, queued: review.queue.length };
-  });
-  const enabledAccounts = new Set(googleAccounts.filter((account) => account.gmailEnabled).map((account) => account.id));
-  const gmailEnabled = enabledAccounts.size > 0;
   const items = state.items
     .filter(
       (item) =>
         item.state === 'pending' &&
         !suppressed.has(item.id) &&
-        Date.now() - Date.parse(item.createdAt) < 30 * 86_400_000 &&
-        (item.kind !== 'gmail' || enabledAccounts.has((item.source.account || state.gmailAccount || '').toLowerCase())),
-    )
-    .filter(
-      (item) =>
-        item.kind !== 'gmail' ||
-        hasExistingSuggestionProjects(item, workspace.projects),
+        Date.now() - Date.parse(item.createdAt) < 30 * 86_400_000,
     )
     .filter((item) =>
       item.targetTaskId
@@ -329,20 +323,22 @@ export async function suggestionResponse(
     suggestions: items,
     status: {
       available: true,
-      gmailEnabled,
-      googleConnected: accounts.length > 0,
-      googleAccount: accounts[0]?.email || '',
-      googleAccounts,
-      lastChecked: googleAccounts.map((account) => account.lastChecked).filter((checked): checked is string => !!checked).sort().at(-1) || null,
+      // Older native clients still decode these fields.
+      gmailEnabled: false,
+      googleConnected: false,
+      googleAccount: '',
+      googleAccounts: [],
+      lastChecked: null,
       checking: false,
-      error: googleAccounts.filter((account) => account.gmailEnabled && account.error).map((account) => `${account.email}: ${account.error}`).join(' ') || null,
-      queued: googleAccounts.reduce((sum, account) => sum + account.queued, 0),
+      error: null,
+      queued: 0,
       feedbackCount: Object.keys(state.feedback).length,
     },
   };
 }
 export async function refreshWorkspaceSuggestions(owner: string) {
   requireSuggestions(owner);
+  if (!(await suggestionAccess(owner))) return;
   await withSuggestionLock(owner, async (lease) => {
     const state = await readSuggestions(owner),
       { workspace } = await readWorkspace(owner);
@@ -352,7 +348,7 @@ export async function refreshWorkspaceSuggestions(owner: string) {
       );
     state.items = state.items.filter(
       (item) =>
-        item.kind === 'gmail' || item.state !== 'pending' || live.has(item.id),
+        item.state !== 'pending' || live.has(item.id),
     );
     await mergeCandidates(owner, state, candidates);
     // Upgrade already-pending cards without rerunning AI or touching tasks.
@@ -376,6 +372,9 @@ export async function suggestionAction(owner: string, raw: unknown) {
   requireSuggestions(owner);
   const input = object(raw),
     action = text(input.action, 'Action', 40, true);
+  // Privacy controls stay available while automatic suggestions are paused.
+  if (action !== 'disable_gmail' && action !== 'reset_feedback' && !(await suggestionAccess(owner)))
+    throw Object.assign(new InputError('Task suggestions are paused on Free.'), { status: 403 });
   await withSuggestionLock(owner, async (lease) => {
     const state = await readSuggestions(owner);
     if (action === 'disable_gmail') {
@@ -452,29 +451,6 @@ export async function suggestionAction(owner: string, raw: unknown) {
         item.source = { kind: item.source.kind, label: item.source.label };
       } else if (action === 'accept') {
         if (
-          item.kind === 'gmail' &&
-          !hasExistingSuggestionProjects(item, workspace.projects)
-        )
-          throw Object.assign(
-            new InputError(
-              'This email no longer matches an existing project. Refresh suggestions.',
-            ),
-            { status: 409 },
-          );
-        const { connection: calendar, credentials: secrets } = await readCalendar(owner);
-        const accounts = connectedGoogleAccounts(calendar, secrets);
-        const gmailAccount = accounts.find((account) => account.id === (item.source.account || state.gmailAccount || accounts[0]?.email || '').toLowerCase());
-        if (
-          item.kind === 'gmail' &&
-          (!gmailAccount || !gmailReviewFor(state, gmailAccount.email, accounts[0]?.email).enabled || !gmailAccount.secret.scopes?.includes('https://www.googleapis.com/auth/gmail.readonly') || !suggestionsAvailable(owner))
-        )
-          throw Object.assign(
-            new InputError(
-              'Gmail suggestions are turned off. Refresh suggestions.',
-            ),
-            { status: 409 },
-          );
-        if (
           !Array.isArray(input.drafts) ||
           input.drafts.length !== item.drafts.length
         )
@@ -497,13 +473,6 @@ export async function suggestionAction(owner: string, raw: unknown) {
             blockedByTaskIndexes: item.drafts[index].blockedByTaskIndexes,
           } satisfies SuggestionDraft, item.drafts[index], { insertAsStep: !!item.targetTaskId });
         });
-        if (
-          item.kind === 'gmail' &&
-          !hasExistingSuggestionProjects({ drafts }, workspace.projects)
-        )
-          throw new InputError(
-            'Gmail suggestions must belong to an existing project.',
-          );
         let mutation: Record<string, unknown>;
         if (item.targetTaskId) {
           const target = workspace.tasks.find(

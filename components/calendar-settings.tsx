@@ -167,10 +167,10 @@ export default function CalendarSettings() {
             <div className="calendar-provider-heading">
               <h3>Google Calendar</h3>
               <span className="status-label">
-                {status.googleConnected ? 'Connected' : 'Not connected'}
+                {status.googleAccounts?.some(account => account.needsReconnect) ? 'Reconnect needed' : status.googleConnected ? 'Connected' : 'Not connected'}
               </span>
             </div>
-            {!status.googleConnected && (
+            {!status.googleAccounts?.length && (
               <>
                 <Button
                   disabled={
@@ -356,9 +356,14 @@ export default function CalendarSettings() {
             )}
             {(status.googleAccounts || []).map((account) => (
               <div className="google-account-row" key={account.id}>
-                <span className="google-account-email">{account.email}</span>
+                <span className="google-account-email">
+                  {account.email}
+                  {account.needsReconnect && (
+                    <span className="small-note"> · Reconnect to resume sync with Calendar-only access. Your calendar choices are saved.</span>
+                  )}
+                </span>
                 <div className="calendar-actions">
-                  <Button variant="outline" disabled={working} onClick={() => void run(() => action({ action: 'connect_google', accountId: account.id }), '')}>Reconnect</Button>
+                  <Button variant="outline" disabled={working} onClick={() => void run(() => action({ action: 'connect_google', accountId: account.id }), '')}>{account.needsReconnect ? 'Reconnect Google Calendar' : 'Reconnect'}</Button>
                   <Button variant="outline" disabled={working} onClick={() => void run(() => action({ action: 'disconnect_google', accountId: account.id }), 'Google account disconnected.')}>Disconnect</Button>
                 </div>
               </div>

@@ -10,6 +10,7 @@ import {
 } from '../lib/calendar-security';
 import { expandedIcloudBusy, appleFetch } from '../lib/icloud-calendar';
 import {
+  GOOGLE_SCOPES,
   googleBusy,
   reconcileGoogle,
   googleCalendars,
@@ -845,4 +846,15 @@ void test('legacy moved-event recovery requires exact generated ID and descripti
     /already in use/,
   );
   assert.equal(patches, 1);
+});
+
+void test('Google Calendar asks only for availability and owned event permissions', () => {
+  const availability = [
+    'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+    'https://www.googleapis.com/auth/calendar.events.freebusy',
+  ];
+  assert.deepEqual(GOOGLE_SCOPES, [
+    ...availability,
+    'https://www.googleapis.com/auth/calendar.events.owned',
+  ]);
 });

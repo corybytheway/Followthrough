@@ -10,7 +10,10 @@ import Security
     var workspace: Workspace?
     var suggestions: SuggestionResponse?
     var suggestionsError: String?
-    var suggestionSyncError: String? { suggestionsError ?? suggestions?.status.error }
+    var suggestionSyncError: String? {
+        // Older servers included Gmail review failures in the suggestion status.
+        suggestionsError ?? (suggestions?.status.gmailEnabled == true ? nil : suggestions?.status.error)
+    }
     var suggestionsConnected = false
     var updatingSuggestions = false
     private(set) var suggestionAcceptanceFeedback: [String: SuggestionAcceptanceFeedback] = [:]
@@ -35,6 +38,12 @@ import Security
     var selectedTask: FTTask?
     var taskConflict: TaskSyncConflict?
     var selectedSection = "today"
+    var showMembership = false
+    let purchases = StorePurchases()
+    var proOfferReason: ProOfferReason?
+    #if DEBUG && os(iOS)
+    var showProPreview = ProcessInfo.processInfo.arguments.contains("--preview-pro-offer")
+    #endif
     private(set) var sectionReselectionIDs: [String: UUID] = [:]
     var lastSynced: Date?
     private var blockingMutationID: String?
@@ -189,11 +198,13 @@ import Security
               let plain = try? AES.GCM.open(box, using: key, authenticating: Data(identity.utf8)),
               let cache = try? JSONDecoder().decode(CachedSuggestions.self, from: plain), cache.identity == identity else { return nil }
         var response = cache.response
-        response.suggestions.removeAll { $0.expired() }
+        response.suggestions.removeAll { $0.kind == "gmail" || $0.expired() }
         if response.suggestions.count != cache.response.suggestions.count { saveSuggestionCache(response) }
         return response
     }
     private func saveSuggestionCache(_ response: SuggestionResponse) {
+        var response = response
+        response.suggestions.removeAll { $0.kind == "gmail" }
         guard let key = suggestionCacheKey,
               let data = try? JSONEncoder().encode(CachedSuggestions(identity: identity, response: response)),
               let sealed = try? AES.GCM.seal(data, using: key, authenticating: Data(identity.utf8)).combined else { return }
@@ -336,6 +347,35 @@ import Security
         try SharedStorage.bind(identity)
         publishWatchWorkspace()
     }
+    var purchaseWorkspace: String? {
+        guard connected, !authorizing, session != nil,
+              (try? client.baseURL.absoluteString) == APIClient.liveServer,
+              Bundle.main.bundleIdentifier == "com.ethos.followthrough" else { return nil }
+        return watchWorkspaceID
+    }
+    // Show a retry screen only while the verified sandbox app is waiting for
+    // its own projection. Once present, both stores use the same membership UI.
+    var sandboxMembership: Bool {
+        purchases.sandbox && purchaseWorkspace != nil && workspace?.membership?.sandbox != true
+    }
+
+    func purchaseRequest(_ action: String, workspaceID: String, attemptID: UUID? = nil,
+                         signedTransaction: String? = nil, signedAppTransaction: String? = nil,
+                         verifiedStore: PurchaseEnvironment? = nil) async throws -> PurchaseReply {
+        guard purchaseWorkspace == workspaceID else { throw StorePurchaseError.accountChanged }
+        guard let target = verifiedStore ?? purchases.environment else { throw StorePurchaseError.wrongStore }
+        var body: [String: JSONValue] = [
+            "action": .string(action), "expectedEnvironment": .string(target.rawValue)
+        ]
+        if let attemptID { body["attemptId"] = .string(attemptID.uuidString) }
+        if let signedTransaction { body["signedTransaction"] = .string(signedTransaction) }
+        if let signedAppTransaction { body["signedAppTransaction"] = .string(signedAppTransaction) }
+        let reply: PurchaseReply = try await authorized("api/native/purchases", method: "POST", body: body)
+        guard purchaseWorkspace == workspaceID else { throw StorePurchaseError.accountChanged }
+        guard reply.environment == target.rawValue else { throw StorePurchaseError.wrongStore }
+        return reply
+    }
+
     private func access(forceRefresh: Bool = false) async throws -> String {
         guard var value = session else { throw APIError.response(401, "Connect your workspace first.") }
         if forceRefresh || value.expiresAt < Date().timeIntervalSince1970 * 1000 + 60_000 {
@@ -877,6 +917,7 @@ import Security
 
     private func controlCapturePreview() -> ControlCapturePreview? {
         guard let workspace, let workspaceID = watchWorkspaceID,
+              workspace.membership?.widgetAccess.allowsQuickEntry(at: .now) != false,
               let task = upNextWorkspace?.nextScheduledTask(), task.active,
               !pending.contains(where: { $0.body["id"] == .string(task.id) }) else { return nil }
 
@@ -887,7 +928,8 @@ import Security
 
         return ControlCapturePreview(
             target: ControlCaptureTarget(workspaceID: workspaceID, taskID: task.id, updatedAt: task.updatedAt),
-            title: task.title, projectLabel: workspace.project(task.projectId)?.label, actions: actions
+            title: task.title, projectLabel: workspace.project(task.projectId)?.label, actions: actions,
+            accessEndsAt: workspace.membership?.accessEnd
         )
     }
     #endif
@@ -1043,12 +1085,15 @@ import Security
         Keychain.remove(server); session = nil; connected = false; clearLocalData(); updateWidget()
     }
     private func clearLocalData() {
+        purchases.reset()
         suggestions = nil; suggestionsError = nil; suggestionsConnected = false
         suggestionAcceptanceFeedback = [:]
         lastSuggestionRevision = nil
         try? FileManager.default.removeItem(at: suggestionCacheURL)
         workspace = nil; pending = []; error = nil; blockingMutationID = nil; completionFeedback = [:]
         acceptedWatchActions = []
+        showMembership = false
+        proOfferReason = nil
         selectedSection = "today"; selectedTask = nil; taskConflict = nil; captureFocused = false; captureText = ""; captureReceipt = nil
         pendingTaskID = nil
         photoCaptures = []; photoReviewPresented = false; reviewingPhotoID = nil; photoSaveReceipt = nil; photoReviewError = nil
@@ -1245,6 +1290,13 @@ import Security
         WidgetCenter.shared.reloadAllTimelines()
         publishWatchWorkspace()
     }
+    func forwardingSettings(_ action: String?, sender: String, code: String) async throws -> ForwardingState {
+        guard let action else { return try await authorized("api/native/email-forwarding") }
+        var fields: [String: JSONValue] = ["action": .string(action), "sender": .string(sender)]
+        if action == "verify" { fields["code"] = .string(code) }
+        return try await authorized("api/native/email-forwarding", method: "POST", body: fields)
+    }
+
     func calendars() async throws -> NativeCalendarStatus { try await authorized("api/native/calendars") }
     func saveCalendars(_ fields: [String: JSONValue]) async throws -> NativeCalendarStatus {
         struct Response: Decodable, Sendable { var status: NativeCalendarStatus }
@@ -1317,6 +1369,7 @@ import Security
     }
     func open(_ url: URL) {
         if url.host == "auth" { Task { await completeSignIn(url) }; return }
+        if url.host == "membership", workspace?.membership != nil || sandboxMembership { showMembership = true; return }
         if url.host == "capture" { focusCapture() }
         let id = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name == "task"})?.value ?? (url.host == "task" ? url.lastPathComponent : nil)
         if url.host == "next-up" {
@@ -1330,7 +1383,8 @@ import Security
         guard selectedTask == nil, !photoReviewPresented else { return }
         pendingTaskID = nil
         dismissCaptureFocus()
-        if let taskID, let task = presentationWorkspace?.tasks.first(where: { $0.id == taskID && $0.active }) {
+        if workspace?.membership?.widgetAccess.allowsDetails(at: .now) != false,
+           let taskID, let task = presentationWorkspace?.tasks.first(where: { $0.id == taskID && $0.active }) {
             selectedTask = task
         } else {
             showToday()

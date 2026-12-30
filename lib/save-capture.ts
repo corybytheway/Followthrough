@@ -37,7 +37,7 @@ export async function saveNaturalLanguageCapture(
     if (!captures || email) {
       const config = await openAIConnection(ownerId);
       const drafts = await prepareCaptureDrafts(
-        source, current.workspace, config.key, config.model, ownerId, context,
+        source, current.workspace, config.key, config.model, ownerId, context, captureGroupId,
       );
       captures = await Promise.all(
         drafts.map(async (task, index) => ({
