@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import { bindInstallation, currentSession, sessionStore, storeAllowed } from './native-store';
 import { membershipRPC, membershipServer } from './membership';
 import { InputError } from './validation';
 
@@ -26,29 +27,33 @@ export async function purchaseRequest(
   input: Record<string, unknown>,
   request: typeof fetch = fetch,
 ) {
-  const store = env.FT_APP_STORE_ENVIRONMENT;
-  if (store !== 'Sandbox' && store !== 'Production') unavailable();
-  // A build can refuse a mismatched deployment, never select another pool.
-  if (
-    input.expectedEnvironment !== undefined &&
-    input.expectedEnvironment !== store
-  )
-    unavailable();
-  if (store === 'Production' && env.FT_MEMBERSHIP_ENABLED !== 'true')
-    unavailable();
   const { action, attemptId, signedTransaction, signedAppTransaction } = input;
-  if (action === 'testflight') {
-    if (!testingEnabled(env) || input.expectedEnvironment !== 'Sandbox')
-      unavailable();
+  const dual = env.FT_APP_STORE_ENVIRONMENT === 'Dual';
+  const installation = action === 'testflight' || action === 'installation';
+  // A signed installation selects the pool for this native session. Pending
+  // payments can be delivered independently, but the matching Apple verifier
+  // has to validate every transaction before it can change either projection.
+  const signedProof = installation || action === 'verify';
+  const store = dual
+    ? (signedProof ? input.expectedEnvironment : sessionStore(env, ownerId))
+    : env.FT_APP_STORE_ENVIRONMENT;
+  if (store !== 'Sandbox' && store !== 'Production') unavailable();
+  if (dual && !currentSession(ownerId)) unavailable();
+  if ((dual || store === 'Production') && !storeAllowed(env, store)) unavailable();
+  if ((dual || input.expectedEnvironment !== undefined) && input.expectedEnvironment !== store)
+    unavailable();
+  if (installation) {
+    if ((action === 'testflight' ? 'Sandbox' : 'Production') !== store ||
+        input.expectedEnvironment !== store || !storeAllowed(env, store)) unavailable();
     if (
       typeof signedAppTransaction !== 'string' ||
       signedAppTransaction.length > 96_000 ||
       !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(signedAppTransaction)
     )
-      throw new InputError('Provide a signed sandbox app transaction.');
+      throw new InputError('Provide a signed Apple app transaction.');
     const { origin, headers } = membershipServer(env);
     const response = await request(
-      new URL('/functions/v1/app-store/app/sandbox', origin),
+      new URL('/functions/v1/app-store/app/' + store.toLowerCase(), origin),
       {
         method: 'POST',
         headers,
@@ -58,7 +63,7 @@ export async function purchaseRequest(
       },
     ).catch(unavailable);
     if (response.status === 400)
-      throw new InputError('Could not verify this sandbox installation.');
+      throw new InputError('Could not verify this installation.');
     if (!response.ok) unavailable();
     const proof = (await response.json()) as {
       status?: string;
@@ -67,6 +72,7 @@ export async function purchaseRequest(
     if (proof.status !== 'verified' || typeof proof.issuedAt !== 'number')
       unavailable();
     if (
+      store === 'Sandbox' &&
       !(await enrollTester(env, ownerId, signedAppTransaction, proof.issuedAt))
     )
       throw Object.assign(
@@ -75,9 +81,18 @@ export async function purchaseRequest(
         ),
         { status: 409 },
       );
+    if ((dual || currentSession(ownerId)) &&
+        !(await bindInstallation(env, ownerId, store, proof.issuedAt))) unavailable();
     return { status: 'verified', environment: store };
   }
-  if (action === 'verify') {
+  const restoring = action === 'restoreLifetime';
+  if (restoring || action === 'verify') {
+    if (restoring) {
+      if (sessionStore(env, ownerId) !== store) unavailable();
+      if (typeof signedAppTransaction !== 'string' || signedAppTransaction.length > 96_000 ||
+          !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(signedAppTransaction))
+        throw new InputError('Provide a signed Apple app transaction.');
+    }
     if (
       typeof signedTransaction !== 'string' ||
       signedTransaction.length > 96_000 ||
@@ -94,7 +109,9 @@ export async function purchaseRequest(
       headers,
       redirect: 'error',
       signal: AbortSignal.timeout(10_000),
-      body: JSON.stringify({ ownerId, signedTransaction }),
+      body: JSON.stringify({ ownerId, signedTransaction,
+        ...(restoring ? { restoreLifetime: true, signedAppTransaction } : {}),
+      }),
     }).catch(unavailable);
     if (result.status === 400)
       throw new InputError('Apple could not verify this purchase.');
@@ -139,7 +156,7 @@ export async function purchaseRequest(
   // A signed transaction can always be delivered. Never open a sandbox
   // payment sheet until this workspace can actually use the test purchase.
   if (
-    testingEnabled(env) &&
+    store === 'Sandbox' && testingEnabled(env) &&
     action !== 'cancel' &&
     (await membershipMode(env, ownerId)) !== 'Sandbox'
   )

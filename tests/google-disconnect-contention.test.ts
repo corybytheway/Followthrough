@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import * as nativeStore from '../lib/native-store';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -113,7 +114,7 @@ function fixture(providers: {
   };
   type Route = { POST: (request: Request) => Promise<Response> };
   const route = load<Route>('../app/api/calendars/route.ts', dependencies);
-  const nativeRoute = load<Route>('../app/api/native/calendars/route.ts', { '../../calendars/route': route });
+  const nativeRoute = load<Route>('../app/api/native/calendars/route.ts', { '@/lib/native-store': nativeStore, '../../calendars/route': route });
   const suggestionRoute = load<Route>('../app/api/suggestions/route.ts', dependencies);
   const callback = load<{ GET: (request: Request) => Promise<Response> }>('../app/api/calendars/google/callback/route.ts', dependencies);
   return { database, owner, retained, calendar, workspace, suggestions, route, nativeRoute, suggestionRoute, sync, callback, config: workers.env,

@@ -1,0 +1,57 @@
+diff --git a/native-api.mjs b/native-api.mjs
+index f6fb623262ecaf236d3abd3363286569d6e6dc17..9612d5eca7fc820ac32dd618a47abf6ebdcd6699 100644
+--- a/native-api.mjs
++++ b/native-api.mjs
+@@ -5,6 +5,7 @@ const ROUTES = new Map([
+   ['/api/native/workspace', new Set(['GET', 'POST'])],
+   ['/api/native/inbox', new Set(['POST'])],
+   ['/api/native/capture', new Set(['POST'])],
++  ['/api/native/delete-account', new Set(['POST'])],
+   ['/api/native/purchases', new Set(['POST'])],
+   ['/api/native/handoff', new Set(['POST'])],
+   ['/api/native/email-forwarding', new Set(['GET', 'POST'])],
+@@ -31,6 +32,8 @@ export async function relayNativeAPI(request, env) {
+     return fail('Reconnect this device to your Followthrough workspace.', 401);
+   if (!env.FOLLOWTHROUGH_GATEWAY_TOKEN) return fail('Native connection is not configured.', 503);
+   const headers = new Headers({ Accept: 'application/json' });
++  const store = request.headers.get('X-Followthrough-Store');
++  if (store === 'Sandbox' || store === 'Production') headers.set('X-Followthrough-Store', store);
+   if (authorization) headers.set('Authorization', authorization);
+   headers.set('OAI-Sites-Authorization', `Bearer ${env.FOLLOWTHROUGH_GATEWAY_TOKEN}`);
+   let body;
+diff --git a/tests/native-api.test.mjs b/tests/native-api.test.mjs
+index e2c28cdee64ed11204697803889c6a8d3d0ce12a..ba4afac14e4cff2473d2d83def39359ca204ae6d 100644
+--- a/tests/native-api.test.mjs
++++ b/tests/native-api.test.mjs
+@@ -246,3 +246,31 @@ test('email forwarding requires a device, strips client identity and permits onl
+   }
+   assert.equal(calls, 2);
+ });
++
++test('account deletion passes only the device bearer and a known store, never browser credentials', async t => {
++  let calls = 0;
++  t.mock.method(globalThis, 'fetch', async (url, options) => {
++    calls++;
++    assert.equal(String(url), 'https://followthrough.link/api/native/delete-account');
++    assert.equal(options.headers.get('Authorization'), bearer);
++    assert.equal(options.headers.get('Cookie'), null);
++    assert.equal(options.headers.get('X-Followthrough-Store'), 'Sandbox');
++    assert.equal(options.headers.get('X-Owner'), null);
++    assert.equal(options.method, 'POST');
++    return Response.json({ok: true});
++  });
++  {
++    const path = '/api/native/delete-account';
++    const value = request(path, 'POST', {});
++    assert.equal((await worker.fetch(request(path), env)).status, 405);
++    assert.equal((await worker.fetch(request(path + '?owner=other', 'POST', {}), env)).status, 404);
++    value.headers.delete('Authorization');
++    assert.equal((await worker.fetch(value, env)).status, 401);
++    value.headers.set('Authorization', bearer);
++    value.headers.set('Cookie', 'ignore');
++    value.headers.set('X-Owner', 'other');
++    value.headers.set('X-Followthrough-Store','Sandbox');
++    assert.equal((await worker.fetch(value,env)).status, 200);
++  }
++  assert.equal(calls, 1);
++});

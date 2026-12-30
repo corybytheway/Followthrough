@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import { nativeStoreRoute } from '@/lib/native-store';
 import { env } from 'cloudflare:workers';
 import { requireOwner, jsonBody, fail } from '@/lib/http';
 import { mutate, snapshot } from '@/lib/store';
@@ -7,7 +8,9 @@ import { integer, object } from '@/lib/validation';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'no-store' };
 
-export async function GET(request: Request) {
+export const GET = nativeStoreRoute(handleGET);
+
+async function handleGET(request: Request) {
   try {
     const state = await snapshot(await requireOwner(request));
     return Response.json({ ...state, supportsChangeWait: true }, { headers });
@@ -40,7 +43,9 @@ async function waitForChange(
   return revision;
 }
 
-export async function POST(request: Request) {
+export const POST = nativeStoreRoute(handlePOST);
+
+async function handlePOST(request: Request) {
   try {
     const owner = await requireOwner(request, true);
     const body = object(await jsonBody(request));

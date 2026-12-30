@@ -1,2 +1,4 @@
 // Created by Cory McCabe
-export { POST } from '../../capture/route';
+import { nativeStoreRoute } from '@/lib/native-store';
+import { POST as handlePOST } from '../../capture/route';
+export const POST = nativeStoreRoute(handlePOST);

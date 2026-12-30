@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import { currentSession, sessionStore, storeAllowed } from './native-store';
 // Public rollout and pre-release testing are independent. Only enroll accounts
 // the server has verified. A client flag, User-Agent or receipt URL isn't proof.
 export type MembershipMode = 'Production' | 'Sandbox';
@@ -10,17 +11,19 @@ export type MembershipFlags = {
 };
 
 export function testingEnabled(env: MembershipFlags) {
-  return (
-    env.FT_MEMBERSHIP_ENABLED !== 'true' &&
-    env.FT_APP_STORE_ENVIRONMENT === 'Sandbox' &&
-    env.FT_TESTFLIGHT_MEMBERSHIPS === 'true'
-  );
+  return storeAllowed(env, 'Sandbox');
 }
 
 export async function membershipMode(
   env: MembershipFlags,
   owner: string,
 ): Promise<MembershipMode | undefined> {
+  if (env.FT_APP_STORE_ENVIRONMENT === 'Dual') {
+    if (currentSession(owner)) return sessionStore(env, owner);
+    // Server work and the web follow public entitlements after launch.
+    // Before launch, preserve the existing verified beta on web and mail.
+    if (storeAllowed(env, 'Production')) return 'Production';
+  }
   if (env.FT_MEMBERSHIP_ENABLED === 'true') return 'Production';
   if (!testingEnabled(env) || !env.DB) return;
   const admitted = await env.DB.prepare(

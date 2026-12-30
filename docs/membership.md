@@ -2,7 +2,7 @@
 
 # Followthrough membership and trial
 
-Public trials, enforcement and production checkout are off. Planner version 242 enables membership testing for accounts with a verified Apple sandbox installation. An enrolled account uses its test plan across iPhone, Mac, the web planner and background services. Its tasks, calendars and forwarding rules remain real. Supabase keeps [test trial dates and usage](../supabase/migrations/20261230062147_testflight_memberships.sql) separate from [production purchases](app-store-purchases.md), trials, quotas and Lifetime inventory.
+Public trials, enforcement and production checkout are off. Planner version 246 supports membership testing for accounts with a verified Apple sandbox installation. An enrolled account uses its test plan across iPhone, Mac, the web planner and background services. Its tasks, calendars and forwarding rules remain real. Supabase keeps [test trial dates and usage](../supabase/migrations/20261230062147_testflight_memberships.sql) separate from [production purchases](app-store-purchases.md), trials, quotas and Lifetime inventory.
 
 **Free includes seven AI captures per week** after the 30-day Pro trial. Each successful AI prompt counts once, even when it creates several tasks. The allowance resets Monday at midnight in the saved workspace time zone. After seven prompts, basic capture still saves the user's text. Do This For Me allows one distinct task per day. Retrying the same task is free.
 
@@ -46,10 +46,41 @@ Expiry uses the database clock. Free usage windows follow the saved workspace ti
 
 ## Release and verification
 
+**Public rollout remains disabled.** Planner v246 uses `Sandbox`, `FT_MEMBERSHIP_ENABLED=false` and `FT_TESTFLIGHT_MEMBERSHIPS=true`. TestFlight 55 uses that configuration. Do not switch it to Dual before distributing updated clients. Dual requires a server-verified installation for each native session.
+
 The hosted planner has its own migration history. Its migration `0015_testflight_memberships` combines the local [Pro counter](../drizzle/0011_pro_ai_captures.sql) and [beta enrollment](../drizzle/0012_testflight_memberships.sql) changes. Existing counters are preserved and Pro requests start at zero. The production membership, [weekly allowance](../supabase/migrations/20261229235602_weekly_ai_captures.sql), Apple billing and test membership migrations are applied. Do not replay these against the hosted project.
 
-1. For external testing use `FT_MEMBERSHIP_ENABLED=false`, `FT_TESTFLIGHT_MEMBERSHIPS=true` and `FT_APP_STORE_ENVIRONMENT=Sandbox` together. The worker reuses `FT_SUPABASE_URL` and `FT_SUPABASE_SECRET_KEY`. [Enrollment](../lib/membership-mode.ts) binds a digest of a verified signed app transaction to the authenticated owner for up to 90 days from signing. An unverified account stays outside the rollout.
-2. The planner saves the first qualifying capture time under `firstSandboxCaptureAt` or `firstTrialCaptureAt` according to the server-selected mode. Both markers remain private. A test trial cannot shorten a later production trial. Turning access off never restarts a previously granted trial.
-3. Run `node --import tsx --test tests/*.test.ts`. Use a disposable, migrated PostgreSQL database with Supabase roles for the [membership](../tests/supabase/membership.sql), [billing](../tests/supabase/app-store.sql) and [TestFlight](../tests/supabase/testflight.sql) suites. Each script rolls back.
-4. [Verify sandbox purchases and restores](app-store-purchases.md#sandbox-walkthrough) across devices. Check the web planner, email forwarding and installed iPhone controls across expiry. To suspend the beta set both membership switches to false and clear the store. Preserve existing data and keep signed Apple notifications available.
-5. Public launch is a separate decision. After product approval and verification, switch the three values together to `true`, `false` and `Production` respectively. That configuration serves production checkout only. Testing future sandbox builds at the same time would need a separate test service or explicit support for both environments. Never copy a test payment into production.
+### Staged changes
+
+The hosted planner and relay have separate source histories. Apply these patches to verified copies of the indicated versions. Reconcile any newer upstream changes before deploying.
+
+| Patch | Base | Scope |
+| --- | --- | --- |
+| [Website policies](patches/website-policies-v246.patch) | Planner 246, `6402565025cf38560dccd578de341795931abbfe` | Terms and Privacy pages, support links and the entry to native review sign-in. Apply together with the planner patch. |
+| [Hosted planner](patches/release-planner-v246.patch) | Same planner 246 | Account deletion, native review sign-in, Lifetime recovery, verified store on sessions, D1 migration and tests. |
+| [Actions relay](patches/release-relay-v44.patch) | Relay 44, `4246a28884ceb422da56a23d37a0685329709eaa` | Allow authenticated JSON POST to the deletion endpoint and pass the validated store header. |
+
+1. Check each patch with `git apply --check` on its own repository. The website and planner patches touch distinct files. Use the hosted planner for deployment. It includes the existing account provider, Sign in with Apple revocation and Supabase account deletion paths. The GitHub planner uses the earlier beta identity model.
+2. Keep the existing production and test membership migrations. Apply the Supabase migrations for deleted Lifetime receipts and isolated native review identities before the new verifier. Configure the two review digests as planner secrets. The new D1 fields are nullable `verified_store` and `store_expires` on D1 native sessions. Apply the hosted planner’s `0018_release_controls` once before deploying its worker. GitHub uses [0015_release_controls](../drizzle/0015_release_controls.sql) for its separate D1 history. Never run both on the same database.
+3. Deploy the [Apple verifier](../supabase/functions/app-store/handler.ts), actions relay and planner with the current beta flags unchanged. Preserve the two notification URLs. Keep the signed verification endpoints private to the planner. Never copy a server key into native apps.
+4. Distribute updated TestFlight builds to both platforms. Confirm the relay forwards `X-Followthrough-Store` and the planner rejects unverified or mismatched environments. Older clients omit that header. Keep Sandbox mode until those clients have been replaced.
+5. Validate Dual on an isolated deployment first. Use disposable accounts and no-charge Apple tests. Confirm two sessions on the same account can use opposite stores without sharing trial start dates, usage, receipts or Lifetime inventory. Swap which device runs the beta. Confirm the first save in a sandbox can never start a production trial.
+6. Complete the [App Store checklist](app-store-submission-draft.md#build-selection-and-release-order) and [purchase checks](app-store-purchases.md#sandbox-walkthrough) before enabling production. Public launch requires separate authorization.
+
+| Intended behavior | FT_APP_STORE_ENVIRONMENT | FT_MEMBERSHIP_ENABLED | FT_TESTFLIGHT_MEMBERSHIPS |
+| --- | --- | --- | --- |
+| Current beta, builds 55 and 56 | Sandbox | false | true |
+| New clients in a closed beta, production checkout blocked | Dual | false | true |
+| Public sales with continued TestFlight testing, after approval | Dual | true | true |
+| Public sales only | Production | true | false |
+| Suspend both | empty | false | false |
+
+In Dual mode, native membership follows the store verified for that session. The website and forwarded emails lack a signed device context. Before launch they follow a verified tester’s sandbox plan. Once public memberships are enabled, those services use production access. TestFlight purchases never grant production email forwarding. Session proof expires no later than the session itself. A rejected proof triggers one server-requested refresh on updated clients.
+
+The planner saves separate markers under `firstSandboxCaptureAt` and `firstTrialCaptureAt`. Turning access off never restarts a trial. If a rollout must be stopped, preserve billing records, notifications and app data. Reverting to the prelaunch settings would also remove public access for paying users, so account for them before changing live flags.
+
+### Verification
+
+Run `node --import tsx --test tests/*.test.ts` and `npx tsc --noEmit` in both planners, and `node --test tests/*.test.mjs` in the relay. Use a disposable migrated database for the [membership](../tests/supabase/membership.sql), [billing](../tests/supabase/app-store.sql) and [TestFlight](../tests/supabase/testflight.sql) SQL suites. Run the [local fixture](../native/Scripts/serve-privacy-fixture.py) on loopback for `FollowthroughUITests/testAccountPrivacy`. It simulates a failed deletion followed by success. Never point that test at a real account.
+
+[Apple’s account deletion guidance](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion) informs the Settings flow. Verify deletion with a separate new test account, including Apple authorization revocation, linked sign-ins, local drafts, calendar cleanup and invalidation on other devices. The original service workspace is protected because it supplies shared configuration. Move any customer data or shared credentials off that identity before treating it as a deletable personal account.

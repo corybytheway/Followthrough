@@ -1,10 +1,13 @@
 // Created by Cory McCabe
+import { nativeStoreRoute } from '@/lib/native-store';
 import { env } from 'cloudflare:workers';
 import { requireOwner, jsonBody, fail } from '@/lib/http';
 import { object } from '@/lib/validation';
 import { purchaseRequest } from '@/lib/apple-purchases';
 
-export async function POST(request: Request) {
+export const POST = nativeStoreRoute(handlePOST);
+
+async function handlePOST(request: Request) {
   try {
     const owner = await requireOwner(request, true);
     const reply = await purchaseRequest(
