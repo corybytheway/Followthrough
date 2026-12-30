@@ -834,10 +834,12 @@ final class FollowthroughUITests: XCTestCase {
         // The unfolded Duo presents the app as a label in the Shortcuts sidebar.
         let library = shortcuts.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Followthrough Local")).firstMatch
-        // With accessibility text sizes the app can start below the fold.
+        // On the unfolded Duo a swipe in the middle scrolls the tiles,
+        // leaving the app below the fold at accessibility text sizes.
+        let sidebar = shortcuts.collectionViews["library.sidebar"].firstMatch
         for _ in 0..<4 {
             if library.waitForExistence(timeout: 2) && library.isHittable { break }
-            shortcuts.swipeUp()
+            if sidebar.exists { sidebar.swipeUp(velocity: .fast) } else { shortcuts.swipeUp() }
         }
         XCTAssertTrue(library.waitForExistence(timeout: 15))
         library.tap()
@@ -909,15 +911,27 @@ final class FollowthroughUITests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(frame.minX, dismiss.frame.minX - 2, field)
                 XCTAssertLessThanOrEqual(frame.maxX, open.frame.maxX + 2, field)
             }
-            // A swipe buffer must not leave a button-sized gap at rest.
-            // Accessibility text can extend under the buttons in the scroll view.
             let actions = dismiss.frame.union(open.frame)
-            let lastLine = system.staticTexts[marker].firstMatch.frame
-            if lastLine.maxY <= actions.minY {
-                XCTAssertLessThan(actions.minY - lastLine.maxY, actions.height, "Excess space above the actions")
-            }
             let leading = system.staticTexts["Duration"].firstMatch.frame.minX
             XCTAssertLessThan(leading - actions.minX, actions.height, "Excess space beside task details")
+            let original = system.staticTexts[marker].firstMatch
+            if original.frame.maxY <= actions.minY {
+                XCTAssertLessThan(actions.minY - original.frame.maxY, actions.height, "Excess space above the actions")
+            } else {
+                // The last line can exist below the viewport at large text sizes.
+                // Scroll from inside the card and verify the buttons stay accessible.
+                let start = dismiss.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0))
+                    .withOffset(CGVector(dx: 0, dy: -24))
+                let end = start.withOffset(CGVector(dx: 0, dy: -240))
+                for _ in 0..<8 {
+                    if original.frame.maxY <= actions.minY { break }
+                    start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+                }
+                XCTAssertTrue(original.exists && original.isHittable)
+                XCTAssertLessThanOrEqual(original.frame.maxY, dismiss.frame.minY)
+                XCTAssertTrue(open.isHittable && dismiss.isHittable)
+                record("Shortcut scrolled to original input", application: system)
+            }
             dismiss.tap()
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
         }

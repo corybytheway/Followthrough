@@ -131,8 +131,8 @@ struct SavedTasksSnippet: SnippetIntent {
     }
 }
 
-// Align the navy surface with the system buttons. Keep the text inset
-// inside the card, including when Shortcuts scales down the sheet.
+// Shortcuts supplies the sheet and its actions. Keep every task field
+// together on one opaque surface, including when the host scrolls it.
 @available(iOS 26.0, *)
 private struct CaptureSurface: ViewModifier {
     func body(content: Content) -> some View {
@@ -142,11 +142,12 @@ private struct CaptureSurface: ViewModifier {
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 400, alignment: .leading)
+                .frame(maxWidth: 422, alignment: .leading)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-                .background(Color.followNavy, in: .rect(cornerRadius: 22))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .background(Color.followNavy, in: .rect(cornerRadius: 24))
+                .padding(.vertical, 7)
                 .environment(\.colorScheme, .dark)
         }
         .frame(maxWidth: .infinity)
@@ -156,9 +157,9 @@ private struct CaptureSurface: ViewModifier {
 @available(iOS 26.0, *)
 private struct CaptureInsets: Layout {
     private func contentProposal(_ width: CGFloat) -> ProposedViewSize {
-        // The unfolded proposal already excludes the sheet margins. The Duo
-        // cover proposes 420 points even though the action row is only 322.
-        let actionWidth: CGFloat = width > 420 ? 470 : 322
+        // Shortcuts normally proposes the action row width. On the Duo
+        // cover it can propose a 420-point canvas for a 322-point row.
+        let actionWidth: CGFloat = width.rounded() == 420 ? 322 : 470
         return ProposedViewSize(width: max(0, min(width, actionWidth)), height: nil)
     }
 
@@ -178,24 +179,39 @@ private struct CaptureInsets: Layout {
 private struct SavedTaskDetails: View {
     let task: FTTask
     let workspace: Workspace
-    @ScaledMetric(relativeTo: .body) private var scaledBodySize: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var wideSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .body) private var narrowSize: CGFloat = 15
 
-    // Fractional font sizes can lose the last glyphs when Shortcuts renders the snippet.
-    private var bodySize: CGFloat { scaledBodySize.rounded() }
+    var body: some View {
+        // Shortcuts can drop the last glyph at fractional font sizes.
+        ViewThatFits(in: .horizontal) {
+            TaskCardContent(task: task, workspace: workspace, bodySize: wideSize.rounded())
+                .frame(width: 422, alignment: .leading)
+            TaskCardContent(task: task, workspace: workspace, bodySize: narrowSize.rounded())
+        }
+        .modifier(CaptureSurface())
+    }
+}
+
+@available(iOS 26.0, *)
+private struct TaskCardContent: View {
+    let task: FTTask
+    let workspace: Workspace
+    let bodySize: CGFloat
 
     private var project: FTProject? { workspace.project(task.projectId) }
     private var timeZone: TimeZone { TimeZone(identifier: workspace.settings.timeZone) ?? .current }
     private var priorityColor: Color {
         switch task.priority {
-        case .top: .red
-        case .high: Color(hex: "#ffae00")
+        case .top: Color.followError
+        case .high: Color.followWarning
         default: .primary
         }
     }
 
     var body: some View {
         let title = task.displayTitle(project: project, scopedProjectID: task.projectId)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             header(title)
             planning
             if !task.steps.isEmpty {
@@ -215,12 +231,11 @@ private struct SavedTaskDetails: View {
             }
         }
         .font(.system(size: bodySize))
-        .modifier(CaptureSurface())
     }
 
     private func header(_ title: String) -> some View {
-        let titleSize = bodySize + 8
-        let secondary = Color.primary.opacity(0.66)
+        let titleSize = bodySize + 7
+        let secondary = Color.primary.opacity(0.78)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Image(.followthroughMark)
@@ -252,11 +267,9 @@ private struct SavedTaskDetails: View {
 
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 8) {
-                metric("Duration", duration)
-                Spacer(minLength: 0)
-                metric("Deadline", deadline)
-                Spacer(minLength: 0)
-                metric("Priority", task.priority.title, color: priorityColor)
+                metric("Duration", duration).frame(maxWidth: .infinity, alignment: .leading)
+                metric("Deadline", deadline).frame(maxWidth: .infinity, alignment: .leading)
+                metric("Priority", task.priority.title, color: priorityColor).frame(maxWidth: .infinity, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: 8) {
                 metric("Duration", duration, inline: true)
@@ -285,7 +298,7 @@ private struct SavedTaskDetails: View {
     private func metric(_ label: LocalizedStringKey, _ value: String, color: Color = .primary, inline: Bool = false) -> some View {
         let caption = Text(label)
             .font(.system(size: bodySize - 2))
-            .foregroundStyle(Color.primary.opacity(0.74))
+            .foregroundStyle(Color.primary.opacity(0.8))
         let detail = Text(value).fontWeight(.semibold).foregroundStyle(color)
         let stacked = VStack(alignment: .leading, spacing: 3) {
             caption
@@ -310,13 +323,12 @@ private struct SavedTaskDetails: View {
 
     private var checklist: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Suggested steps").fontWeight(.semibold)
-                Spacer()
                 Text("\(task.steps.filter(\.done).count) of \(task.steps.count)")
                     .font(.system(size: bodySize - 1))
                     .fixedSize()
-                    .foregroundStyle(Color.primary.opacity(0.74))
+                    .foregroundStyle(Color.primary.opacity(0.8))
             }
             ForEach(task.steps) { step in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -337,7 +349,7 @@ private struct SavedTaskDetails: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.system(size: bodySize - 2, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(0.74))
+                .foregroundStyle(Color.primary.opacity(0.8))
             Text(value)
         }
     }
