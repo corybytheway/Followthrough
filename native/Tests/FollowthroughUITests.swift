@@ -741,11 +741,15 @@ final class FollowthroughUITests: XCTestCase {
         let add = shortcuts.buttons["Add Shortcut"].firstMatch
         XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 15))
         record("Back Tap shortcut confirmation", application: shortcuts)
-        // iOS can append "-1" to a repeated import. Match the preview button
-        // so a pre-existing tile in the library can't satisfy this check.
-        let preview = shortcuts.buttons.matching(NSPredicate(
-            format: "label MATCHES %@", "More, Followthrough Quick Capture(-[0-9]+)?"
-        )).firstMatch
+        // The import preview is named after the shortcut on iOS 26. On iOS 27
+        // it is the More button. Repeated imports can append a numeric suffix.
+        let previewLabel: String
+        if #available(iOS 27.0, *) {
+            previewLabel = "More, Followthrough Quick Capture(-[0-9]+)?"
+        } else {
+            previewLabel = "Followthrough Quick Capture(-[0-9]+)?"
+        }
+        let preview = shortcuts.buttons.matching(NSPredicate(format: "label MATCHES %@", previewLabel)).firstMatch
         XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 5))
         // Leave the library unchanged. Returning should preserve the walkthrough.
         shortcuts.buttons["Cancel"].firstMatch.tap()
@@ -1024,28 +1028,32 @@ final class FollowthroughUITests: XCTestCase {
         let input = system.textFields.matching(
             NSPredicate(format: "placeholderValue == %@", "What do you need to do?")
         ).firstMatch
-        func showPrompt(_ name: String) {
+        func showPrompt(_ name: String, typing text: String) {
             // Shortcuts can put the tile's center over its wrapped caption.
             let icon = action.buttons["plus.circle.fill"].firstMatch
             if icon.exists && icon.isHittable { icon.tap() } else { action.tap() }
             XCTAssertTrue(input.waitForExistence(timeout: 30))
-            XCTAssertTrue(system.keyboards.firstMatch.waitForExistence(timeout: 10))
+            // On iOS 26 SpringBoard exposes the focused prompt but its
+            // keyboard may be hosted elsewhere. Exercise focus without tapping.
+            if #available(iOS 27.0, *) {
+                XCTAssertTrue(system.keyboards.firstMatch.waitForExistence(timeout: 10))
+            }
             XCTAssertNotEqual(app.state, .runningForeground)
             XCTAssertEqual(shortcuts.state, .runningForeground)
             record(name, application: system)
+            input.typeText(text)
+            XCTAssertEqual(input.value as? String, text)
         }
 
         let cancelled = "Cancel shortcut \(UUID().uuidString.prefix(8))"
-        showPrompt("Shortcut over current app")
-        input.typeText(cancelled)
+        showPrompt("Shortcut over current app", typing: cancelled)
         system.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 10))
         XCTAssertEqual(shortcuts.state, .runningForeground)
 
         app.terminate()
         let marker = "Prepare the studio for Friday \(UUID().uuidString.prefix(8))"
-        showPrompt("Shortcut with Followthrough closed")
-        input.typeText(marker)
+        showPrompt("Shortcut with Followthrough closed", typing: marker)
         done.tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 10))
         if #available(iOS 26.0, *) {
@@ -1114,8 +1122,7 @@ final class FollowthroughUITests: XCTestCase {
         try await assertCaptureCount(0, for: cancelled)
         if #available(iOS 26.0, *) {
             let second = "Pick up coffee \(UUID().uuidString.prefix(8))"
-            showPrompt("Shortcut repeat")
-            input.typeText(second)
+            showPrompt("Shortcut repeat", typing: second)
             done.tap()
             XCTAssertTrue(input.waitForNonExistence(timeout: 10))
             XCTAssertTrue(open.waitForExistence(timeout: 20))
