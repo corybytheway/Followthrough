@@ -3,6 +3,10 @@ import Foundation
 import Security
 import OSLog
 
+struct InstallationVerificationRequired: LocalizedError {
+    var errorDescription: String? { "Couldn’t verify this installation. Reopen Followthrough and try again." }
+}
+
 enum APIError: LocalizedError {
     case response(Int, String)
     case invalidServer
@@ -14,6 +18,7 @@ enum APIError: LocalizedError {
 struct APIClient: Sendable {
     static let liveServer = "https://followthrough.link"
     let baseURL: URL
+    var verifiedStore: String?
     // Sites keeps the web workspace behind sign-in. Native requests use its
     // dedicated relay, which still requires the device's scoped bearer token.
     private var transportURL: URL {
@@ -49,6 +54,9 @@ struct APIClient: Sendable {
         var request = URLRequest(url: url(for: path)); request.httpMethod = method
         request.timeoutInterval = 60
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let verifiedStore, token != nil, path.hasPrefix("api/native/") {
+            request.setValue(verifiedStore, forHTTPHeaderField: "X-Followthrough-Store")
+        }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body { request.httpBody = try JSONEncoder().encode(body) }
         let data: Data, rawResponse: URLResponse
@@ -65,7 +73,11 @@ struct APIClient: Sendable {
             NativeSyncLog.record("response", path: path, method: method, status: response.statusCode)
         }
         guard (200..<300).contains(response.statusCode) else {
-            let message = (try? JSONDecoder().decode([String: String].self, from: data))?["error"] ?? "The server could not complete the request (\(response.statusCode))."
+            let detail = try? JSONDecoder().decode([String: String].self, from: data)
+            if response.statusCode == 503, detail?["code"] == "store_required" {
+                throw InstallationVerificationRequired()
+            }
+            let message = detail?["error"] ?? "The server could not complete the request (\(response.statusCode))."
             throw APIError.response(response.statusCode, message)
         }
         return try JSONDecoder().decode(T.self, from: data)

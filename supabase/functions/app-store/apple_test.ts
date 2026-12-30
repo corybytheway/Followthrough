@@ -13,7 +13,7 @@ import {
   InvalidPurchase,
   purchaseEvent,
   verifyApple,
-  verifySandboxApp,
+  verifyInstallation,
 } from "./apple.ts";
 import { handle } from "./handler.ts";
 
@@ -188,7 +188,49 @@ Deno.test("verify signed transactions, V2 envelope and renewal separately with A
       bundleId: bundle,
       receiptCreationDate: t,
     };
-    assert.equal(await verifySandboxApp(signed(download), verifier), t);
+    assert.equal(
+      await verifyInstallation("Sandbox", signed(download), verifier),
+      t,
+    );
+    const publicVerifier = new EdgeSignedDataVerifier(
+      [Buffer.from(chain[2], "base64")],
+      false,
+      Environment.PRODUCTION,
+      bundle,
+      appId,
+    );
+    const productionApp = {
+      ...download,
+      receiptType: "Production",
+      appAppleId: appId,
+    };
+    assert.equal(
+      await verifyInstallation(
+        "Production",
+        signed(productionApp),
+        publicVerifier,
+      ),
+      t,
+    );
+    await assert.rejects(() =>
+      verifyInstallation("Production", signed(download), publicVerifier)
+    );
+    await assert.rejects(() =>
+      verifyInstallation("Sandbox", signed(productionApp), verifier)
+    );
+    for (
+      const field of [{ appAppleId: undefined }, { appAppleId: appId + 1 }, {
+        bundleId: "other",
+      }]
+    ) {
+      await assert.rejects(() =>
+        verifyInstallation(
+          "Production",
+          signed({ ...productionApp, ...field }),
+          publicVerifier,
+        )
+      );
+    }
     // Keep a parity check against the stock Node implementation in local CI.
     const stock = new SignedDataVerifier(
       [Buffer.from(chain[2], "base64")],
@@ -197,7 +239,10 @@ Deno.test("verify signed transactions, V2 envelope and renewal separately with A
       bundle,
       appId,
     );
-    assert.equal(await verifySandboxApp(signed(download), stock), t);
+    assert.equal(
+      await verifyInstallation("Sandbox", signed(download), stock),
+      t,
+    );
     for (
       const invalid of [
         signed(download, chain.slice(0, 2)),
@@ -207,7 +252,7 @@ Deno.test("verify signed transactions, V2 envelope and renewal separately with A
       ]
     ) {
       await assert.rejects(
-        () => verifySandboxApp(invalid, verifier),
+        () => verifyInstallation("Sandbox", invalid, verifier),
         InvalidPurchase,
       );
     }
@@ -223,12 +268,17 @@ Deno.test("verify signed transactions, V2 envelope and renewal separately with A
       ]
     ) {
       await assert.rejects(
-        () => verifySandboxApp(signed({ ...download, ...invalid }), verifier),
+        () =>
+          verifyInstallation(
+            "Sandbox",
+            signed({ ...download, ...invalid }),
+            verifier,
+          ),
         InvalidPurchase,
       );
     }
     await assert.rejects(
-      () => verifySandboxApp(signed(download)),
+      () => verifyInstallation("Sandbox", signed(download)),
       InvalidPurchase,
     );
     const signedTransaction = signed({
@@ -363,8 +413,12 @@ Deno.test("service verification is private, public callbacks trust signed Apple 
   assert.equal((await handle(req(verify, body), config)).status, 401);
   assert.equal((await handle(req("app/sandbox", body), config)).status, 401);
   assert.equal(
+    (await handle(req("app/production", body), config)).status,
+    401,
+  );
+  assert.equal(
     (await handle(req("app/production", body, "server-key"), config)).status,
-    404,
+    400,
   );
   assert.equal(
     (await handle(

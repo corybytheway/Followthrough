@@ -46,6 +46,8 @@ export const nativeSessions = sqliteTable(
     accessExpires: integer('access_expires').notNull(),
     refreshExpires: integer('refresh_expires').notNull(),
     createdAt: integer('created_at').notNull(),
+    verifiedStore: text('verified_store'),
+    storeExpires: integer('store_expires'),
     revokedAt: integer('revoked_at'),
   },
   (table) => [index('native_sessions_owner').on(table.ownerId)],

@@ -243,42 +243,49 @@ function verifierFailure(error: VerificationException) {
   ].join(" ");
 }
 
-function rejectSandbox(reason: string): never {
+function rejectInstallation(reason: string): never {
   // Authentication has already run. Log only fixed failure classes so support
   // can diagnose rejected installations without receipts or account data.
-  console.warn("FT sandbox admission: " + reason);
+  console.warn("FT store admission: " + reason);
   throw new InvalidPurchase();
 }
 
-export async function verifySandboxApp(
+export async function verifyInstallation(
+  store: Store,
   signed: unknown,
-  verifier = appleVerifier("Sandbox"),
+  verifier = appleVerifier(store),
 ) {
   try {
     const app = await verifier.verifyAndDecodeAppTransaction(jws(signed));
     const now = Date.now();
-    if (app.bundleId !== bundle || app.receiptType !== "Sandbox") {
-      rejectSandbox("wrong app or environment");
+    if (app.bundleId !== bundle || app.receiptType !== store) {
+      rejectInstallation("wrong app or environment");
     }
-    if (app.appAppleId != null && app.appAppleId !== appId) {
-      rejectSandbox("wrong Apple app ID");
+    if (
+      (store === "Production" || app.appAppleId != null) &&
+      app.appAppleId !== appId
+    ) {
+      rejectInstallation("wrong Apple app ID");
     }
     if (
       app.receiptCreationDate == null ||
+      app.receiptCreationDate <= 0 ||
       !Number.isSafeInteger(app.receiptCreationDate)
-    ) rejectSandbox("missing receipt date");
+    ) rejectInstallation("missing receipt date");
     if (app.receiptCreationDate > now + 300_000) {
-      rejectSandbox("future receipt");
+      rejectInstallation("future receipt");
     }
-    if (app.receiptCreationDate <= now - 90 * 86400_000) {
-      rejectSandbox("expired receipt");
+    if (
+      store === "Sandbox" && app.receiptCreationDate <= now - 90 * 86400_000
+    ) {
+      rejectInstallation("expired receipt");
     }
     return app.receiptCreationDate;
   } catch (error) {
     if (
       error instanceof VerificationException &&
       error.status !== VerificationStatus.RETRYABLE_VERIFICATION_FAILURE
-    ) rejectSandbox(verifierFailure(error));
+    ) rejectInstallation(verifierFailure(error));
     throw error;
   }
 }

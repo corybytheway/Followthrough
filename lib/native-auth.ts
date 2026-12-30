@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import { authenticateStore, type StoreSession } from './native-store';
 import { env } from 'cloudflare:workers';
 import { InputError } from './validation';
 import { digest, secretToken, verifyProof } from './native-security';
@@ -6,9 +7,10 @@ const unauthorized = () => Object.assign(new InputError('Reconnect this device t
 export async function nativeOwner(request: Request) {
   const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
   if (!/^ft_native_[A-Za-z0-9_-]{43}$/.test(token)) throw unauthorized();
-  const row = await env.DB.prepare('SELECT owner_id FROM native_sessions WHERE access_hash = ? AND access_expires > ? AND revoked_at IS NULL')
-    .bind(await digest(token), Date.now()).first<{ owner_id: string }>();
+  const row = await env.DB.prepare('SELECT id, owner_id, verified_store, store_expires FROM native_sessions WHERE access_hash = ? AND access_expires > ? AND revoked_at IS NULL')
+    .bind(await digest(token), Date.now()).first<StoreSession>();
   if (!row) throw unauthorized();
+  authenticateStore(env, request, row);
   return row.owner_id;
 }
 export async function issueNativeCode(owner: string, challenge: string) {

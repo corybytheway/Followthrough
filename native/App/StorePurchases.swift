@@ -100,7 +100,7 @@ enum StorePurchaseError: LocalizedError {
     private func prepare(_ store: WorkspaceStore, workspace: String) async throws {
         guard workspace == store.purchaseWorkspace else { throw StorePurchaseError.accountChanged }
         bind(workspace)
-        if admitted && (environment == .production || store.workspace?.membership?.sandbox == true) { return }
+        if admitted { return }
         if let admission { return try await admission.value }
         let task = Task {
             let result = try await AppTransaction.shared
@@ -110,12 +110,11 @@ enum StorePurchaseError: LocalizedError {
             try Task.checkCancellation()
             guard owner == workspace, store.purchaseWorkspace == workspace else { throw StorePurchaseError.accountChanged }
             environment = target
-            if target == .sandbox {
-                let reply = try await store.purchaseRequest("testflight", workspaceID: workspace,
-                    signedAppTransaction: result.jwsRepresentation, verifiedStore: target)
-                guard reply.status == "verified" else { throw StorePurchaseError.unverified }
-                await store.sync(afterExternalChange: true)
-            }
+            // A verified installation selects the server-side session. Replacing
+            // TestFlight with an App Store install must not inherit its plan.
+            let reply = try await store.purchaseRequest(target == .sandbox ? "testflight" : "installation",
+                workspaceID: workspace, signedAppTransaction: result.jwsRepresentation, verifiedStore: target)
+            guard reply.status == "verified" else { throw StorePurchaseError.unverified }
             try Task.checkCancellation()
             guard owner == workspace, store.purchaseWorkspace == workspace else { throw StorePurchaseError.accountChanged }
             admitted = true
@@ -125,9 +124,21 @@ enum StorePurchaseError: LocalizedError {
         try await task.value
     }
 
+    // Cold-start sync and long-running sessions may reach the server before
+    // a new signed installation is bound. Share one in-flight proof check.
+    func renewInstallation(_ store: WorkspaceStore, workspace: String) async throws {
+        guard store.purchaseWorkspace == workspace else { throw StorePurchaseError.accountChanged }
+        admitted = false
+        try await prepare(store, workspace: workspace)
+    }
+
     func reconcile(_ store: WorkspaceStore) async {
         guard let workspace = store.purchaseWorkspace else { return }
-        do { try await prepare(store, workspace: workspace) }
+        do {
+            let needsSync = !admitted
+            try await prepare(store, workspace: workspace)
+            if needsSync, owner == workspace { await store.sync(afterExternalChange: true) }
+        }
         catch {
             if owner == workspace && !Task.isCancelled { report(error) }
         }
@@ -176,7 +187,10 @@ enum StorePurchaseError: LocalizedError {
 
     private func readOffer(_ store: WorkspaceStore, workspace: String) async throws -> PurchaseReply {
         try await prepare(store, workspace: workspace)
-        guard let environment, let membership = store.workspace?.membership,
+        if store.workspace?.membership == nil || environment?.matchesMembership(store.workspace?.membership?.sandbox) != true {
+            await store.sync(afterExternalChange: true)
+        }
+        guard owner == workspace, let environment, let membership = store.workspace?.membership,
               environment.matchesMembership(membership.sandbox) else { throw StorePurchaseError.unavailable }
         var value = try await store.purchaseRequest("offer", workspaceID: workspace)
         guard let token = value.appAccountToken else { throw StorePurchaseError.unavailable }

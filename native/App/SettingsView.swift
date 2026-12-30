@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var calendarStatus: NativeCalendarStatus?
     @State private var calendarError: String?
     @State private var confirmDisconnect = false
+    @State private var deletionTarget: DeletionTarget?
     @State private var showForwarding = false
 
     var body: some View {
@@ -164,7 +165,16 @@ struct SettingsView: View {
                 }
                 Button("Disconnect this device", role: .destructive) { confirmDisconnect = true }
                     .buttonStyle(.plain).foregroundStyle(.red)
+                if let account = store.liveWorkspaceID {
+                    Button("Delete Account", role: .destructive) { deletionTarget = DeletionTarget(id: account) }
+                        .buttonStyle(.plain).foregroundStyle(.red)
+                        .disabled(store.authorizing || store.purchases.busy || store.closingAccount)
+                        .accessibilityIdentifier("deleteAccountSettings")
+                }
             }
+        }
+        .sheet(item: $deletionTarget) { target in
+            DeleteAccountScreen(store: store, account: target.id)
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")

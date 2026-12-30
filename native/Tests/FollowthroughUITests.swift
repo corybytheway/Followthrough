@@ -123,6 +123,47 @@ final class FollowthroughUITests: XCTestCase {
         record("Forwarding paused")
     }
 
+    func testAccountPrivacy() async throws {
+        let server = "http://127.0.0.1:4579"
+        func fixture(_ path: String) async throws -> Data {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: server + "/__fixture/" + path)!)
+            return data
+        }
+        guard let data = try? await fixture("privacy"),
+              let session = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              session["ownerId"] as? String == "privacy-sample" else {
+            throw XCTSkip("Start native/Scripts/serve-privacy-fixture.py")
+        }
+        app.launchArguments = ["-server", server]
+        app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = data.base64EncodedString()
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "privacy-" + UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Settings")).firstMatch.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Plan with AI?"].exists)
+        tapTab("Settings")
+        let link = app.buttons["deleteAccountSettings"]
+        scrollTo(link)
+        link.tap()
+        let confirm = app.buttons["confirmDeleteAccount"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertFalse(confirm.isEnabled)
+        record("Delete Account")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        let canceled = try await fixture("state")
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: canceled) as? [String: Any])?["deletes"] as? Int, 0)
+        link.tap()
+        let field = app.textFields["deleteConfirmation"]
+        field.tap()
+        field.typeText("DELETE")
+        XCTAssertTrue(confirm.isEnabled)
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Try deleting again."].waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Access Followthrough"].waitForExistence(timeout: 8))
+    }
+
     func testMembershipAndTrialExpiry() async throws {
         let server = "http://127.0.0.1:4571"
         func verifyDateOnly() {

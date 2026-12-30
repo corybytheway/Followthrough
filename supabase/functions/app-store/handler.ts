@@ -1,6 +1,6 @@
 // Created by Cory McCabe
 import { timingSafeEqual } from "node:crypto";
-import { InvalidPurchase, verifyApple, verifySandboxApp } from "./apple.ts";
+import { InvalidPurchase, verifyApple, verifyInstallation } from "./apple.ts";
 
 type Settings = {
   url: string;
@@ -60,9 +60,6 @@ export async function handle(
     /\/app-store\/(verify|notifications|app)\/(production|sandbox)$/,
   );
   if (!route) return response(404, "unknown_route");
-  if (route[1] === "app" && route[2] !== "sandbox") {
-    return response(404, "unknown_route");
-  }
   const service = route[1] !== "notifications";
   if (service && !serverKey(request, settings.keys)) {
     return response(401, "unauthorized");
@@ -83,7 +80,10 @@ export async function handle(
       throw new InvalidPurchase();
     }
     if (route[1] === "app") {
-      const issuedAt = await verifySandboxApp(data.signedAppTransaction);
+      const issuedAt = await verifyInstallation(
+        route[2] === "production" ? "Production" : "Sandbox",
+        data.signedAppTransaction,
+      );
       return Response.json({ status: "verified", issuedAt }, {
         headers: { "Cache-Control": "no-store" },
       });

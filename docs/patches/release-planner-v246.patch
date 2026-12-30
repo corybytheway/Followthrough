@@ -1,0 +1,2529 @@
+diff --git a/.env.example b/.env.example
+index 418a5658bd4bb040510da47e6049110e3faab691..ba8c971d6d80d022edc1cac67bdcc33127c74b95 100644
+--- a/.env.example
++++ b/.env.example
+@@ -9,7 +9,10 @@ FT_ACCOUNT_AUTH_ORIGIN=
+ # and its server-only secret key. Loopback previews can use local D1.
+ FT_SUPABASE_URL=
+ FT_SUPABASE_SECRET_KEY=
+-# Blank disables purchases. Sandbox never writes production entitlements.
++# Leave checkout blank when disabled. Sandbox supports the current beta.
++# Dual requires session-aware app builds and the relay. Public checkout
++# also requires FT_MEMBERSHIP_ENABLED=true. Never promote sandbox records.
++FT_TESTFLIGHT_MEMBERSHIPS=false
+ FT_APP_STORE_ENVIRONMENT=
+ FT_MEMBERSHIP_ENABLED=false
+ FT_GOOGLE_SIGN_IN_CLIENT_ID=
+diff --git a/app/api/account/data/route.ts b/app/api/account/data/route.ts
+index 30e7fa4ee59001aa8f6f64fbf1208e6405456f19..57e1d1f907b499196b299b7e66bd3abf7281189a 100644
+--- a/app/api/account/data/route.ts
++++ b/app/api/account/data/route.ts
+@@ -32,6 +32,10 @@ export async function DELETE(request: Request) {
+         { status: 403 },
+       );
+     const input = object(await jsonBody(request));
++    if (new URL(request.url).pathname.startsWith('/api/native/') && input.expectedOwner !== owner)
++      throw Object.assign(
++        new InputError('The signed-in account changed. Reopen Settings and try again.'), { status: 409 },
++      );
+     if (input.confirm !== 'DELETE')
+       throw new InputError('Type DELETE to erase your Followthrough data.');
+     let calendarCleanupPending = false;
+diff --git a/app/api/native/calendar-onboarding/route.ts b/app/api/native/calendar-onboarding/route.ts
+index fc07a64650b95fc6a73d08ba42e79519ce76676b..b9e28cff9ccfa21076764c9978187cb11499c498 100644
+--- a/app/api/native/calendar-onboarding/route.ts
++++ b/app/api/native/calendar-onboarding/route.ts
+@@ -1,2 +1,5 @@
+ // Created by Cory McCabe
+-export { GET, POST } from '../../calendars/route';
++import { nativeStoreRoute } from '@/lib/native-store';
++import { GET as handleGET, POST as handlePOST } from '../../calendars/route';
++export const GET = nativeStoreRoute(handleGET);
++export const POST = nativeStoreRoute(handlePOST);
+diff --git a/app/api/native/calendars/route.ts b/app/api/native/calendars/route.ts
+index fc07a64650b95fc6a73d08ba42e79519ce76676b..b9e28cff9ccfa21076764c9978187cb11499c498 100644
+--- a/app/api/native/calendars/route.ts
++++ b/app/api/native/calendars/route.ts
+@@ -1,2 +1,5 @@
+ // Created by Cory McCabe
+-export { GET, POST } from '../../calendars/route';
++import { nativeStoreRoute } from '@/lib/native-store';
++import { GET as handleGET, POST as handlePOST } from '../../calendars/route';
++export const GET = nativeStoreRoute(handleGET);
++export const POST = nativeStoreRoute(handlePOST);
+diff --git a/app/api/native/capture/route.ts b/app/api/native/capture/route.ts
+index 91c73b337aa606dc3afe3e6a5b1dd0e62747b58e..76b250f3a42dd6572f0c1292b156ef9780030739 100644
+--- a/app/api/native/capture/route.ts
++++ b/app/api/native/capture/route.ts
+@@ -1,2 +1,4 @@
+ // Created by Cory McCabe
+-export { POST } from '../../capture/route';
++import { nativeStoreRoute } from '@/lib/native-store';
++import { POST as handlePOST } from '../../capture/route';
++export const POST = nativeStoreRoute(handlePOST);
+diff --git a/app/api/native/delete-account/route.ts b/app/api/native/delete-account/route.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c0b7d076e65034258a7e3d7930d915c8040b144
+--- /dev/null
++++ b/app/api/native/delete-account/route.ts
+@@ -0,0 +1,4 @@
++// Created by Cory McCabe
++// Use the existing deletion transaction and bearer authentication. The relay
++// only accepts JSON bodies for POST. No callback, query string or browser cookie.
++export { DELETE as POST } from '../../account/data/route';
+diff --git a/app/api/native/device-availability/route.ts b/app/api/native/device-availability/route.ts
+index 3d80253b2445acbc4cd25c5e057f1c17a4efd030..5cd3e577a94d5c7d32b55cddff2e9cde2b1f735b 100644
+--- a/app/api/native/device-availability/route.ts
++++ b/app/api/native/device-availability/route.ts
+@@ -1,10 +1,12 @@
+ // Created by Cory McCabe
++import { nativeStoreRoute } from '@/lib/native-store';
+ import { fail, jsonBody, requireOwner } from '@/lib/http';
+ import type { BusyEvent } from '@/lib/model';
+ import { saveCalendarAvailability } from '@/lib/store';
+ import { InputError, object } from '@/lib/validation';
+
+-export async function POST(request: Request) {
++export const POST = nativeStoreRoute(handlePOST);
++async function handlePOST(request: Request) {
+   try {
+     const owner = await requireOwner(request, true);
+     const input = object(await jsonBody(request));
+diff --git a/app/api/native/email-forwarding/route.ts b/app/api/native/email-forwarding/route.ts
+index fa7c424434e7908f7ebf35c7ad7649fcbfa5aaa3..70092275e9cc1233a8d7d1994f7b7488933f65f0 100644
+--- a/app/api/native/email-forwarding/route.ts
++++ b/app/api/native/email-forwarding/route.ts
+@@ -1,10 +1,13 @@
+ // Created by Cory McCabe
++import { nativeStoreRoute } from '@/lib/native-store';
+ import { fail, jsonBody, requireOwner } from '@/lib/http';
+ import { forwardingSettings } from '@/lib/email-forwarding';
+ import { object } from '@/lib/validation';
+
+ const headers = { 'Cache-Control': 'private, no-store' };
+-export async function GET(request: Request) {
++export const GET = nativeStoreRoute(handleGET);
++
++async function handleGET(request: Request) {
+   try {
+     return Response.json(
+       await forwardingSettings(await requireOwner(request)),
+@@ -15,7 +18,9 @@ export async function GET(request: Request) {
+   }
+ }
+
+-export async function POST(request: Request) {
++export const POST = nativeStoreRoute(handlePOST);
++
++async function handlePOST(request: Request) {
+   try {
+     const owner = await requireOwner(request, true);
+     return Response.json(
+diff --git a/app/api/native/handoff/route.ts b/app/api/native/handoff/route.ts
+index dcfc58557531e375b8b716c510542e83030f0370..be8e95ed2af1eccb139254fac7116228980d8ca2 100644
+--- a/app/api/native/handoff/route.ts
++++ b/app/api/native/handoff/route.ts
+@@ -1,9 +1,12 @@
+ // Created by Cory McCabe
++import { nativeStoreRoute } from '@/lib/native-store';
+ import { requireOwner, jsonBody, fail } from '@/lib/http';
+ import { object, text, InputError } from '@/lib/validation';
+ import { readWorkspace } from '@/lib/store';
+ import { createTaskHandoff, resolveHandoffAssistant } from '@/lib/task-handoff';
+-export async function POST(request: Request) {
++export const POST = nativeStoreRoute(handlePOST);
++
++async function handlePOST(request: Request) {
+   try {
+     const owner = await requireOwner(request, true),
+       input = object(await jsonBody(request));
+diff --git a/app/api/native/inbox/route.ts b/app/api/native/inbox/route.ts
+index 9d520c639720a231b64871f7e07fbc454ceb1a14..963356fe3dda9c07a91aba5cb0430496b9f9cdd3 100644
+--- a/app/api/native/inbox/route.ts
++++ b/app/api/native/inbox/route.ts
+@@ -1,3 +1,5 @@
+ // Created by Cory McCabe
++import { nativeStoreRoute } from '@/lib/native-store';
+ // Authentication follows the actual request path: native bearer or web session.
+-export { POST } from '../../inbox/route';
++import { POST as handlePOST } from '../../inbox/route';
++export const POST = nativeStoreRoute(handlePOST);
+diff --git a/app/api/native/purchases/route.ts b/app/api/native/purchases/route.ts
+index 3d0033064b02af258762c73d46d950898570927e..aec171838ab2289cafbef1843d54f71942bc1948 100644
+--- a/app/api/native/purchases/route.ts
++++ b/app/api/native/purchases/route.ts
+@@ -1,10 +1,13 @@
+ // Created by Cory McCabe
++import { nativeStoreRoute } from '@/lib/native-store';
+ import { env } from 'cloudflare:workers';
+ import { requireOwner, jsonBody, fail } from '@/lib/http';
+ import { object } from '@/lib/validation';
+ import { purchaseRequest } from '@/lib/apple-purchases';
+
+-export async function POST(request: Request) {
++export const POST = nativeStoreRoute(handlePOST);
++
++async function handlePOST(request: Request) {
+   try {
+     const owner = await requireOwner(request, true);
+     const reply = await purchaseRequest(
+diff --git a/app/api/native/suggestions/route.ts b/app/api/native/suggestions/route.ts
+index a85706c0ea2080264f238b21a74ae28546ce4197..5f114d6a0ad87089f5eee2a37a78e94949af1117 100644
+--- a/app/api/native/suggestions/route.ts
++++ b/app/api/native/suggestions/route.ts
+@@ -1,2 +1,5 @@
+ // Created by Cory McCabe
+-export { GET, POST } from '../../suggestions/route';
++import { nativeStoreRoute } from '@/lib/native-store';
++import { GET as handleGET, POST as handlePOST } from '../../suggestions/route';
++export const GET = nativeStoreRoute(handleGET);
++export const POST = nativeStoreRoute(handlePOST);
+diff --git a/app/api/native/workspace/route.ts b/app/api/native/workspace/route.ts
+index 25d0f8a389fa7394ebefcccadc94d577d2799c49..5a7e076d6d6525eef2b45634b4bdc530b773a418 100644
+--- a/app/api/native/workspace/route.ts
++++ b/app/api/native/workspace/route.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import { nativeStoreRoute } from '@/lib/native-store';
+ import { env } from 'cloudflare:workers';
+ import { requireOwner, jsonBody, fail } from '@/lib/http';
+ import { mutate, snapshot } from '@/lib/store';
+@@ -7,7 +8,9 @@ import { integer, object } from '@/lib/validation';
+ export const dynamic = 'force-dynamic';
+ const headers = { 'Cache-Control': 'no-store' };
+
+-export async function GET(request: Request) {
++export const GET = nativeStoreRoute(handleGET);
++
++async function handleGET(request: Request) {
+   try {
+     const state = await snapshot(await requireOwner(request));
+     return Response.json({ ...state, supportsChangeWait: true }, { headers });
+@@ -40,7 +43,9 @@ async function waitForChange(
+   return revision;
+ }
+
+-export async function POST(request: Request) {
++export const POST = nativeStoreRoute(handlePOST);
++
++async function handlePOST(request: Request) {
+   try {
+     const owner = await requireOwner(request, true);
+     const body = object(await jsonBody(request));
+diff --git a/components/account-data-settings.tsx b/components/account-data-settings.tsx
+index 84028fe8d24201ce0fbe986c4ca58e08926040b6..dcfe2910720d803e0ea273a20596b449af732f9f 100644
+--- a/components/account-data-settings.tsx
++++ b/components/account-data-settings.tsx
+@@ -41,8 +41,8 @@ export default function AccountDataSettings() {
+       setResult({
+         success: true,
+         message: data.calendarCleanupPending
+-          ? 'Your Followthrough data was erased. Google could not remove every task block; remove any remaining Followthrough events in Google Calendar.'
+-          : 'Your Followthrough data was erased. Reload to start with an empty workspace.',
++          ? 'Your account was deleted. Google could not remove every task block; remove any remaining Followthrough events in Google Calendar.'
++          : 'Your account was deleted. You can close this window.',
+       });
+     } catch (error) {
+       setResult({
+@@ -65,19 +65,20 @@ export default function AccountDataSettings() {
+       <AlertDialogTrigger
+         render={<Button variant="link" className="h-auto gap-2 px-0 font-normal text-destructive" />}
+       >
+-        <Trash2 size={16} aria-hidden="true" /> Erase account data
++        <Trash2 size={16} aria-hidden="true" /> Delete Account
+       </AlertDialogTrigger>
+       <AlertDialogContent>
+         <AlertDialogHeader>
+-          <AlertDialogTitle>{result?.success ? 'Data erased' : 'Erase account data'}</AlertDialogTitle>
++          <AlertDialogTitle>{result?.success ? 'Account deleted' : 'Delete Account'}</AlertDialogTitle>
+           <AlertDialogDescription>
+             {result?.success ? result.message :
+-              'Permanently erases your Followthrough data. Some task blocks may remain in Google Calendar.'}
++              'This permanently deletes your account, tasks, projects and connections. Your Apple subscription must be canceled separately. Some calendar blocks may remain.'}
+           </AlertDialogDescription>
++          {!result?.success && <a className="download-link" href="https://apps.apple.com/account/subscriptions" target="_blank" rel="noreferrer">Manage Apple subscriptions</a>}
+         </AlertDialogHeader>
+         {result?.success ? (
+           <AlertDialogFooter>
+-            <AlertDialogCancel>Done</AlertDialogCancel>
++            <a href="/sign-in">Done</a>
+           </AlertDialogFooter>
+         ) : (
+           <form onSubmit={(event) => void erase(event)} className="editor-form">
+@@ -99,7 +100,7 @@ export default function AccountDataSettings() {
+                 variant="destructive"
+                 disabled={busy || confirm !== 'DELETE'}
+               >
+-                {busy ? 'Erasing…' : 'Erase my Followthrough data'}
++                {busy ? 'Deleting…' : 'Delete Account'}
+               </AlertDialogAction>
+             </AlertDialogFooter>
+           </form>
+diff --git a/db/schema.ts b/db/schema.ts
+index ee903b914509f106840a8d507ee4305e0f74449f..fe55d281638c4022eb21d0389bee224586667b05 100644
+--- a/db/schema.ts
++++ b/db/schema.ts
+@@ -97,6 +97,8 @@ export const nativeSessions = sqliteTable(
+     accessExpires: integer('access_expires').notNull(),
+     refreshExpires: integer('refresh_expires').notNull(),
+     createdAt: integer('created_at').notNull(),
++    verifiedStore: text('verified_store'),
++    storeExpires: integer('store_expires'),
+     revokedAt: integer('revoked_at'),
+   },
+   (table) => [index('native_sessions_owner').on(table.ownerId)],
+diff --git a/drizzle/0018_release_controls.sql b/drizzle/0018_release_controls.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..34eb3905f60ccb65a7f7d07824601c671e8f085f
+--- /dev/null
++++ b/drizzle/0018_release_controls.sql
+@@ -0,0 +1,3 @@
++-- Created by Cory McCabe
++ALTER TABLE `native_sessions` ADD `verified_store` text;--> statement-breakpoint
++ALTER TABLE `native_sessions` ADD `store_expires` integer;
+\ No newline at end of file
+diff --git a/drizzle/meta/0018_snapshot.json b/drizzle/meta/0018_snapshot.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..8134d13688e3a071817bd25fd91e0fd90d63d484
+--- /dev/null
++++ b/drizzle/meta/0018_snapshot.json
+@@ -0,0 +1,1709 @@
++{
++  "version": "6",
++  "dialect": "sqlite",
++  "id": "49ff154e-2c7a-429c-b915-3b5d8e399b1a",
++  "prevId": "708d8cf8-3ded-497f-8912-ae762135c41c",
++  "tables": {
++    "account_auth_requests": {
++      "name": "account_auth_requests",
++      "columns": {
++        "browser_hash": {
++          "name": "browser_hash",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "state_hash": {
++          "name": "state_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "provider": {
++          "name": "provider",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "phase": {
++          "name": "phase",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "nonce": {
++          "name": "nonce",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "verifier": {
++          "name": "verifier",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "return_to": {
++          "name": "return_to",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "link_session_hash": {
++          "name": "link_session_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "profile": {
++          "name": "profile",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "account_auth_requests_state_hash_unique": {
++          "name": "account_auth_requests_state_hash_unique",
++          "columns": [
++            "state_hash"
++          ],
++          "isUnique": true
++        },
++        "account_auth_requests_expiry": {
++          "name": "account_auth_requests_expiry",
++          "columns": [
++            "expires_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "account_sessions": {
++      "name": "account_sessions",
++      "columns": {
++        "token_hash": {
++          "name": "token_hash",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "provider": {
++          "name": "provider",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "subject": {
++          "name": "subject",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "account_sessions_owner": {
++          "name": "account_sessions_owner",
++          "columns": [
++            "owner_id"
++          ],
++          "isUnique": false
++        },
++        "account_sessions_expiry": {
++          "name": "account_sessions_expiry",
++          "columns": [
++            "expires_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "account_sign_ins": {
++      "name": "account_sign_ins",
++      "columns": {
++        "provider": {
++          "name": "provider",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "subject": {
++          "name": "subject",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "email": {
++          "name": "email",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "encrypted_credential": {
++          "name": "encrypted_credential",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "account_sign_ins_owner": {
++          "name": "account_sign_ins_owner",
++          "columns": [
++            "owner_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "account_sign_ins_provider_subject_pk": {
++          "columns": [
++            "provider",
++            "subject"
++          ],
++          "name": "account_sign_ins_provider_subject_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "ai_usage": {
++      "name": "ai_usage",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "day": {
++          "name": "day",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "requests": {
++          "name": "requests",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        },
++        "pro_capture_requests": {
++          "name": "pro_capture_requests",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "ai_usage_owner_id_day_pk": {
++          "columns": [
++            "owner_id",
++            "day"
++          ],
++          "name": "ai_usage_owner_id_day_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "basecamp_connections": {
++      "name": "basecamp_connections",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "registration": {
++          "name": "registration",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "credentials": {
++          "name": "credentials",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "state_hash": {
++          "name": "state_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "state_expires": {
++          "name": "state_expires",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "basecamp_links": {
++      "name": "basecamp_links",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "task_id": {
++          "name": "task_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "local_project": {
++          "name": "local_project",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "account_id": {
++          "name": "account_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "project_id": {
++          "name": "project_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "board_id": {
++          "name": "board_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "card_id": {
++          "name": "card_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "phase": {
++          "name": "phase",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "pending_completion": {
++          "name": "pending_completion",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "linked_at": {
++          "name": "linked_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "next_check": {
++          "name": "next_check",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "etag": {
++          "name": "etag",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "problem": {
++          "name": "problem",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "basecamp_card": {
++          "name": "basecamp_card",
++          "columns": [
++            "owner_id",
++            "account_id",
++            "card_id"
++          ],
++          "isUnique": true
++        },
++        "basecamp_due": {
++          "name": "basecamp_due",
++          "columns": [
++            "phase",
++            "next_check"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "basecamp_links_owner_id_task_id_pk": {
++          "columns": [
++            "owner_id",
++            "task_id"
++          ],
++          "name": "basecamp_links_owner_id_task_id_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "basecamp_locks": {
++      "name": "basecamp_locks",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "token": {
++          "name": "token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "calendar_action_owners": {
++      "name": "calendar_action_owners",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "handle": {
++          "name": "handle",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "calendar_action_owners_handle_unique": {
++          "name": "calendar_action_owners_handle_unique",
++          "columns": [
++            "handle"
++          ],
++          "isUnique": true
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "calendar_connections": {
++      "name": "calendar_connections",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "credentials": {
++          "name": "credentials",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "document": {
++          "name": "document",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "calendar_locks": {
++      "name": "calendar_locks",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "token": {
++          "name": "token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "codex_devices": {
++      "name": "codex_devices",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "key_hash": {
++          "name": "key_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "pair_hash": {
++          "name": "pair_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "setup_bucket": {
++          "name": "setup_bucket",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "setup_expires": {
++          "name": "setup_expires",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "last_seen": {
++          "name": "last_seen",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        },
++        "revoked_at": {
++          "name": "revoked_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "codex_devices_key_hash_unique": {
++          "name": "codex_devices_key_hash_unique",
++          "columns": [
++            "key_hash"
++          ],
++          "isUnique": true
++        },
++        "codex_devices_pair_hash_unique": {
++          "name": "codex_devices_pair_hash_unique",
++          "columns": [
++            "pair_hash"
++          ],
++          "isUnique": true
++        },
++        "codex_devices_active_owner": {
++          "name": "codex_devices_active_owner",
++          "columns": [
++            "owner_id"
++          ],
++          "isUnique": true,
++          "where": "\"codex_devices\".\"revoked_at\" IS NULL AND \"codex_devices\".\"owner_id\" IS NOT NULL"
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "codex_jobs": {
++      "name": "codex_jobs",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "task_id": {
++          "name": "task_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "task_stamp": {
++          "name": "task_stamp",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "title": {
++          "name": "title",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "payload": {
++          "name": "payload",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "state": {
++          "name": "state",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "device_id": {
++          "name": "device_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "thread_id": {
++          "name": "thread_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "message": {
++          "name": "message",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "''"
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "codex_jobs_task_version": {
++          "name": "codex_jobs_task_version",
++          "columns": [
++            "owner_id",
++            "task_id",
++            "task_stamp"
++          ],
++          "isUnique": true
++        },
++        "codex_jobs_owner_state": {
++          "name": "codex_jobs_owner_state",
++          "columns": [
++            "owner_id",
++            "state",
++            "created_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "email_capture_receipts": {
++      "name": "email_capture_receipts",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "email_id": {
++          "name": "email_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "payload": {
++          "name": "payload",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "sent_email_id": {
++          "name": "sent_email_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "sent_at": {
++          "name": "sent_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "email_capture_receipts_owner_id_email_id_pk": {
++          "columns": [
++            "owner_id",
++            "email_id"
++          ],
++          "name": "email_capture_receipts_owner_id_email_id_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "email_connections": {
++      "name": "email_connections",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "inbound_address": {
++          "name": "inbound_address",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "allowed_senders": {
++          "name": "allowed_senders",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "credentials": {
++          "name": "credentials",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "email_connections_inbound_address_unique": {
++          "name": "email_connections_inbound_address_unique",
++          "columns": [
++            "inbound_address"
++          ],
++          "isUnique": true
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "email_forwarding_senders": {
++      "name": "email_forwarding_senders",
++      "columns": {
++        "sender": {
++          "name": "sender",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "approved_at": {
++          "name": "approved_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "forwarding_sender_owner": {
++          "name": "forwarding_sender_owner",
++          "columns": [
++            "owner_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "email_sender_verifications": {
++      "name": "email_sender_verifications",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "sender_hash": {
++          "name": "sender_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "code_hash": {
++          "name": "code_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "issued_at": {
++          "name": "issued_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "attempts": {
++          "name": "attempts",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        }
++      },
++      "indexes": {
++        "verification_by_owner": {
++          "name": "verification_by_owner",
++          "columns": [
++            "owner_id",
++            "issued_at"
++          ],
++          "isUnique": false
++        },
++        "verification_by_sender": {
++          "name": "verification_by_sender",
++          "columns": [
++            "sender_hash",
++            "issued_at"
++          ],
++          "isUnique": false
++        },
++        "verification_expiry": {
++          "name": "verification_expiry",
++          "columns": [
++            "issued_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "marketing_library": {
++      "name": "marketing_library",
++      "columns": {
++        "owner": {
++          "name": "owner",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "revision": {
++          "name": "revision",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "content": {
++          "name": "content",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "return_hash": {
++          "name": "return_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "valid_until": {
++          "name": "valid_until",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "native_codes": {
++      "name": "native_codes",
++      "columns": {
++        "code_hash": {
++          "name": "code_hash",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "challenge": {
++          "name": "challenge",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "native_sessions": {
++      "name": "native_sessions",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "device_name": {
++          "name": "device_name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "access_hash": {
++          "name": "access_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "refresh_hash": {
++          "name": "refresh_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "access_expires": {
++          "name": "access_expires",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "refresh_expires": {
++          "name": "refresh_expires",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "verified_store": {
++          "name": "verified_store",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "store_expires": {
++          "name": "store_expires",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "revoked_at": {
++          "name": "revoked_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "native_sessions_access_hash_unique": {
++          "name": "native_sessions_access_hash_unique",
++          "columns": [
++            "access_hash"
++          ],
++          "isUnique": true
++        },
++        "native_sessions_refresh_hash_unique": {
++          "name": "native_sessions_refresh_hash_unique",
++          "columns": [
++            "refresh_hash"
++          ],
++          "isUnique": true
++        },
++        "native_sessions_owner": {
++          "name": "native_sessions_owner",
++          "columns": [
++            "owner_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "openai_connections": {
++      "name": "openai_connections",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "credentials": {
++          "name": "credentials",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "plugin_grants": {
++      "name": "plugin_grants",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "client_id": {
++          "name": "client_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "resource": {
++          "name": "resource",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "scope": {
++          "name": "scope",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "redirect_uri": {
++          "name": "redirect_uri",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "challenge": {
++          "name": "challenge",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "state": {
++          "name": "state",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "consent_hash": {
++          "name": "consent_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "code_hash": {
++          "name": "code_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "access_hash": {
++          "name": "access_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "refresh_hash": {
++          "name": "refresh_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "access_expires": {
++          "name": "access_expires",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "plugin_grants_consent_hash_unique": {
++          "name": "plugin_grants_consent_hash_unique",
++          "columns": [
++            "consent_hash"
++          ],
++          "isUnique": true
++        },
++        "plugin_grants_code_hash_unique": {
++          "name": "plugin_grants_code_hash_unique",
++          "columns": [
++            "code_hash"
++          ],
++          "isUnique": true
++        },
++        "plugin_grants_access_hash_unique": {
++          "name": "plugin_grants_access_hash_unique",
++          "columns": [
++            "access_hash"
++          ],
++          "isUnique": true
++        },
++        "plugin_grants_refresh_hash_unique": {
++          "name": "plugin_grants_refresh_hash_unique",
++          "columns": [
++            "refresh_hash"
++          ],
++          "isUnique": true
++        },
++        "plugin_grants_owner": {
++          "name": "plugin_grants_owner",
++          "columns": [
++            "owner_id"
++          ],
++          "isUnique": false
++        },
++        "plugin_grants_expiry": {
++          "name": "plugin_grants_expiry",
++          "columns": [
++            "expires_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "plugin_rotations": {
++      "name": "plugin_rotations",
++      "columns": {
++        "hash": {
++          "name": "hash",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "grant_id": {
++          "name": "grant_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "plugin_rotations_grant": {
++          "name": "plugin_rotations_grant",
++          "columns": [
++            "grant_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "plugin_rotations_grant_id_plugin_grants_id_fk": {
++          "name": "plugin_rotations_grant_id_plugin_grants_id_fk",
++          "tableFrom": "plugin_rotations",
++          "tableTo": "plugin_grants",
++          "columnsFrom": [
++            "grant_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "shortcut_connections": {
++      "name": "shortcut_connections",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "token_hash": {
++          "name": "token_hash",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "window_start": {
++          "name": "window_start",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        },
++        "window_count": {
++          "name": "window_count",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        }
++      },
++      "indexes": {
++        "shortcut_connections_token_hash_unique": {
++          "name": "shortcut_connections_token_hash_unique",
++          "columns": [
++            "token_hash"
++          ],
++          "isUnique": true
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "task_suggestion_locks": {
++      "name": "task_suggestion_locks",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "token": {
++          "name": "token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "task_suggestion_states": {
++      "name": "task_suggestion_states",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "payload": {
++          "name": "payload",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "task_suggestion_suppressions": {
++      "name": "task_suggestion_suppressions",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "suggestion_id": {
++          "name": "suggestion_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "state": {
++          "name": "state",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "accepted_task_ids": {
++          "name": "accepted_task_ids",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {
++        "task_suggestion_suppressions_owner_id_suggestion_id_pk": {
++          "columns": [
++            "owner_id",
++            "suggestion_id"
++          ],
++          "name": "task_suggestion_suppressions_owner_id_suggestion_id_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "testflight_memberships": {
++      "name": "testflight_memberships",
++      "columns": {
++        "proof_hash": {
++          "name": "proof_hash",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "testflight_memberships_owner": {
++          "name": "testflight_memberships_owner",
++          "columns": [
++            "owner_id",
++            "expires_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "workspaces": {
++      "name": "workspaces",
++      "columns": {
++        "owner_id": {
++          "name": "owner_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "revision": {
++          "name": "revision",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        },
++        "document": {
++          "name": "document",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    }
++  },
++  "views": {},
++  "enums": {},
++  "_meta": {
++    "schemas": {},
++    "tables": {},
++    "columns": {}
++  },
++  "internal": {
++    "indexes": {}
++  }
++}
+\ No newline at end of file
+diff --git a/drizzle/meta/_journal.json b/drizzle/meta/_journal.json
+index e8dc5702efe86c9fe8f02c86f60767ec4d735003..1114ad1e1b1e7bc07a28b3e158c412e4960cfecb 100644
+--- a/drizzle/meta/_journal.json
++++ b/drizzle/meta/_journal.json
+@@ -127,6 +127,13 @@
+       "when": 1798617172739,
+       "tag": "0017_shared_inbox",
+       "breakpoints": true
++    },
++    {
++      "idx": 18,
++      "version": "6",
++      "when": 1798623885887,
++      "tag": "0018_release_controls",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/lib/apple-purchases.ts b/lib/apple-purchases.ts
+index faf351f2eb565886dd04eb73e5f9663ea3c85547..a1b1f949997acbd1ab36a5819aa87881d221b0e8 100644
+--- a/lib/apple-purchases.ts
++++ b/lib/apple-purchases.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import { bindInstallation, currentSession, sessionStore, storeAllowed } from './native-store';
+ import { membershipRPC, membershipServer } from './membership';
+ import { InputError } from './validation';
+
+@@ -26,29 +27,33 @@ export async function purchaseRequest(
+   input: Record<string, unknown>,
+   request: typeof fetch = fetch,
+ ) {
+-  const store = env.FT_APP_STORE_ENVIRONMENT;
++  const { action, attemptId, signedTransaction, signedAppTransaction } = input;
++  const dual = env.FT_APP_STORE_ENVIRONMENT === 'Dual';
++  const installation = action === 'testflight' || action === 'installation';
++  // A signed installation selects the pool for this native session. Pending
++  // payments can be delivered independently, but the matching Apple verifier
++  // has to validate every transaction before it can change either projection.
++  const signedProof = installation || action === 'verify';
++  const store = dual
++    ? (signedProof ? input.expectedEnvironment : sessionStore(env, ownerId))
++    : env.FT_APP_STORE_ENVIRONMENT;
+   if (store !== 'Sandbox' && store !== 'Production') unavailable();
+-  // A build can refuse a mismatched deployment, never select another pool.
+-  if (
+-    input.expectedEnvironment !== undefined &&
+-    input.expectedEnvironment !== store
+-  )
++  if (dual && !currentSession(ownerId)) unavailable();
++  if ((dual || store === 'Production') && !storeAllowed(env, store)) unavailable();
++  if ((dual || input.expectedEnvironment !== undefined) && input.expectedEnvironment !== store)
+     unavailable();
+-  if (store === 'Production' && env.FT_MEMBERSHIP_ENABLED !== 'true')
+-    unavailable();
+-  const { action, attemptId, signedTransaction, signedAppTransaction } = input;
+-  if (action === 'testflight') {
+-    if (!testingEnabled(env) || input.expectedEnvironment !== 'Sandbox')
+-      unavailable();
++  if (installation) {
++    if ((action === 'testflight' ? 'Sandbox' : 'Production') !== store ||
++        input.expectedEnvironment !== store || !storeAllowed(env, store)) unavailable();
+     if (
+       typeof signedAppTransaction !== 'string' ||
+       signedAppTransaction.length > 96_000 ||
+       !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(signedAppTransaction)
+     )
+-      throw new InputError('Provide a signed sandbox app transaction.');
++      throw new InputError('Provide a signed Apple app transaction.');
+     const { origin, headers } = membershipServer(env);
+     const response = await request(
+-      new URL('/functions/v1/app-store/app/sandbox', origin),
++      new URL('/functions/v1/app-store/app/' + store.toLowerCase(), origin),
+       {
+         method: 'POST',
+         headers,
+@@ -58,7 +63,7 @@ export async function purchaseRequest(
+       },
+     ).catch(unavailable);
+     if (response.status === 400)
+-      throw new InputError('Could not verify this sandbox installation.');
++      throw new InputError('Could not verify this installation.');
+     if (!response.ok) unavailable();
+     const proof = (await response.json()) as {
+       status?: string;
+@@ -67,6 +72,7 @@ export async function purchaseRequest(
+     if (proof.status !== 'verified' || typeof proof.issuedAt !== 'number')
+       unavailable();
+     if (
++      store === 'Sandbox' &&
+       !(await enrollTester(env, ownerId, signedAppTransaction, proof.issuedAt))
+     )
+       throw Object.assign(
+@@ -75,6 +81,8 @@ export async function purchaseRequest(
+         ),
+         { status: 409 },
+       );
++    if ((dual || currentSession(ownerId)) &&
++        !(await bindInstallation(env, ownerId, store, proof.issuedAt))) unavailable();
+     return { status: 'verified', environment: store };
+   }
+   if (action === 'verify') {
+@@ -139,7 +147,7 @@ export async function purchaseRequest(
+   // A signed transaction can always be delivered. Never open a sandbox
+   // payment sheet until this workspace can actually use the test purchase.
+   if (
+-    testingEnabled(env) &&
++    store === 'Sandbox' && testingEnabled(env) &&
+     action !== 'cancel' &&
+     (await membershipMode(env, ownerId)) !== 'Sandbox'
+   )
+diff --git a/lib/http.ts b/lib/http.ts
+index 7b8bd51f2f409bc12505dd3c3cba7882d25fcaa1..b541840673592d87365bbcdc644f950615a02d73 100644
+--- a/lib/http.ts
++++ b/lib/http.ts
+@@ -46,7 +46,7 @@ export async function jsonBody(request: Request): Promise<unknown> {
+ export function fail(error: unknown): Response {
+   if (error instanceof InputError)
+     return Response.json(
+-      { error: error.message },
++      { error: error.message, code: error.code },
+       { status: error.status, headers: { 'Cache-Control': 'no-store' } },
+     );
+   console.error(
+diff --git a/lib/membership-mode.ts b/lib/membership-mode.ts
+index c640f0fcb2719a843b825813a39a3bc5a744e5c6..ed190e13d87d81a52d87bb3bc93e07c513baddc4 100644
+--- a/lib/membership-mode.ts
++++ b/lib/membership-mode.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import { currentSession, sessionStore, storeAllowed } from './native-store';
+ // Public rollout and pre-release testing are independent. Only enroll accounts
+ // the server has verified. A client flag, User-Agent or receipt URL isn't proof.
+ export type MembershipMode = 'Production' | 'Sandbox';
+@@ -10,17 +11,19 @@ export type MembershipFlags = {
+ };
+
+ export function testingEnabled(env: MembershipFlags) {
+-  return (
+-    env.FT_MEMBERSHIP_ENABLED !== 'true' &&
+-    env.FT_APP_STORE_ENVIRONMENT === 'Sandbox' &&
+-    env.FT_TESTFLIGHT_MEMBERSHIPS === 'true'
+-  );
++  return storeAllowed(env, 'Sandbox');
+ }
+
+ export async function membershipMode(
+   env: MembershipFlags,
+   owner: string,
+ ): Promise<MembershipMode | undefined> {
++  if (env.FT_APP_STORE_ENVIRONMENT === 'Dual') {
++    if (currentSession(owner)) return sessionStore(env, owner);
++    // Server work and the web follow public entitlements after launch.
++    // Before launch, preserve the existing verified beta on web and mail.
++    if (storeAllowed(env, 'Production')) return 'Production';
++  }
+   if (env.FT_MEMBERSHIP_ENABLED === 'true') return 'Production';
+   if (!testingEnabled(env) || !env.DB) return;
+   const admitted = await env.DB.prepare(
+diff --git a/lib/native-auth.ts b/lib/native-auth.ts
+index 14fa90c02e7e9cde7370ca23aa7347eb89e89c11..ce77c24caf6fef8f9492011482b71c2823189fd4 100644
+--- a/lib/native-auth.ts
++++ b/lib/native-auth.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import { authenticateStore, type StoreSession } from './native-store';
+ import { env } from 'cloudflare:workers';
+ import { InputError } from './validation';
+ import { digest, secretToken, verifyProof } from './native-security';
+@@ -6,9 +7,10 @@ const unauthorized = () => Object.assign(new InputError('Reconnect this device t
+ export async function nativeOwner(request: Request) {
+   const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
+   if (!/^ft_native_[A-Za-z0-9_-]{43}$/.test(token)) throw unauthorized();
+-  const row = await env.DB.prepare('SELECT owner_id FROM native_sessions WHERE access_hash = ? AND access_expires > ? AND revoked_at IS NULL')
+-    .bind(await digest(token), Date.now()).first<{ owner_id: string }>();
++  const row = await env.DB.prepare('SELECT id, owner_id, verified_store, store_expires FROM native_sessions WHERE access_hash = ? AND access_expires > ? AND revoked_at IS NULL')
++    .bind(await digest(token), Date.now()).first<StoreSession>();
+   if (!row) throw unauthorized();
++  authenticateStore(env, request, row);
+   return row.owner_id;
+ }
+ export async function issueNativeCode(owner: string, challenge: string) {
+diff --git a/lib/native-store.ts b/lib/native-store.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..df8f7a1a6cc9b24645dd9524cd1fc225fd8c6487
+--- /dev/null
++++ b/lib/native-store.ts
+@@ -0,0 +1,70 @@
++// Created by Cory McCabe
++import { AsyncLocalStorage } from 'node:async_hooks';
++import { InputError } from './validation';
++import type { MembershipFlags, MembershipMode } from './membership-mode';
++
++// Only a row fetched by the bearer authenticator can populate this context.
++// Reuse it through nested workspace, suggestions, calendar and metering calls.
++// Non-native requests (including forwarded mail) never inherit device access.
++export type StoreSession = {
++  id: string;
++  owner_id: string;
++  verified_store: string | null;
++  store_expires: number | null;
++};
++const context = new AsyncLocalStorage<{ session?: StoreSession }>();
++
++export function nativeStoreRoute(handle: (request: Request) => Promise<Response>) {
++  return (request: Request) => context.run({}, () => handle(request));
++}
++
++export function currentSession(owner: string) {
++  const session = context.getStore()?.session;
++  return session?.owner_id === owner ? session : undefined;
++}
++
++export function storeAllowed(env: MembershipFlags, store: MembershipMode) {
++  const dual = env.FT_APP_STORE_ENVIRONMENT === 'Dual';
++  return store === 'Production'
++    ? env.FT_MEMBERSHIP_ENABLED === 'true' &&
++        (dual || env.FT_APP_STORE_ENVIRONMENT === 'Production')
++    : env.FT_TESTFLIGHT_MEMBERSHIPS === 'true' &&
++        (dual || (env.FT_APP_STORE_ENVIRONMENT === 'Sandbox' &&
++          env.FT_MEMBERSHIP_ENABLED !== 'true'));
++}
++
++export function sessionStore(env: MembershipFlags, owner: string) {
++  const session = currentSession(owner);
++  const store = session?.verified_store;
++  if ((store === 'Sandbox' || store === 'Production') &&
++      (session?.store_expires ?? 0) > Date.now() && storeAllowed(env, store))
++    return store;
++}
++
++export function authenticateStore(env: MembershipFlags, request: Request, row: StoreSession) {
++  const scope = context.getStore();
++  if (scope) scope.session = row;
++  const path = new URL(request.url).pathname;
++  if (env.FT_APP_STORE_ENVIRONMENT !== 'Dual' ||
++      ['/api/native/session', '/api/native/purchases',
++       '/api/native/delete-account'].includes(path)) return;
++  const verified = sessionStore(env, row.owner_id);
++  // The header is a mismatch guard when an App Store install replaces a beta
++  // on the same device. It cannot enroll a session or select a billing pool.
++  if (!verified || request.headers.get('X-Followthrough-Store') !== verified)
++    throw Object.assign(new InputError('Reopen Followthrough to verify this installation.'), { status: 503, code: 'store_required' });
++}
++
++export async function bindInstallation(
++  env: MembershipFlags, owner: string, store: MembershipMode, issuedAt: number,
++) {
++  const session = currentSession(owner);
++  if (!env.DB || !session || !storeAllowed(env, store)) return false;
++  const now = Date.now();
++  const until = (store === 'Sandbox' ? issuedAt : now) + 90 * 86400_000;
++  if (!Number.isSafeInteger(issuedAt) || issuedAt <= 0 || issuedAt > now + 300_000 || until <= now) return false;
++  const result = await env.DB.prepare(
++    'UPDATE native_sessions SET verified_store = ?, store_expires = MIN(?, refresh_expires) WHERE id = ? AND owner_id = ? AND revoked_at IS NULL AND refresh_expires > ?',
++  ).bind(store, until, session.id, owner, now).run();
++  return result.meta.changes === 1;
++}
+diff --git a/lib/validation.ts b/lib/validation.ts
+index 3e6da19ee08fa5413b4c1596b72400dae1ed61f6..5d4b9fb177c1bae21f27d5ba5b6865a4f1b90a09 100644
+--- a/lib/validation.ts
++++ b/lib/validation.ts
+@@ -16,6 +16,7 @@ import { AI_ASSISTANTS } from './ai-assistant';
+ import { hasUnfinishedPrerequisites } from './task-prerequisites';
+ export class InputError extends Error {
+   status = 400;
++  code?: string;
+ }
+ export function object(value: unknown): Record<string, unknown> {
+   if (!value || typeof value !== 'object' || Array.isArray(value))
+diff --git a/tests/account-auth.test.ts b/tests/account-auth.test.ts
+index 50b778d1bb91c97de02ff2840f10dee3fda9f22e..6db2eafcd8e9ee2c157d7a3c04406ffc014c0092 100644
+--- a/tests/account-auth.test.ts
++++ b/tests/account-auth.test.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import * as nativeStore from '../lib/native-store';
+ import assert from 'node:assert/strict';
+ import { readFileSync } from 'node:fs';
+ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+@@ -73,7 +74,7 @@ function fixture(overrides: Record<string, string> = {}) {
+     './chatgpt-auth': chatgpt,
+   });
+   const native = load<typeof import('../lib/native-auth')>('../lib/native-auth.ts', {
+-    'cloudflare:workers': { env }, './validation': validation, './native-security': nativeSecurity,
++    'cloudflare:workers': { env }, './validation': validation, './native-security': nativeSecurity, './native-store': nativeStore,
+   });
+   const calendar = { googleConnected: false, icloudConnected: false };
+   const handlers = load<typeof import('../app/account-auth-handlers')>('../app/account-auth-handlers.ts', {
+@@ -394,6 +395,7 @@ test('device calendar endpoint imports busy intervals without event details', as
+   let saved: { owner: string; busy: unknown[]; device: string } | undefined;
+   const device = crypto.randomUUID();
+   const route = load<typeof import('../app/api/native/device-availability/route')>('../app/api/native/device-availability/route.ts', {
++    '@/lib/native-store': nativeStore,
+     '@/lib/http': {
+       requireOwner: async () => 'verified-workspace',
+       jsonBody: (request: Request) => request.json(),
+diff --git a/tests/google-disconnect-contention.test.ts b/tests/google-disconnect-contention.test.ts
+index 50a13575987ec2402ec412db074c97bdfc4da9ad..662f446818bfa5e421d04c2277a23af546853b1a 100644
+--- a/tests/google-disconnect-contention.test.ts
++++ b/tests/google-disconnect-contention.test.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import * as nativeStore from '../lib/native-store';
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+ import { readFileSync } from 'node:fs';
+@@ -116,7 +117,7 @@ function fixture(providers: {
+   };
+   type Route = { POST: (request: Request) => Promise<Response> };
+   const route = load<Route>('../app/api/calendars/route.ts', dependencies);
+-  const nativeRoute = load<Route>('../app/api/native/calendars/route.ts', { '../../calendars/route': route });
++  const nativeRoute = load<Route>('../app/api/native/calendars/route.ts', { '@/lib/native-store': nativeStore, '../../calendars/route': route });
+   const suggestionRoute = load<Route>('../app/api/suggestions/route.ts', dependencies);
+   const callback = load<{ GET: (request: Request) => Promise<Response> }>('../app/api/calendars/google/callback/route.ts', dependencies);
+   return { database, owner, retained, calendar, workspace, suggestions, route, nativeRoute, suggestionRoute, sync, callback, config: workers.env,
+diff --git a/tests/native-workspace-changes.test.ts b/tests/native-workspace-changes.test.ts
+index 16c03bcec53bca635e003c9904b1c53d7fce967a..9a973f1bf4434e32c8681ffb64a3299e9879426a 100644
+--- a/tests/native-workspace-changes.test.ts
++++ b/tests/native-workspace-changes.test.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import * as nativeStore from '../lib/native-store';
+ import assert from 'node:assert/strict';
+ import { readFileSync } from 'node:fs';
+ import { DatabaseSync } from 'node:sqlite';
+@@ -45,6 +46,7 @@ function fixture() {
+         },
+       },
+     },
++    '@/lib/native-store': nativeStore,
+     '@/lib/http': {
+       requireOwner: async (request: Request) => {
+         if (!request.headers.has('Authorization'))
+diff --git a/tests/release-controls.test.ts b/tests/release-controls.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9aa15d2e9f5bbfa7c8870fcecf1ee6cf1dbf3053
+--- /dev/null
++++ b/tests/release-controls.test.ts
+@@ -0,0 +1,115 @@
++// Created by Cory McCabe
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
++import test from 'node:test';
++import { purchaseRequest } from '../lib/apple-purchases';
++import { membershipMode } from '../lib/membership-mode';
++import { authenticateStore, nativeStoreRoute, type StoreSession } from '../lib/native-store';
++
++function fixture() {
++  const db = new DatabaseSync(':memory:');
++  const dir = new URL('../drizzle/', import.meta.url);
++  const journal = JSON.parse(readFileSync(new URL('meta/_journal.json', dir), 'utf8'));
++  for (const { tag } of journal.entries)
++    db.exec(readFileSync(new URL(tag + '.sql', dir), 'utf8'));
++  const DB = {
++    prepare: (sql: string) => ({
++      bind: (...params: SQLInputValue[]) => ({
++        run: async () => ({ meta: db.prepare(sql).run(...params) }),
++        first: async () => db.prepare(sql).get(...params),
++      }),
++    }),
++  } as unknown as D1Database;
++  const env = {
++    DB, FT_APP_STORE_ENVIRONMENT: 'Dual', FT_MEMBERSHIP_ENABLED: 'true',
++    FT_TESTFLIGHT_MEMBERSHIPS: 'true', FT_SUPABASE_URL: 'https://example.supabase.co',
++    FT_SUPABASE_SECRET_KEY: 'sb_secret_test',
++  };
++  for (const session of ['iphone', 'mac']) {
++    db.prepare('INSERT INTO native_sessions (id, owner_id, device_name, access_hash, refresh_hash, access_expires, refresh_expires, created_at) VALUES (?,?,?,?,?,?,?,?)')
++      .run(session, 'member', session, session, session, Date.now()+900000, Date.now()+80000000, Date.now());
++  }
++  const run = async (id: string, store: string, fn: () => Promise<void>, api = 'purchases') => {
++    const request = new Request('https://example.com/api/native/' + api,
++      { headers: { 'X-Followthrough-Store': store } });
++    await nativeStoreRoute(async (req) => {
++      const session = db.prepare('SELECT * FROM native_sessions WHERE id = ?').get(id);
++      authenticateStore(env, req, session as unknown as StoreSession);
++      await fn();
++      return new Response();
++    })(request);
++  };
++  const enroll = (id: string, store: 'Sandbox' | 'Production') => run(id, store, async () => {
++    const action = store === 'Sandbox' ? 'testflight' : 'installation';
++    const reply = await purchaseRequest(env, 'member', {
++      action, expectedEnvironment: store, signedAppTransaction: 'a.b.c',
++    }, async (url) => {
++      assert.equal(String(url), 'https://example.supabase.co/functions/v1/app-store/app/' + store.toLowerCase());
++      return Response.json({ status: 'verified', issuedAt: Date.now() });
++    });
++    assert.equal(reply.environment, store);
++  });
++  return { db, DB, env, enroll, run };
++}
++
++void test('two signed installations for one account use separate offers, slots, receipts and meters', async (t) => {
++  const { db, env, enroll, run } = fixture();
++  t.after(() => db.close());
++  for (const [phone, mac] of [['Sandbox', 'Production'], ['Production', 'Sandbox']] as const) {
++    await enroll('iphone', phone);
++    await enroll('mac', mac);
++    await Promise.all([['iphone', phone], ['mac', mac]].map(async ([id, store]) => {
++      const wrong = store === 'Production' ? 'Sandbox' : 'Production';
++      await assert.rejects(run(id, wrong, async () => assert.fail(), 'workspace'), { status: 503 });
++      await run(id, store, async () => {
++        await new Promise<void>((done) => setImmediate(done));
++        assert.equal(await membershipMode(env, 'member'), store);
++      }, 'workspace');
++      await run(id, store, async () => {
++        for (const action of ['offer', 'reserve', 'begin', 'cancel']) {
++          const input = { action, expectedEnvironment: store, attemptId: crypto.randomUUID() };
++          await assert.rejects(purchaseRequest(env, 'member', { ...input, expectedEnvironment: wrong },
++            async () => assert.fail()), { status: 503 });
++          const result = await purchaseRequest(env, 'member', input, async (url, init) => {
++            assert.match(String(url), /followthrough_apple_checkout$/);
++            const data = JSON.parse(String(init?.body));
++            assert.equal(data.p_environment, store);
++            assert.equal(data.p_owner_id, 'member');
++            return Response.json({ status: 'ready' });
++          });
++          assert.equal(result.environment, store);
++        }
++        await purchaseRequest(env, 'member', {
++          action: 'verify', expectedEnvironment: store, signedTransaction: 'x.y.z',
++        }, async (url) => {
++          assert.ok(String(url).endsWith('/verify/' + store.toLowerCase()));
++          return Response.json({ status: 'recorded' });
++        });
++      });
++    }));
++    assert.equal(await membershipMode(env, 'member'), 'Production');
++  }
++  db.exec('UPDATE native_sessions SET store_expires=0');
++  await assert.rejects(run('iphone','Production',async () => assert.fail(),'workspace'), { status: 503, code: 'store_required' });
++});
++
++void test('public switch blocks production even with a session, while verified beta still works', async t => {
++  const { db, env, run, enroll } = fixture();
++  t.after(() => db.close());
++  await enroll('mac', 'Production');
++  env.FT_MEMBERSHIP_ENABLED = 'false';
++  assert.equal(await membershipMode(env, 'outsider'), undefined);
++  await run('mac', 'Production', async () => {
++    for (const action of ['installation','verify','reserve','begin','cancel','offer'])
++      await assert.rejects(purchaseRequest(env,'member',{action,expectedEnvironment:'Production'},
++        async () => assert.fail('production request escaped the switch')), {status:503});
++  });
++  await assert.rejects(run('iphone','Sandbox',async () => assert.fail(),'capture'), {status:503});
++  await enroll('iphone','Sandbox');
++  await run('iphone','Sandbox',async () => {
++    assert.equal(await membershipMode(env,'member'),'Sandbox');
++  },'capture');
++  env.FT_TESTFLIGHT_MEMBERSHIPS = 'false';
++  await assert.rejects(run('iphone','Sandbox',async () => assert.fail(),'capture'), {status:503});
++});
+diff --git a/tests/smaller-start-api.test.ts b/tests/smaller-start-api.test.ts
+index 3d7575b675bf265ebd1e79e5a7304fb6b6faf2db..f15af97eea255003473d08a8e43068c18715bd27 100644
+--- a/tests/smaller-start-api.test.ts
++++ b/tests/smaller-start-api.test.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import * as nativeStore from '../lib/native-store';
+ import * as membershipMode from '../lib/membership-mode';
+ import test from 'node:test';
+ import * as calendarModel from '../lib/calendar-model';
+@@ -79,7 +80,7 @@ function fixture(naming = { openAIConnection: async () => ({ key: '', model: 'sy
+     '@/lib/calendar-store': calendar,
+     '@/lib/google-calendar': {}, '@/lib/calendar-security': security,
+   });
+-  const nativeRoute = load<typeof route>('../app/api/native/suggestions/route.ts', { '../../suggestions/route': route });
++  const nativeRoute = load<typeof route>('../app/api/native/suggestions/route.ts', { '@/lib/native-store': nativeStore, '../../suggestions/route': route });
+   return { database, owner, workspaceStore, suggestions, route, nativeRoute };
+ }
+
+diff --git a/tests/suggestion-erasure.test.ts b/tests/suggestion-erasure.test.ts
+index e6bf2b8f6e526fbd1b28c6c489a3a95d07405ee6..daadbd640f0dc4ec3f42df308818a3be5131819f 100644
+--- a/tests/suggestion-erasure.test.ts
++++ b/tests/suggestion-erasure.test.ts
+@@ -84,7 +84,7 @@ function fixture() {
+   const route = load('../app/api/account/data/route.ts', {
+     'cloudflare:workers': { env: { DB } },
+     '@/app/account-auth': { accountAuthConfig: () => null },
+-    '@/lib/http': { requireOwner: async () => 'former-owner', jsonBody: async () => ({ confirm: 'DELETE' }), fail: (error: unknown) => { throw error; } },
++    '@/lib/http': { requireOwner: async () => 'former-owner', jsonBody: async (r: Request) => r.body ? r.json() : ({ confirm: 'DELETE' }), fail: (error: unknown) => { throw error; } },
+     '@/lib/calendar-store': calendar, '@/lib/calendar-model': calendarModel,
+     '@/lib/suggestion-store': store,
+     '@/lib/basecamp-store': { withBasecampLock: async (_owner: string, work: () => Promise<unknown>) => work() },
+@@ -173,3 +173,22 @@ void test('a bounded erasure wait never deletes a busy refresh lease or starts d
+     });
+   } finally { f.database.close(); }
+ });
++
++void test('native deletion requires the matching account and exact confirmation before any erasure', async () => {
++  const f = fixture();
++  const remove = (body: object) => f.route.DELETE(new Request('http://localhost/api/native/delete-account', {
++    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
++  }));
++  try {
++    f.database.exec("INSERT INTO native_sessions VALUES ('former-owner'), ('other-account')");
++    await assert.rejects(remove({confirm: 'DELETE'}), {status: 409});
++    await assert.rejects(remove({expectedOwner: 'other-account', confirm: 'DELETE'}), {status: 409});
++    await assert.rejects(remove({expectedOwner: 'former-owner', confirm: 'delete'}), /Type DELETE/);
++    assert.equal(f.deletedUnderLease(), false);
++    assert.equal(f.database.prepare('SELECT * FROM native_sessions').all().length, 2);
++    const receipt = await remove({expectedOwner: 'former-owner', confirm: 'DELETE'});
++    assert.equal(receipt.status, 200);
++    assert.equal((await receipt.json() as {ok: boolean}).ok, true);
++    assert.deepEqual(f.database.prepare('SELECT * FROM native_sessions').all().map(row => row.owner_id), ['other-account']);
++  } finally { f.database.close(); }
++});
+diff --git a/tests/task-handoff-api.test.ts b/tests/task-handoff-api.test.ts
+index 2327f9fa0ebf72e165c8a5ea5624249372a0b68c..501b2696f3af66babf36ed0615f49821de78e8a2 100644
+--- a/tests/task-handoff-api.test.ts
++++ b/tests/task-handoff-api.test.ts
+@@ -1,4 +1,5 @@
+ // Created by Cory McCabe
++import * as nativeStore from '../lib/native-store';
+ import * as membershipMode from '../lib/membership-mode';
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -147,6 +148,7 @@ function fixture() {
+   );
+   type Route = { POST(request: Request): Promise<Response> };
+   const dependencies = {
++    '@/lib/native-store': nativeStore,
+     '@/lib/http': {
+       requireOwner: async (request: Request) => {
+         if (request.headers.get('authorization') === 'Bearer other-owner')

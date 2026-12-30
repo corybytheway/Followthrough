@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import * as nativeStore from '../lib/native-store';
 import * as membershipMode from '../lib/membership-mode';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -147,6 +148,7 @@ function fixture() {
   );
   type Route = { POST(request: Request): Promise<Response> };
   const dependencies = {
+    '@/lib/native-store': nativeStore,
     '@/lib/http': {
       requireOwner: async (request: Request) => {
         if (request.headers.get('authorization') === 'Bearer other-owner')
