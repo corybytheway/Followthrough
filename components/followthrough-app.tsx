@@ -13,14 +13,9 @@ import {
   type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { AssistantChooser, TaskHandoffDialog } from '@/components/task-handoff-dialog';
+import { TaskHandoffButton } from '@/components/task-handoff-button';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
-import { assistantDestination, type AIAssistant } from '@/lib/ai-assistant';
-import {
-  launchAssistantInBrowser,
-  readHandoffResponse,
-  reviewedHandoffTarget,
-} from '@/lib/assistant-launch';
+import { reviewedHandoffTarget } from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
 import Link from 'next/link';
 import { BrandMark } from '@/components/brand-mark';
@@ -109,7 +104,8 @@ import TaskSuggestions, {
   SuggestionSettings,
 } from '@/components/task-suggestions';
 import OpenAISettings from '@/components/openai-settings';
-import EmailCaptureSettings from '@/components/email-capture-settings';
+import { EmailForwarding } from '@/components/email-forwarding';
+import { accessDeadline, MembershipSettings } from '@/components/membership-settings';
 import AccountDataSettings from '@/components/account-data-settings';
 
 type Action = Record<string, unknown>;
@@ -254,6 +250,30 @@ export default function FollowthroughApp({
     },
     [accept],
   );
+  const membershipDeadline = accessDeadline(state.membership);
+  useEffect(() => {
+    if (!membershipDeadline) return;
+    let timer: number;
+    let stopped = false;
+    const check = () => {
+      clearTimeout(timer);
+      const remaining = membershipDeadline - Date.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647));
+      } else if (!document.hidden) {
+        void refresh(() => !stopped).catch(() => {
+          if (!stopped) timer = window.setTimeout(check, 30_000);
+        });
+      }
+    };
+    check();
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [membershipDeadline, refresh]);
   const commit = useCallback<Commit>(
     async (action) => {
       if (busyRef.current)
@@ -1431,83 +1451,7 @@ function TaskEditor({
     { blockers },
     state.tasks,
   );
-  const [choosingFor, setChoosingFor] = useState<string | null>(null);
-  const [openingHandoff, setOpeningHandoff] = useState(false);
-  const handoffAssistant = assistantDestination('', state.settings.aiAssistant);
-  const [handoffFallback, setHandoffFallback] = useState<{
-    prompt: string;
-    destination: ReturnType<typeof assistantDestination>;
-    copied: boolean;
-  } | null>(null);
-  const stopHandoffLaunch = useRef<(() => void) | null>(null);
-  const handoffRequest = useRef<AbortController | null>(null);
   const handoffTarget = reviewedHandoffTarget(openedTask, initial);
-  const taskVersion = `${initial.id}:${initial.updatedAt}`;
-  useEffect(
-    () => () => {
-      handoffRequest.current?.abort();
-      stopHandoffLaunch.current?.();
-    },
-    [taskVersion],
-  );
-  async function openTaskHandoff(assistant?: AIAssistant) {
-    if (!handoffTarget) return;
-    if (openingHandoff || saving || hasUnsavedChanges()) {
-      setLocalError('Save your changes before handing off this task.');
-      return;
-    }
-    setLocalError('');
-    if (!assistant && state.settings.askForAssistant) {
-      setChoosingFor(taskVersion);
-      return;
-    }
-    setOpeningHandoff(true);
-    const controller = new AbortController();
-    handoffRequest.current?.abort();
-    handoffRequest.current = controller;
-    try {
-      const response = await fetch('/api/codex/handoff', {
-        signal: controller.signal,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...handoffTarget, assistant }),
-      });
-      const handoff = await readHandoffResponse(response, assistant, () =>
-        onHandoffConflict(controller.signal),
-      );
-      if (controller.signal.aborted) return;
-      if (!handoff) {
-        setChoosingFor(taskVersion);
-        return;
-      }
-      const destination = assistantDestination(handoff.prompt, handoff.assistant);
-      if (destination.requiresPaste) {
-        let copied = false;
-        try {
-          await navigator.clipboard.writeText(handoff.prompt);
-          copied = true;
-        } catch { /* The dialog keeps the complete brief available for manual copy. */ }
-        if (controller.signal.aborted) return;
-        setHandoffFallback({ prompt: handoff.prompt, destination, copied });
-        return;
-      }
-      if (controller.signal.aborted) return;
-      stopHandoffLaunch.current?.();
-      stopHandoffLaunch.current = launchAssistantInBrowser(destination);
-    } catch (error) {
-      if (!controller.signal.aborted)
-        setLocalError(
-          error instanceof Error
-            ? error.message
-            : 'Could not hand off this task. Try again.',
-        );
-    } finally {
-      if (handoffRequest.current === controller) {
-        handoffRequest.current = null;
-        setOpeningHandoff(false);
-      }
-    }
-  }
   const expectedFields: Action = {
     title: openedTask.title,
     projectId: openedTask.projectId,
@@ -1566,6 +1510,8 @@ function TaskEditor({
   function hasUnsavedChanges() {
     return !validTime(status) || Object.keys(taskPatch()).length > 0;
   }
+
+  const dirty = hasUnsavedChanges();
 
   async function submit(
     e: { preventDefault: () => void },
@@ -1647,7 +1593,7 @@ function TaskEditor({
           <p className="form-error" role="alert">
             This task changed while it was open. Review the latest details before handing it off.
           </p>
-          {hasUnsavedChanges() ? (
+          {dirty ? (
             <p className="secondary-text">Save your edits or close the task to discard them.</p>
           ) : (
             <Button type="button" variant="outline" disabled={saving} onClick={onReviewLatest}>
@@ -1657,50 +1603,21 @@ function TaskEditor({
         </>
       )}
       {initial.id && status !== 'done' && status !== 'archived' && handoffTarget && (
-        <>
-          <Button
-            type="button"
-            className="do-task-button"
-            disabled={openingHandoff || saving}
-            onClick={() => void openTaskHandoff()}
-          >
-            {openingHandoff ? <Loader2 className="spin" /> : <ArrowUpRight />}{' '}
-            {openingHandoff ? 'Opening assistant…' : 'Do this for me'}
-          </Button>
-          {choosingFor === taskVersion && (
-            <AssistantChooser
-              onCancel={() => setChoosingFor(null)}
-              onSelect={(assistant) => {
-                setChoosingFor(null);
-                void openTaskHandoff(assistant);
-              }}
-            />
-          )}
-          {!state.settings.askForAssistant && !handoffAssistant.browserPrefillsPrompt && (
-            <p className="secondary-text">
-              Copy task details and open {handoffAssistant.name}
-            </p>
-          )}
-          {handoffFallback && (
-            <TaskHandoffDialog
-              key={taskVersion}
-              prompt={handoffFallback.prompt}
-              destination={handoffFallback.destination}
-              initiallyCopied={handoffFallback.copied}
-              open
-              onOpenChange={(open) => {
-                if (!open) setHandoffFallback(null);
-              }}
-              onContinue={() => {
-                stopHandoffLaunch.current?.();
-                stopHandoffLaunch.current = launchAssistantInBrowser(
-                  handoffFallback.destination,
-                );
-                setHandoffFallback(null);
-              }}
-            />
-          )}
-        </>
+        <TaskHandoffButton
+          key={JSON.stringify([
+            initial.id,
+            initial.updatedAt,
+            dirty,
+            state.settings.aiAssistant,
+            state.settings.askForAssistant,
+          ])}
+          target={handoffTarget}
+          preference={state.settings.aiAssistant}
+          ask={state.settings.askForAssistant}
+          dirty={dirty}
+          saving={saving}
+          onConflict={onHandoffConflict}
+        />
       )}
       {initial.captureMode === 'basic' && initial.estimateProvisional && (
         <div className="draft-note">
@@ -2292,6 +2209,10 @@ function SettingsPanel({
         </Button>
       </form>
       <div className="connections">
+        <MembershipSettings
+          membership={state.membership}
+          forwarding={state.integrations.email.connected}
+        />
         <AIAssistantSettings
           value={state.settings.aiAssistant}
           askForAssistant={state.settings.askForAssistant}
@@ -2300,7 +2221,10 @@ function SettingsPanel({
         <CalendarSettings />
         <SuggestionSettings />
         <OpenAISettings />
-        {state.integrations.emailSetupAvailable && <EmailCaptureSettings />}
+        {(state.membership?.features.emailForwarding ||
+          state.integrations.email.connected) && (
+          <EmailForwarding membership={state.membership} />
+        )}
         <div className="settings-card">
           <MessageSquare />
           <h2>Chat capture</h2>

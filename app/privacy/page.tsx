@@ -27,23 +27,18 @@ export default async function PrivacyPage() {
           account and can be reset in Settings.
         </p>
         <p>
-          If you explicitly enable Gmail suggestions, Followthrough requests
-          read-only Gmail access for your connected Google account. It reviews
-          seven days of Inbox conversations, excluding Promotions, Social, Spam
-          and Trash, and recent sent replies in those conversations. Selected
-          plain-text email content is sent to OpenAI to identify clear actions.
-          Attachments and remote content are excluded. Full email bodies are not
-          stored in tasks or calendar descriptions. Minimal evidence and
-          proposed tasks are encrypted; unreviewed suggestions expire after
-          thirty days and content-free dismissal identifiers after ninety days.
-          Turning off Gmail suggestions stops reading and removes pending email
-          suggestions. Tasks you already accepted remain part of your workspace.
+          Email forwarding works without access to your mailbox. When enabled,
+          Resend receives messages sent to your capture address. For approved
+          senders, the subject and message become task input and may be sent
+          to OpenAI for planning. Resend can deliver a confirmation to the sender.
+          Followthrough no longer reviews inboxes. Tasks you previously accepted
+          stay in your workspace until you delete them.
         </p>
         <p>
           Followthrough’s use and transfer of information received from Google
-          APIs adheres to the Google API Services User Data Policy, including
-          its Limited Use requirements. OpenAI requests use store: false. This
-          disables response application-state storage; it does not establish
+          APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including
+          its Limited Use requirements. We do not sell Google data or use it for advertising or to train generalized AI models. OpenAI requests use <code>store: false</code>. This
+          disables response application-state storage. It does not establish
           Zero Data Retention. OpenAI may retain content in abuse-monitoring
           logs according to your organization’s applicable controls and
           policies.{' '}
@@ -64,7 +59,8 @@ export default async function PrivacyPage() {
           including your primary calendar. Optional
           iCloud and Zoho calendar credentials are also stored encrypted and
           used to read the calendars you select. Background planning can run
-          while the site is closed.
+          while the site is closed. You can disconnect in Settings or revoke
+          access in <a href="https://myaccount.google.com/connections">Google Account connections</a>.
         </p>
         <p>
           When AI planning is available, Followthrough sends your original

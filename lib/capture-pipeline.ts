@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import type { AIRequestUsage } from './ai-usage';
 import type { Workspace } from './model';
 import { aiDrafts, basicDraft, normalizeGeneratedTitle } from './capture';
 import { authoredEmailText } from './email-task-reconciliation';
@@ -83,12 +84,29 @@ export async function prepareCaptureDrafts(
   model = 'gpt-5.6-luna',
   ownerId?: string,
   context?: CaptureContext,
+  captureKey?: string,
 ): Promise<PreparedCapture[]> {
   const emailText = context?.email ? authoredEmailText(context.email) : undefined;
   if (key) {
     try {
+      const meter =
+        ownerId && !context?.email
+          ? await (await import('./membership-policy')).captureMeter(
+              ownerId,
+              workspace,
+              captureKey,
+            )
+          : undefined;
+      if (meter?.kind === 'exhausted')
+        return [fallbackCapture(source, workspace)];
+      const usage: AIRequestUsage | undefined = ownerId
+        ? {
+            owner: ownerId,
+            kind: meter?.kind === 'pro' ? 'pro-capture' : 'standard',
+          }
+        : undefined;
       const drafts = assignEmailProjects(
-        (await aiDrafts(source, workspace, key, model, ownerId, emailText)).map(
+        (await aiDrafts(source, workspace, key, model, usage, emailText)).map(
           (draft) => ({ ...draft, source, status: 'ready' as const }),
         ),
         workspace,
@@ -99,6 +117,10 @@ export async function prepareCaptureDrafts(
         if (draft.existingTaskId && !workspace.tasks.some((task) => task.id === draft.existingTaskId && task.projectId === draft.projectId))
           throw new Error('The email project does not match the existing task.');
       });
+      // A multi-task result costs one AI capture. Fallbacks and provider
+      // failures spend nothing. A concurrent last use still saves basic text.
+      if (meter?.kind === 'free' && !(await meter.consume()))
+        return [fallbackCapture(source, workspace)];
       return drafts;
     } catch (error) {
       // Email webhooks can retry. Failed reconciliation must not create a

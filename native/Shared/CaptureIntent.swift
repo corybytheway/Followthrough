@@ -106,7 +106,7 @@ struct SavedTasksSnippet: SnippetIntent {
                         Text("^[\(taskIDs.count) task](inflect: true)")
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.followAccent)
+                    .foregroundStyle(Color.followMint)
                     ForEach(tasks) { task in
                         Button(intent: OpenCapturedTaskIntent(id: task.id)) {
                             HStack(spacing: 10) {
@@ -114,7 +114,7 @@ struct SavedTasksSnippet: SnippetIntent {
                                     .font(.headline).lineLimit(2)
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
-                                Image(systemName: "arrow.up.right").foregroundStyle(Color.followAccent)
+                                Image(systemName: "arrow.up.right").foregroundStyle(Color.followMint)
                             }
                             .frame(minHeight: 44)
                         }
@@ -210,7 +210,7 @@ private struct SavedTaskDetails: View {
                     .font(.system(size: bodySize - 1))
                     .padding(.leading, 10)
                     .overlay(alignment: .leading) {
-                        Capsule().fill(Color.followAccent).frame(width: 3)
+                        Capsule().fill(Color.followMint).frame(width: 3)
                     }
             }
         }
@@ -226,7 +226,7 @@ private struct SavedTaskDetails: View {
                 Image(.followthroughMark)
                     .font(.system(size: titleSize))
                     .frame(width: titleSize)
-                    .foregroundStyle(Color.followAccent)
+                    .foregroundStyle(Color.followMint)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: titleSize, weight: .bold))
@@ -322,7 +322,7 @@ private struct SavedTaskDetails: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: bodySize - 1))
-                        .foregroundStyle(step.done ? Color.followAccent : Color.primary.opacity(0.5))
+                        .foregroundStyle(step.done ? Color.followMint : Color.primary.opacity(0.5))
                         .accessibilityLabel(step.done ? "Complete" : "Incomplete")
                     Text(step.title)
                         .strikethrough(step.done)

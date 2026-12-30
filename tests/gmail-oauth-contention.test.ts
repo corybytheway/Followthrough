@@ -4,7 +4,6 @@ import * as calendarModel from '../lib/calendar-model';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { setImmediate } from 'node:timers/promises';
 import ts from 'typescript';
 import { emptyCalendarConnection, type CalendarCredentials } from '../lib/calendar-model';
 import * as security from '../lib/calendar-security';
@@ -27,7 +26,7 @@ function load<T>(file: string, dependencies: Record<string, unknown>): T {
 }
 
 for (const purpose of ['gmail', 'calendar'] as const) {
-  void test(`${purpose} OAuth waits for an active suggestion refresh and completes without another consent`, async () => {
+  void test(`${purpose} callback consumes its state independently of the suggestion lock`, async () => {
     const database = new DatabaseSync(':memory:');
     database.exec(readFileSync(new URL('../drizzle/0008_task_suggestions.sql', import.meta.url), 'utf8'));
     database.exec(readFileSync(new URL('../drizzle/0009_suggestion_suppressions.sql', import.meta.url), 'utf8'));
@@ -67,9 +66,7 @@ for (const purpose of ['gmail', 'calendar'] as const) {
     });
     const provider = deferred();
     const acquired = deferred();
-    const callbackReachedLease = deferred();
     let exchanges = 0;
-    let callbackWait: number | undefined;
     const callback = load<{ GET: (request: Request) => Promise<Response> }>('../app/api/calendars/google/callback/route.ts', {
       '@/lib/http': { requireOwner: async () => owner }, '@/lib/calendar-store': calendar,
       '@/lib/google-calendar': {
@@ -82,16 +79,7 @@ for (const purpose of ['gmail', 'calendar'] as const) {
         calendarChoices: () => originalConnection.googleCalendars,
       },
       '@/lib/calendar-security': security, '@/lib/validation': validation,
-      '@/lib/gmail-suggestions': { GMAIL_SCOPE: gmailScope, gmailGet: async () => ({ emailAddress: email }) },
       '@/lib/calendar-model': calendarModel,
-      '@/lib/suggestion-store': {
-        ...store,
-        withSuggestionLock: (account: string, run: (lease: string) => Promise<unknown>, options?: { waitMs?: number }) => {
-          callbackWait = options?.waitMs;
-          callbackReachedLease.resolve();
-          return store.withSuggestionLock(account, run, options);
-        },
-      },
     });
     const refresh = store.withSuggestionLock(owner, async (lease) => {
       acquired.resolve();
@@ -107,30 +95,23 @@ for (const purpose of ['gmail', 'calendar'] as const) {
     try {
       await acquired.promise;
       const originalLease = database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get(owner)?.token;
-      let finished = false;
-      callbackResult = callback.GET(new Request('http://localhost/api/calendars/google/callback?state=test-state&code=test-code')).then((response) => { finished = true; return response; });
-      await callbackReachedLease.promise;
-      await setImmediate();
-      assert.equal(finished, false, 'A background refresh must not turn valid consent into a failed redirect.');
-      assert.equal(exchanges, 1);
+      callbackResult = callback.GET(new Request('http://localhost/api/calendars/google/callback?state=test-state&code=test-code'));
+      const response = await callbackResult;
       assert.equal(database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get(owner)?.token, originalLease);
       provider.resolve();
       await refresh;
-      const response = await callbackResult;
       assert.equal(response.status, 303);
-      assert.equal(response.headers.get('location'), `http://localhost/?${purpose}=connected`);
-      assert.equal(callbackWait, 30_000);
-      assert.equal(exchanges, 1);
+      assert.equal(response.headers.get('location'), 'http://localhost/?' + (purpose === 'gmail' ? 'gmail=failed' : 'calendar=connected'));
+      assert.equal(exchanges, purpose === 'gmail' ? 0 : 1);
       assert.equal(credentials.oauth, undefined);
-      assert.equal(credentials.google?.refreshToken, 'new-refresh');
+      assert.equal(credentials.google?.refreshToken, purpose === 'gmail' ? 'old-refresh' : 'new-refresh');
       assert.deepEqual(connection, originalConnection);
       const state = await store.readSuggestions(owner);
-      assert.equal(state.gmail.enabled, purpose === 'gmail');
+      assert.equal(state.gmail.enabled, false);
       assert.equal(state.gmail.error, null);
       assert.equal(state.gmail.lastChecked, null);
       assert.equal(state.feedback.pattern.label, 'Cached pattern');
-      assert.deepEqual(state.gmail.queue, purpose === 'gmail' ? ['recent-thread'] : []);
-      if (purpose === 'gmail') assert.ok(state.gmail.consentedAt);
+      assert.deepEqual(state.gmail.queue, []);
       assert.equal(database.prepare('SELECT token FROM task_suggestion_locks WHERE owner_id = ?').get(owner), undefined);
     } finally {
       provider.resolve();

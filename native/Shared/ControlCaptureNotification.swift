@@ -36,12 +36,14 @@ struct ControlCapturePreview: Codable {
     let title: String
     let projectLabel: String?
     let actions: [ControlCaptureTaskAction]
+    var accessEndsAt: Date? = nil
 
     private static var url: URL { SharedStorage.directory.appendingPathComponent("control-capture.json") }
 
     static func read() -> Self? {
         guard let data = try? Data(contentsOf: url),
               let preview = try? JSONDecoder().decode(Self.self, from: data),
+              preview.accessEndsAt.map({ $0 > Date.now }) ?? true,
               ControlCaptureNotifications.sharedWorkspaceID == preview.target.workspaceID
         else { return nil }
         return preview

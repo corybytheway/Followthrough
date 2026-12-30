@@ -112,6 +112,7 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
     var splitPreference: TaskSplitPreference?
     var captureGroupId: String?
     var captureIndex: Int?
+    var captureMode: String?
     var active: Bool { deletedAt == nil && status != "archived" && status != "done" }
     func isSameVersion(as current: FTTask?) -> Bool {
         id == current?.id && updatedAt == current?.updatedAt
@@ -287,7 +288,93 @@ struct FTSettings: Codable, Hashable, Sendable {
     var aiAssistant: String? = nil
     var askForAssistant: Bool? = nil
 }
+// Access is server-issued. Older servers omit the field. A null response
+// means verification failed and must never be shown as a downgrade.
+struct FTMembership: Codable, Equatable, Sendable {
+    struct Features: Codable, Equatable, Sendable {
+        let emailForwarding: Bool
+        let lockScreenWidgets: Bool
+        let controlCenterWidgets: Bool
+    }
+    struct Usage: Codable, Equatable, Sendable {
+        struct Allowance: Codable, Equatable, Sendable {
+            let used: Int
+            let limit: Int
+        }
+        let aiCapturesThisWeek: Allowance
+        let handoffsToday: Allowance
+    }
+    let status: String
+    var plan: String?
+    var trialStartedAt: String?
+    var trialEndsAt: String?
+    var paidThrough: String?
+    var hasPro: Bool = false
+    var sandbox: Bool?
+    var features: Features?
+    var freeUsage: Usage?
+    #if DEBUG && os(macOS)
+    // Only the isolated Mac preview currently supplies this offer.
+    var foundingLifetimeAvailable: Bool?
+    #endif
+
+    var trialEnd: Date? { trialEndsAt.flatMap(Date.iso) }
+    var accessEnd: Date? {
+        if status == "trial" { return trialEnd }
+        if status == "paid" || status == "grace" { return paidThrough.flatMap(Date.iso) }
+        return nil
+    }
+    enum Phase { case eligible, trial, free, paid, grace, unavailable }
+    func phase(at now: Date) -> Phase {
+        switch status {
+        case "eligible": return .eligible
+        case "free": return .free
+        case "trial", "paid", "grace":
+            guard hasPro else { return .unavailable }
+            if status == "paid" && plan == "lifetime" { return .paid }
+            // A renewal could have happened on another device. Refresh before
+            // announcing a downgrade, even when the workspace revision is equal.
+            guard let end = accessEnd, end > now else { return .unavailable }
+            return status == "trial" ? .trial : (status == "grace" ? .grace : .paid)
+        default: return .unavailable
+        }
+    }
+    func daysLeft(at now: Date) -> Int {
+        guard phase(at: now) == .trial, let end = trialEnd else { return 0 }
+        return min(30, Int(ceil(end.timeIntervalSince(now) / 86_400)))
+    }
+
+    // The extension only needs these permissions and their absolute deadline.
+    struct WidgetAccess: Codable, Equatable, Sendable {
+        let lockScreen: Bool
+        let controlCenter: Bool
+        let until: Date?
+        func allowsDetails(at date: Date) -> Bool { lockScreen && (until.map { date < $0 } ?? true) }
+        func allowsQuickEntry(at date: Date) -> Bool { controlCenter && (until.map { date < $0 } ?? true) }
+    }
+    var widgetAccess: WidgetAccess {
+        let valid = hasPro && (accessEnd != nil || (status == "paid" && plan == "lifetime"))
+        return WidgetAccess(lockScreen: valid && features?.lockScreenWidgets == true,
+                            controlCenter: valid && features?.controlCenterWidgets == true,
+                            until: accessEnd)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decodeIfPresent(_ type: FTMembership.Type, forKey key: Key) throws -> FTMembership? {
+        guard contains(key) else { return nil }
+        return (try? decode(type, forKey: key)) ?? FTMembership(status: "unavailable")
+    }
+}
+
+struct WorkspaceConnections: Codable, Equatable, Sendable {
+    struct Email: Codable, Equatable, Sendable { let connected: Bool }
+    var email: Email?
+}
+
 struct Workspace: Codable, Equatable, Sendable {
+    var membership: FTMembership? = nil
+    var integrations: WorkspaceConnections? = nil
     var projects: [FTProject]; var tasks: [FTTask]; var busy: [FTBusy]; var blocks: [FTBlock]
     var settings: FTSettings; var plannedAt: String?; var currentDate: String; var revision: Int; var warnings: [FTWarning]
     var supportsChangeWait: Bool? = nil

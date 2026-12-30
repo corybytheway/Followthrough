@@ -9,7 +9,7 @@ import { seal, unseal, hash, pkceChallenge } from '../lib/calendar-security';
 import { newAccountWorkspace, type Snapshot, type Task } from '../lib/model';
 import { emptyCalendarConnection } from '../lib/calendar-model';
 import { taskInput } from '../lib/validation';
-import { calendarDescription } from '../lib/google-calendar';
+import { calendarDescription, GOOGLE_SCOPES } from '../lib/google-calendar';
 import { workspaceSuggestions } from '../lib/suggestion-engine';
 import type {
   SuggestionCandidate,
@@ -191,9 +191,17 @@ const localCandidates = workspaceSuggestions(w, now),
       },
     ],
   };
+const linkedWorkflow: SuggestionCandidate = {
+  ...gmail,
+  key: 'workflow:synthetic:brief-1',
+  pattern: 'workflow:studio:review brief',
+  kind: 'workflow',
+  source: { kind: 'followthrough', label: 'Your workflow', taskTitle: 'Prepare a project brief' },
+  reason: 'The last three project briefs were followed by an estimate.',
+};
 async function items() {
   return Promise.all(
-    [...localCandidates, gmail].map(async (c) => {
+    [...localCandidates, gmail, linkedWorkflow].map(async (c) => {
       const { key: sourceKey, pattern, ...fields } = c;
       return {
         ...fields,
@@ -211,7 +219,7 @@ const google = {
   clientId: 'synthetic-local-test.apps.googleusercontent.com',
   clientSecret: 'synthetic',
   refreshToken: 'synthetic-not-a-real-google-token',
-  scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+  scopes: GOOGLE_SCOPES,
 };
 async function seed() {
   sql('DELETE FROM task_suggestion_suppressions WHERE owner_id=?', [owner]);
@@ -260,6 +268,15 @@ const before = await call('/api/native/workspace', undefined, token),
 assert.equal(response.status, 200);
 assert.equal(response.data.status.available, true);
 assert.ok(response.data.suggestions.length >= 4);
+assert.equal(response.data.status.gmailEnabled, false);
+assert.ok(response.data.suggestions.every((item) => item.kind !== 'gmail'));
+const stale = (await items()).find((item) => item.kind === 'gmail')!;
+assert.equal(
+  (await call('/api/native/suggestions', {
+    action: 'accept', id: stale.id, version: stale.version, drafts: stale.drafts,
+  }, token)).status,
+  400,
+);
 const after = await call('/api/native/workspace', undefined, token);
 assert.deepEqual(after.data.tasks, before.data.tasks);
 assert.deepEqual(after.data.blocks, before.data.blocks);
@@ -342,16 +359,29 @@ assert.equal(
   ).data.suggestions.some((item) => item.id === routine.id),
   false,
 );
-const email = response.data.suggestions.find(
-  (i: TaskSuggestion) => i.kind === 'gmail',
+// A refresh drops synthetic workflows that don't occur in the actual history.
+// Reinsert the linked fixture before exercising concurrent acceptance.
+const linked = response.data.suggestions.find(
+  (i: TaskSuggestion) => i.kind === 'workflow' && i.drafts.length === 2,
 );
-assert.ok(email);
-const edited = structuredClone(email.drafts);
+assert.ok(linked);
+const refreshed = await unseal<SuggestionState>(
+  (sql('SELECT payload FROM task_suggestion_states WHERE owner_id=?', [owner]) as string[][])[0][0],
+  key!,
+  `suggestions:${owner}`,
+);
+assert.ok(refreshed.items.every((item) => item.kind !== 'gmail'));
+refreshed.items.push(linked);
+sql('UPDATE task_suggestion_states SET payload=? WHERE owner_id=?', [
+  await seal(refreshed, key!, `suggestions:${owner}`),
+  owner,
+]);
+const edited = structuredClone(linked.drafts);
 edited[0].title = 'Review the revised project brief';
 const accept = {
   action: 'accept',
-  id: email.id,
-  version: email.version,
+  id: linked.id,
+  version: linked.version,
   drafts: edited,
 };
 const secondDevice = await issue();
@@ -367,16 +397,16 @@ assert.equal(
 );
 let saved = (await call('/api/native/workspace', undefined, token)).data;
 const created = saved.tasks.filter(
-  (t: Task) => t.provenance?.suggestionId === email.id,
+  (t: Task) => t.provenance?.suggestionId === linked.id,
 );
 assert.equal(created.length, 2);
 assert.equal(created[0].title, edited[0].title);
 assert.deepEqual(created[1].blockers, [created[0].id]);
 assert.ok(created.every((t: Task) => !t.source.includes('Anna')));
 const calendarPayload = await calendarDescription(created[0]);
-assert.ok(!calendarPayload.includes(email.reason));
-assert.ok(!calendarPayload.includes(email.source.sender!));
-assert.ok(calendarPayload.includes('Suggested from Gmail'));
+assert.ok(!calendarPayload.includes(linked.reason));
+assert.ok(!calendarPayload.includes(gmail.source.sender!));
+assert.ok(calendarPayload.includes('Suggested from Your workflow'));
 // Recover the queue when the workspace save succeeded before queue acknowledgement.
 const row = sql('SELECT payload FROM task_suggestion_states WHERE owner_id=?', [
     owner,
@@ -387,7 +417,7 @@ const row = sql('SELECT payload FROM task_suggestion_states WHERE owner_id=?', [
     `suggestions:${owner}`,
   );
 state.items = state.items.map((i: TaskSuggestion) =>
-  i.id === email.id ? email : i,
+  i.id === linked.id ? linked : i,
 );
 sql('UPDATE task_suggestion_states SET payload=? WHERE owner_id=?', [
   await seal(state, key!, `suggestions:${owner}`),
@@ -399,7 +429,7 @@ assert.equal(
 );
 assert.equal(
   (await call('/api/native/workspace', undefined, token)).data.tasks.filter(
-    (t: Task) => t.provenance?.suggestionId === email.id,
+    (t: Task) => t.provenance?.suggestionId === linked.id,
   ).length,
   2,
 );
@@ -480,7 +510,7 @@ assert.deepEqual(
 assert.equal(
   (await call('/api/native/suggestions', { action: 'connect_gmail' }, token))
     .status,
-  400,
+  410,
 );
 assert.equal(
   (await call('/api/native/suggestions', { action: 'disable_gmail' }, token))
@@ -500,5 +530,5 @@ writeFileSync('native/local-session-ios.json', JSON.stringify(await issue()), {
   mode: 0o600,
 });
 console.log(
-  'PASS: local API isolation, no pending plan mutations, stale review, feedback/reset, dismissal persistence, edited grouped acceptance, dependency mapping, concurrent retries, interrupted-save recovery, smaller-start update, denied Gmail consent preservation, explicit AI consent and Gmail disable. Synthetic fixtures ready on localhost:4319.',
+  'PASS: local API isolation, no pending plan mutations, stale review, feedback/reset, dismissal persistence, edited grouped acceptance, dependency mapping, concurrent retries, interrupted-save recovery, smaller-start update, Calendar consent preservation and retired Gmail access. Synthetic fixtures ready on localhost:4319.',
 );

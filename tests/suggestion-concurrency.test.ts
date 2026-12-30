@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import * as membershipMode from '../lib/membership-mode';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -48,6 +49,7 @@ void test('a concurrent task appearing during a failed CAS save is rejected on m
     './actions': { applyAction },
     './validation': { InputError, object, text },
     './scheduler': { plan, localDay },
+    './membership-mode': membershipMode,
     './capture-status': { normalizeCaptureStatus: (value: unknown) => value },
   };
   const exports: { mutate?: (owner: string, input: unknown) => Promise<unknown> } = {};

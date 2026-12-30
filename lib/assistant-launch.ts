@@ -1,6 +1,6 @@
 // Created by Cory McCabe
 import { assistantPlatform } from './assistant-instructions';
-import type { AIAssistant } from './ai-assistant';
+import type { AIAssistant, assistantDestination } from './ai-assistant';
 import type { Task } from './model';
 
 type TaskVersion = Pick<Task, 'id' | 'updatedAt'>;
@@ -31,73 +31,72 @@ export async function readHandoffResponse(
   return result.handoff;
 }
 
-type Destination = { appUrl: string | null; browserUrl: string; mobileAppUrl?: string };
-type LaunchEnvironment = {
-  open: (url: string) => void;
-  listen: (event: 'blur' | 'hidden', callback: () => void) => () => void;
-  schedule: (callback: () => void, milliseconds: number) => () => void;
-};
+type Destination = ReturnType<typeof assistantDestination>;
+export type LaunchTarget = 'app' | 'browser';
 
-/** Protocol launches have no browser installation API. Stop fallback on focus loss. */
-export function launchAssistant(
-  destination: Destination,
-  environment: LaunchEnvironment,
+// The first copy needs confirmation. A retry already has a chosen destination,
+// but the user may have copied something else since the previous attempt.
+export async function preparePasteHandoff(
+  prompt: string,
+  action: 'initial' | LaunchTarget,
+  signal: AbortSignal,
+  write = (text: string) => navigator.clipboard.writeText(text),
 ) {
-  let finished = false;
-  const cleanups: (() => void)[] = [];
-  const stop = () => {
-    finished = true;
-    for (const cleanup of cleanups) cleanup();
-  };
-  const fallback = () => {
-    if (finished) return;
-    stop();
-    environment.open(destination.browserUrl);
-  };
-  if (destination.appUrl?.startsWith('https://')) {
-    // Universal links let the OS route directly to the installed app or web.
-    stop();
-    environment.open(destination.appUrl);
-    return stop;
-  }
-  if (!destination.appUrl) {
-    fallback();
-    return stop;
-  }
-  cleanups.push(
-    environment.listen('blur', stop),
-    environment.listen('hidden', stop),
-  );
-  cleanups.push(environment.schedule(fallback, 1800));
+  if (signal.aborted) return null;
+  let copied = false;
   try {
-    environment.open(destination.appUrl);
+    await write(prompt);
+    copied = true;
   } catch {
-    fallback();
+    // The dialog provides the full brief for manual copying.
   }
-  return stop;
+  if (signal.aborted) return null;
+  const target: LaunchTarget = action === 'browser' ? 'browser' : 'app';
+  if (action === 'initial' || !copied) return { kind: 'copy', copied, target } as const;
+  return { kind: 'open', target } as const;
 }
 
-export function launchAssistantInBrowser(destination: Destination) {
-  const mobile = assistantPlatform(navigator.userAgent, navigator.maxTouchPoints) === 'ios';
-  // Provider-owned universal links route to the app, with OS browser fallback.
-  if (mobile && destination.mobileAppUrl) {
-    window.location.assign(destination.mobileAppUrl);
-    return () => {};
+type LaunchEnvironment = {
+  platform: ReturnType<typeof assistantPlatform>;
+  active: boolean;
+  open: (url: string) => void;
+};
+
+function assistantUrl(destination: Destination, platform: LaunchEnvironment['platform']) {
+  if (platform === 'ios') return destination.mobileAppUrl;
+  if (platform === 'macos') {
+    // These providers register specific paths for their Mac apps. Their web
+    // home pages don't match the Mac entries in apple-app-site-association.
+    switch (destination.assistant) {
+      case 'gemini': return 'https://gemini.google.com/chat';
+      case 'perplexity': return 'https://www.perplexity.ai/search/';
+      case 'copilot': return 'https://copilot.microsoft.com/tasks';
+    }
   }
-  return launchAssistant(destination, {
+  return destination.appUrl ?? destination.browserUrl;
+}
+
+// A permission prompt can blur the window even when the user cancels. Keep
+// a direct retry and a user-controlled browser fallback for desktop launches.
+export function launchAssistant(
+  destination: Destination,
+  environment: LaunchEnvironment = {
+    platform: assistantPlatform(navigator.userAgent, navigator.maxTouchPoints),
+    active: navigator.userActivation?.isActive !== false,
     open: (url) => window.location.assign(url),
-    listen: (event, callback) => {
-      const handler = () => {
-        if (event === 'blur' || document.hidden) callback();
-      };
-      const target = event === 'blur' ? window : document;
-      const name = event === 'blur' ? 'blur' : 'visibilitychange';
-      target.addEventListener(name, handler);
-      return () => target.removeEventListener(name, handler);
-    },
-    schedule: (callback, milliseconds) => {
-      const timer = window.setTimeout(callback, milliseconds);
-      return () => window.clearTimeout(timer);
-    },
-  });
+  },
+) {
+  const url = assistantUrl(destination, environment.platform);
+  if (environment.platform === 'ios' || url === destination.browserUrl) {
+    environment.open(url);
+    return 'navigated';
+  }
+  // A slow request or clipboard write can outlive the original click.
+  if (!environment.active) return 'ready';
+  try {
+    environment.open(url);
+    return 'attempted';
+  } catch {
+    return 'blocked';
+  }
 }

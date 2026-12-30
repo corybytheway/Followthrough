@@ -284,7 +284,7 @@ export async function aiDraft(
   key: string,
   model: string,
   focus?: { title: string; projectId: string | null },
-  ownerId?: string,
+  ownerId?: string | import('./ai-usage').AIRequestUsage,
 ) {
   const localDate = localDay(Date.now(), w.settings.timeZone);
   const draft = await modelJson(
@@ -317,7 +317,7 @@ export async function aiDrafts(
   w: Workspace,
   key: string,
   model: string,
-  ownerId?: string,
+  ownerId?: string | import('./ai-usage').AIRequestUsage,
   emailText?: string,
 ) {
   const localDate = localDay(Date.now(), w.settings.timeZone);
@@ -421,10 +421,10 @@ export async function modelJson(
   schemaName: string,
   maxOutputTokens: number,
   focus?: { title: string; projectId: string | null },
-  ownerId?: string,
+  ownerId?: string | import('./ai-usage').AIRequestUsage,
   existingTasks?: ReturnType<typeof emailTaskCandidates>,
 ): Promise<unknown> {
-  if (ownerId) await (await import('./ai-usage')).reserveAIRequest(ownerId);
+  if (ownerId) await (await import('./ai-usage')).reserveAIRequest(typeof ownerId === 'string' ? { owner: ownerId, kind: 'standard' } : ownerId);
   const localDate = localDay(Date.now(), w.settings.timeZone);
   const response = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',

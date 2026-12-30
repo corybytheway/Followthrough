@@ -18,6 +18,8 @@ struct TaskEditor: View {
     @State private var saveFailed = false
     @State private var closing = false
     @State private var handoffError: String?
+    @State private var dailyHandoffLimit = false
+    @State private var showHandoffOffer = false
     @State private var openingHandoff = false
     @State private var preparedHandoff: TaskHandoff?
     @State private var choosingAssistant = false
@@ -68,7 +70,10 @@ struct TaskEditor: View {
                         if !canHandoff { choosingAssistant = false; preparedHandoff = nil }
                     }
                     .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
-                    if let handoffError { Text(handoffError).foregroundStyle(.red) }
+                    if dailyHandoffLimit, store.workspace?.membership?.status == "free" {
+                        HandoffLimit { showHandoffOffer = true }
+                    }
+                    if let handoffError { Text(handoffError).foregroundStyle(Color.followError) }
                     TaskIdentityFields(draft: $draft, projects: workspace?.projectsAlphabetically ?? [])
                     TaskSecondaryActions(
                         onPostpone: { performAction { store.postpone($0, nextWeek: false) } },
@@ -104,7 +109,7 @@ struct TaskEditor: View {
                 if let problem = validationError ?? saveProblem {
                     Label(problem, systemImage: validationError != nil || saveFailed ? "exclamationmark.triangle" : "info.circle")
                         .font(.callout)
-                        .foregroundStyle(validationError != nil || saveFailed ? Color.red : Color.secondary)
+                        .foregroundStyle(validationError != nil || saveFailed ? Color.followError : Color.secondary)
                         .padding()
                         .frame(maxWidth: .infinity)
                         .background(.regularMaterial)
@@ -170,6 +175,13 @@ struct TaskEditor: View {
         .frame(width: 660, height: 620)
         .font(.system(size: 14))
         #endif
+        .sheet(isPresented: $showHandoffOffer) {
+            #if os(macOS)
+            MacMembershipSheet(store: store, reason: .handoff)
+            #else
+            PhoneMembershipScreen(store: store, reason: .handoff)
+            #endif
+        }
     }
 
     private var incomingTask: FTTask? {
@@ -282,6 +294,7 @@ struct TaskEditor: View {
     private func handoff(assistant: AIAssistant? = nil) {
         guard !openingHandoff, let requested = handoffTask else { return }
         handoffError = nil
+        dailyHandoffLimit = false
         if assistant == nil && store.askForAssistant {
             choosingAssistant = true
             return
@@ -303,6 +316,10 @@ struct TaskEditor: View {
                 } else { openPreparedHandoff(handoff) }
             } catch {
                 openingHandoff = false
+                if store.isDailyHandoffLimit(error) {
+                    dailyHandoffLimit = true
+                    return
+                }
                 handoffError = error.localizedDescription
             }
         }
@@ -389,7 +406,7 @@ private struct TaskPrimaryActions: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
+            .buttonStyle(FollowthroughActionButtonStyle(fill: .followHandoffFill, foreground: .followHandoffLabel))
             .disabled(!active || !canHandoff || openingHandoff)
             .accessibilityIdentifier("taskHandoff")
             #if os(iOS)
@@ -483,7 +500,7 @@ private struct TaskPlanningFields: View {
                         get: { draft.savedSplitPreference.allowsSplitting(estimate: time.estimate) },
                         set: { draft.allowsSplitting = $0 }
                     ))
-                        .tint(.followMint)
+                        .tint(.followSwitchOn)
                         .toggleStyle(.switch)
                         .accessibilityHint("If the whole task can't fit in one opening, Followthrough schedules parts of it where available.")
                     Text("If the whole task can't fit in one opening, Followthrough schedules parts of it where available.")
@@ -816,7 +833,7 @@ struct ChecklistStyle: ToggleStyle {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square")
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(configuration.isOn ? Color.followNavy : Color.secondary.opacity(0.6), Color.followMint).font(.title3)
+                    .foregroundStyle(configuration.isOn ? Color.followActionLabel : Color.followSupporting, Color.followActionFill).font(.title3)
                 configuration.label
                     .foregroundStyle(configuration.isOn && strikeWhenChecked ? Color.secondary : Color.primary)
                     .strikethrough(configuration.isOn && strikeWhenChecked)
@@ -917,7 +934,7 @@ private struct TaskHandoffConfirmation: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(FollowthroughActionButtonStyle(fill: .followViolet, foreground: .white))
+        .buttonStyle(FollowthroughActionButtonStyle(fill: .followHandoffFill, foreground: .followHandoffLabel))
         .accessibilityIdentifier("handoffOpen")
     }
 }

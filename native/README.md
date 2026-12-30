@@ -229,20 +229,41 @@ Task completion in Today and Tasks uses a 44-point hit target and immediate loca
 
 ## Native brand colors
 
-`Shared/BrandColors.swift` is shared by the Mac app, iPhone app, widgets, and share extension. Primary action fills adapt between navy `#15243B` with mint `#35EAB1` text in Light and mint with navy text in Dark. Checked controls and actions on the blue capture card retain mint fills with navy glyphs. Selected iPhone tabs use navigation blue (`#245BDF` in Light, `#7AA2FF` in Dark) in both horizontal and native Duo vertical bars. The capture action retains its mint/navy surface. Active project filters use a filled mint circle with a navy filter glyph inside the native glass button, matching the Apple Mail selection treatment. All projects returns to the neutral icon. The selection circle keeps the same frame in both states so the toolbar does not shift. Project colors remain user data and do not inherit the brand palette.
+`Shared/BrandColors.swift` supplies the [native color roles](../docs/native-color-roles.md) for iPhone, Mac and the share extension. Widgets use the same brand swatches. The active iPhone tab, links, selected values and active filters use adaptive blue (`#245BDF` in light mode, `#7AA2FF` in dark mode). The active filter gets a pale blue circle, with the same frame when cleared. Capture and save use mint fills with navy text. On iPhone, Do this for me uses purple with white text, calendar checkmarks stay green and the trial-ended notice uses a pale blue surface with the usual link color. Project colors remain user data.
 
 ### Followthrough artwork
 
-Today, Tasks and Projects in the Mac sidebar always use `followAccent` (mint `#35EAB1` in Dark, deep green `#006D49` in Light). A SwiftUI sidebar list handles row selection. Opening a project keeps Projects highlighted. Selecting a section again returns to its top level. The Mac menu bar and Today use the same symbol. Keep the Regular S, M and L outlines in sync so the mark appears at every sidebar size.
+The selected Mac sidebar icon uses the same `followSelection` blue as the active iOS tab. Inactive icons use `followSupporting`. The selected row uses that blue at 14% opacity, including when the list has keyboard focus. The up and down arrows move between sections. Opening a project keeps Projects highlighted. Selecting a section again returns to its top level. The Mac menu bar and Today use the same symbol. Keep the Regular S, M and L outlines in sync so the mark appears at every sidebar size.
 
 Use the opaque 1024 × 1024 Satin artwork in `native/Assets.xcassets/AppIcon.appiconset/ios-1024.png` as the installed icon master. Run `swift native/Scripts/generate-icons.swift` from the repository root on macOS to regenerate the Mac sizes and Watch icon. The web home screen uses `public/apple-touch-icon.png` at 180 × 180.
 
 `Shared/Brand.xcassets` supplies the Sweep D symbol to both apps, Apple Watch, widgets and the capture notification. Keep the standalone mark flat. The web header and favicon use transparent mint PNGs at `public/followthrough-mark.png` and `public/favicon.png`. Calendar events and web task labels start with 🏃‍➡️. Imported titles can still carry the old ⚡️ prefix.
 
-iOS Settings actions use brighter green (`#00865E`) text in Light and mint in Dark, on the standard row background. Work days use borderless 40-point circles inside 44-point tap targets, with three-letter labels on both Apple platforms and web. Selected days use #A5E5CE with #07563E text in Light and #2D654E with #B5FFE0 text in Dark; off days use #ECEEF1/#667085 in Light and #303236/#CFD2D8 in Dark. Each day retains its full weekday accessibility label and selected state.
+Settings links and workday selections use blue. On iOS, selected conflict calendars have mint circles with navy checks. The task calendar check uses green in light mode and mint in dark mode. Workdays use borderless 40-point circles inside 44-point tap targets with three-letter labels. Each day retains its full weekday accessibility label and selected state.
 
 
 Task search is global while a non-whitespace query is present, including completed and archived tasks across projects. It searches titles, project names/calendar labels, notes, original input, and suggested steps. Normal filters return when the query is cleared. Outstanding results come first, followed by completed results in newest-completion order. Run search checks with `xcrun swiftc native/Shared/Models.swift native/Scripts/verify-task-search.swift -o /tmp/followthrough-task-search` and `/tmp/followthrough-task-search`.
+
+## iPhone membership preview
+
+In a Debug build, open Settings → Preview Pro plans or launch with the argument `--preview-pro-offer`. The sheet uses sample membership data held in memory. Its buttons simulate checkout and restore without sending purchases, starting an account trial or changing real usage. Closing the sheet discards the sample.
+
+Annual starts selected. Try the $199 one-time Lifetime offer, then choose Day 31 from the ellipsis menu and select See Pro plans. The sample simulates the final Lifetime purchase, so only Monthly and Annual remain for sale. Restore Purchases still recovers Lifetime. Reset preview starts over. Run `testPhoneProPaywall` on an iPhone simulator to exercise this flow.
+
+## Mac membership preview
+
+Use a Debug build of Followthrough Local. Quit any running instance of the same bundle before launching the preview. From the repository root, run
+
+```sh
+python3 native/Scripts/serve-mac-membership.py --port 0 \
+  --app "native/DerivedData/Build/Products/Debug/Followthrough Local.app"
+```
+
+The app starts with a sample workspace at its weekly capture limit. Try Monthly, Annual or Lifetime. Subscribe (Monthly or Annual) or Purchase (Lifetime) opens a simulated confirmation. Restore Purchases restores the most recent sample plan in this session. The toolbar switches between the last three trial days, Day 31 and the eighth capture. Quit the app to stop the local server and discard the session.
+
+Annual starts selected. The $199 one-time price applies to the first 100 Lifetime members. Add `--lifetime-sold 99` to try the last spot. Confirm Lifetime, switch to Day 31 and open Pro offer again. Monthly and Annual remain available and Restore Purchases can still recover Lifetime. Use `--lifetime-sold 100` to start with the offer closed. The sample count resets on each launch.
+
+The sample prices, purchase controls and scenario switches require a Debug build with a separate local profile, a loopback server and the preview flag. No App Store transaction or account entitlement is created. To run `testMacMembershipAndLifetime`, start `python3 native/Scripts/serve-mac-membership.py` without arguments on port 4578 before running the Mac UI test.
 
 ## Mac global capture shortcut
 
@@ -255,4 +276,4 @@ Domain compatibility: saved `.site` and older server identities retain their Key
 
 ## Photo sharing
 
-The iPhone and Mac share extensions accept 1–5 JPEG, PNG, or HEIC/HEIF images and use Apple Intelligence to propose task drafts. In Finder, select the images and choose **Share → Followthrough**. On Mac, **Save for Review** can retain the image and extracted text for review in the app. See [Photo share sheet](../docs/photo-share-sheet.md) for limits, fallback behavior, storage, and verification. Tasks sync after approval.
+The iPhone and Mac share extensions accept 1–5 JPEG, PNG, or HEIC/HEIF images and use Apple Intelligence to propose task drafts. In Finder, select the images and choose **Share → Followthrough**. For images, choose a project, add an optional note such as a deadline, or leave both controls alone. Changing the project or switching back to **Automatic** regenerates suggestions and keeps your note. A chosen project applies to every new suggestion. If suggestions are unavailable, **Save for Review** keeps the image and its context in the app. On iPhone, this option appears after you choose a project or enter a note. See [Photo share sheet](../docs/photo-share-sheet.md) for limits, fallback behavior, storage, and verification. Tasks sync after approval.

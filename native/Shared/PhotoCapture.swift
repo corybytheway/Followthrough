@@ -28,6 +28,22 @@ enum PhotoDraftEvidence {
         return project
     }
 
+    // A deliberate project name in the note is stronger evidence than a lone
+    // mention in a screenshot. Leave mixed-project and incidental mentions to
+    // the model. Only fill an otherwise unassigned draft.
+    static func projectInNote(_ note: String, among matches: [FTProject]) -> FTProject? {
+        guard !note.isEmpty, matches.count == 1, let project = matches.first else { return nil }
+        let phrase = normalized(String(note.prefix { !$0.isNewline && $0 != "," }))
+        let labels = [project.name, project.label] + project.aliases
+        return labels.contains { label in
+            let name = normalized(label)
+            guard !name.isEmpty else { return false }
+            return phrase == name || ["for ", "project "].contains { prefix in
+                phrase == prefix + name || phrase.hasPrefix(prefix + name + " ")
+            }
+        } ? project : nil
+    }
+
     private static func mentions(_ label: String, in normalizedText: String) -> Bool {
         let keyword = normalized(label)
         return !keyword.isEmpty && normalizedText.contains(" " + keyword + " ")
@@ -70,6 +86,33 @@ struct PhotoCaptureIntake: Codable, Identifiable, Equatable, Sendable {
     var interpretationWarnings: [String]?
     var draftOrigin: String?
     var approvedInShareSheet: Bool?
+    // Keep an explicit choice separate from OCR and automatic project guesses.
+    var selectedProjectID: String?
+
+    static func source(context: String, supportingText: String) -> String {
+        let combined = [context, supportingText].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        // Keep the user's note first. Trim only the supporting text, at a scalar
+        // boundary, when a dense screenshot fills the existing source budget.
+        let units = combined.utf16.prefix(8000)
+        if let last = units.last, (0xD800...0xDBFF).contains(last) {
+            return String(decoding: units.dropLast(), as: UTF16.self)
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    func drafts(assigning projectID: String?) -> [PhotoTaskDraft] {
+        guard let projectID else { return drafts ?? [] }
+        return (drafts ?? []).map { draft in
+            var assigned = draft
+            assigned.projectId = projectID
+            return assigned
+        }
+    }
+
+    mutating func applySelectedProject(from projects: [FTProject]) {
+        guard drafts != nil, let selectedProjectID, projects.contains(where: { $0.id == selectedProjectID }) else { return }
+        drafts = drafts(assigning: selectedProjectID)
+    }
 }
 
 struct PhotoTaskDraft: Codable, Identifiable, Equatable, Sendable {

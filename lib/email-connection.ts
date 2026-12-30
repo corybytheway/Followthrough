@@ -5,6 +5,9 @@ import { seal, unseal } from './calendar-security';
 import { InputError } from './validation';
 import { emailAddressAliases } from './email-addresses';
 
+export const sharedInbox = 'tasks@followthrough.link';
+// Legacy per-account aliases are still valid for their original owners.
+export const managedEmail = 'managed:v1';
 type Credentials = { apiKey: string; webhookSecret: string };
 type Row = {
   owner_id: string;
@@ -13,79 +16,168 @@ type Row = {
   credentials: string;
 };
 
-export type EmailConnection = {
+export type EmailConnection = Credentials & {
+  managed?: boolean;
   ownerId: string;
   address: string;
   allowedSenders: string[];
-  apiKey: string;
-  webhookSecret: string;
+  // Shared inbox delivery must name this address in the visible To or Cc.
+  visibleRecipient?: string;
+  approvedAt?: number;
 };
 
-function normalizeAddress(value: string, label: string) {
-  const address = value.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))
-    throw new InputError(`${label} must be a valid email address.`);
-  return address;
-}
+type SharedRecipient = Credentials & {
+  ownerId?: never;
+  resolveSender(sender: string): Promise<EmailConnection | null>;
+};
 
-async function decode(row: Row): Promise<EmailConnection> {
-  const credentials = await unseal<Credentials>(
+export async function forwardingProvider(): Promise<Credentials> {
+  const config = calendarConfig();
+  const host = config.CALENDAR_BACKGROUND_OWNER_ID;
+  const row =
+    host &&
+    (await env.DB.prepare(
+      'SELECT credentials FROM email_connections WHERE owner_id = ?',
+    )
+      .bind(host)
+      .first<{ credentials: string }>());
+  if (!row || !host || row.credentials === managedEmail)
+    throw Object.assign(
+      new InputError(
+        'Email forwarding is temporarily unavailable. Please try again later.',
+      ),
+      { status: 503 },
+    );
+  return unseal<Credentials>(
     row.credentials,
-    calendarConfig().CALENDAR_ENCRYPTION_KEY || '',
-    `email:${row.owner_id}`,
+    config.CALENDAR_ENCRYPTION_KEY || '',
+    'email:' + host,
   );
-  return {
-    ownerId: row.owner_id,
-    address: row.inbound_address,
-    allowedSenders: JSON.parse(row.allowed_senders) as string[],
-    ...credentials,
-  };
 }
 
 export async function emailCaptureStatus(ownerId: string) {
   const row = await env.DB.prepare(
-    'SELECT inbound_address, allowed_senders FROM email_connections WHERE owner_id = ?',
+    'SELECT json_group_array(sender) AS senders FROM (' +
+      'SELECT lower(trim(value)) AS sender, 0 AS added FROM email_connections c, json_each(c.allowed_senders) ' +
+      'WHERE c.owner_id = ? AND (c.credentials = ? OR c.owner_id = ?) ' +
+      'UNION ALL SELECT sender, approved_at AS added FROM email_forwarding_senders WHERE owner_id = ? ' +
+      'ORDER BY added, sender)',
   )
-    .bind(ownerId)
-    .first<{ inbound_address: string; allowed_senders: string }>();
+    .bind(
+      ownerId,
+      managedEmail,
+      calendarConfig().CALENDAR_BACKGROUND_OWNER_ID || '',
+      ownerId,
+    )
+    .first<{ senders: string }>();
+  const allowedSenders = [
+    ...new Set(JSON.parse(row?.senders || '[]') as string[]),
+  ];
   return {
-    connected: !!row,
-    address: row?.inbound_address || '',
-    allowedSenders: row ? (JSON.parse(row.allowed_senders) as string[]) : [],
+    connected: allowedSenders.length > 0,
+    address: sharedInbox,
+    allowedSenders,
   };
 }
 
-export async function findEmailConnection(addresses: string[]) {
-  for (const address of new Set(addresses.flatMap(emailAddressAliases))) {
+async function sharedRecipient(recipient: string): Promise<SharedRecipient> {
+  const credentials = await forwardingProvider();
+  return {
+    ...credentials,
+    // The webhook must be authenticated before consulting sender ownership.
+    async resolveSender(sender: string) {
+      // Include already verified legacy associations without rewriting them.
+      // A prior duplicate is ambiguous, even if only one account is paid.
+      const match = await env.DB.prepare(
+        'SELECT min(owner_id) AS owner_id, max(approved_at) AS approved_at FROM (' +
+          'SELECT owner_id, approved_at FROM email_forwarding_senders WHERE sender = ? ' +
+          'UNION ALL SELECT c.owner_id, 0 FROM email_connections c, json_each(c.allowed_senders) s ' +
+          'WHERE (c.credentials = ? OR c.owner_id = ?) AND lower(trim(s.value)) = ?' +
+          ') HAVING count(DISTINCT owner_id) = 1',
+      )
+        .bind(
+          sender,
+          managedEmail,
+          calendarConfig().CALENDAR_BACKGROUND_OWNER_ID || '',
+          sender,
+        )
+        .first<{ owner_id: string; approved_at: number }>();
+      if (!match?.owner_id) return null;
+      return {
+        ...credentials,
+        ownerId: match.owner_id,
+        managed: true,
+        address: sharedInbox,
+        visibleRecipient: recipient,
+        allowedSenders: [sender],
+        approvedAt: match.approved_at,
+      };
+    },
+  };
+}
+
+export async function findEmailConnection(
+  addresses: string[],
+): Promise<SharedRecipient | EmailConnection | null> {
+  const recipients = new Set(
+    addresses.map((address) => address.trim().toLowerCase()),
+  );
+  if (recipients.size > 50) return null;
+  const shared = emailAddressAliases(sharedInbox).find((address) =>
+    recipients.has(address),
+  );
+  if (shared) {
+    // Never fall back to the shared inbox when an old private alias was also
+    // addressed. A single message must not create tasks in two workspaces.
+    if (
+      [...recipients].some((address) =>
+        /^add-[^@]+@followthrough\.link$/.test(address),
+      )
+    )
+      return null;
+    return sharedRecipient(shared);
+  }
+  let matched: Row | undefined;
+  for (const address of recipients) {
     const row = await env.DB.prepare(
       'SELECT owner_id, inbound_address, allowed_senders, credentials FROM email_connections WHERE inbound_address = ?',
     )
       .bind(address)
       .first<Row>();
-    if (row) return decode(row);
+    if (!row) continue;
+    if (matched && matched.owner_id !== row.owner_id) return null;
+    matched = row;
   }
-  return null;
+  if (!matched) return null;
+  const managed = matched.credentials === managedEmail;
+  const credentials = managed
+    ? await forwardingProvider()
+    : await unseal<Credentials>(
+        matched.credentials,
+        calendarConfig().CALENDAR_ENCRYPTION_KEY || '',
+        'email:' + matched.owner_id,
+      );
+  return {
+    ...credentials,
+    managed,
+    ownerId: matched.owner_id,
+    address: matched.inbound_address,
+    allowedSenders: JSON.parse(matched.allowed_senders) as string[],
+  };
 }
 
-export async function saveEmailConnection(
+// Rotation changes only the encrypted provider credentials. Approving a
+// mailbox always goes through the same verified forwarding flow, even on the
+// account carrying the service connection.
+export async function configureEmailProvider(
   ownerId: string,
-  input: {
-    address: string;
-    allowedSenders: string[];
-    apiKey: string;
-    webhookSecret: string;
-  },
+  input: Credentials,
 ) {
-  const address = normalizeAddress(input.address, 'Inbound address');
-  const allowedSenders = [
-    ...new Set(
-      input.allowedSenders.map((value) =>
-        normalizeAddress(value, 'Allowed sender'),
-      ),
-    ),
-  ];
-  if (!allowedSenders.length)
-    throw new InputError('Add at least one allowed sender.');
+  const config = calendarConfig();
+  if (!ownerId || ownerId !== config.CALENDAR_BACKGROUND_OWNER_ID)
+    throw Object.assign(new InputError('Provider access denied.'), {
+      status: 403,
+    });
   if (!/^re_[A-Za-z0-9_-]{20,}$/.test(input.apiKey.trim()))
     throw new InputError('Enter a valid Resend API key.');
   if (!/^whsec_[A-Za-z0-9+/=_-]{20,}$/.test(input.webhookSecret.trim()))
@@ -95,61 +187,14 @@ export async function saveEmailConnection(
       apiKey: input.apiKey.trim(),
       webhookSecret: input.webhookSecret.trim(),
     },
-    calendarConfig().CALENDAR_ENCRYPTION_KEY || '',
-    `email:${ownerId}`,
+    config.CALENDAR_ENCRYPTION_KEY || '',
+    'email:' + ownerId,
   );
   await env.DB.prepare(
-    'INSERT INTO email_connections (owner_id, inbound_address, allowed_senders, credentials, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_id) DO UPDATE SET inbound_address = excluded.inbound_address, allowed_senders = excluded.allowed_senders, credentials = excluded.credentials, updated_at = excluded.updated_at',
+    "INSERT INTO email_connections (owner_id, inbound_address, allowed_senders, credentials, updated_at) VALUES (?, ?, '[]', ?, ?) " +
+      'ON CONFLICT(owner_id) DO UPDATE SET credentials = excluded.credentials, updated_at = excluded.updated_at',
   )
-    .bind(
-      ownerId,
-      address,
-      JSON.stringify(allowedSenders),
-      credentials,
-      new Date().toISOString(),
-    )
+    .bind(ownerId, sharedInbox, credentials, new Date().toISOString())
     .run();
-  return { connected: true, address, allowedSenders };
-}
-
-export async function updateEmailAddress(ownerId: string, value: string) {
-  const address = normalizeAddress(value, 'Inbound address');
-  const result = await env.DB.prepare(
-    'UPDATE email_connections SET inbound_address = ?, updated_at = ? WHERE owner_id = ?',
-  )
-    .bind(address, new Date().toISOString(), ownerId)
-    .run();
-  if (!result.meta.changes)
-    throw new InputError('Connect email capture before changing its address.');
   return emailCaptureStatus(ownerId);
-}
-
-export async function updateEmailAllowedSenders(
-  ownerId: string,
-  values: string[],
-) {
-  const allowedSenders = [
-    ...new Set(
-      values.map((value) => normalizeAddress(value, 'Allowed sender')),
-    ),
-  ];
-  if (!allowedSenders.length)
-    throw new InputError('Add at least one allowed sender.');
-
-  const result = await env.DB.prepare(
-    'UPDATE email_connections SET allowed_senders = ?, updated_at = ? WHERE owner_id = ?',
-  )
-    .bind(JSON.stringify(allowedSenders), new Date().toISOString(), ownerId)
-    .run();
-  if (!result.meta.changes)
-    throw new InputError('Connect email capture before editing senders.');
-
-  const status = await emailCaptureStatus(ownerId);
-  return status;
-}
-
-export async function disconnectEmail(ownerId: string) {
-  await env.DB.prepare('DELETE FROM email_connections WHERE owner_id = ?')
-    .bind(ownerId)
-    .run();
 }

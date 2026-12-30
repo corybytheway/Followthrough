@@ -905,7 +905,7 @@ summary {
 }
 .settings-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 28px;
   align-items: start;
 }
@@ -919,23 +919,32 @@ summary {
   margin: 0;
 }
 :root {
-  --work-day-selected-fill: #a5e5ce;
-  --work-day-selected-text: #07563e;
+  --work-day-selected-fill: #dce7ff;
+  --work-day-selected-text: #1845ac;
   --work-day-off-fill: #eceef1;
-  --work-day-off-text: #667085;
+  --work-day-off-text: #596478;
 }
 .dark {
-  --work-day-selected-fill: #2d654e;
-  --work-day-selected-text: #b5ffe0;
+  --work-day-selected-fill: #253d6e;
+  --work-day-selected-text: #d6e5ff;
   --work-day-off-fill: #303236;
   --work-day-off-text: #cfd2d8;
 }
+.settings-grid > .editor-form {
+  container-type: inline-size;
+}
 .work-days {
+  min-width: 0;
   border: 0;
   padding: 0;
   display: flex;
   gap: 0;
   flex-wrap: wrap;
+}
+@container (width < 308px) {
+  .work-days {
+    max-width: 176px;
+  }
 }
 .work-days legend {
   font-size: 14px;
@@ -992,10 +1001,18 @@ summary {
   flex-direction: column;
   gap: 18px;
 }
+.connections .settings-card > svg,
+.membership-card h2 svg,
+.forwarding-card h2 svg {
+  color: #526073;
+}
 .connections .settings-card > svg {
-  color: var(--mint-ink);
   width: 22px;
   margin-bottom: 14px;
+}
+.membership-card > .status-label {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 8%, white);
 }
 .status-label {
   display: inline-block;
@@ -1019,12 +1036,19 @@ summary {
   line-height: 1.6;
   margin-top: 12px;
 }
+.forwarding-card .copy-address,
+.forwarding-link,
+.download-link {
+  color: var(--blue);
+}
+.forwarding-card .remove-sender {
+  color: #b3262c;
+}
 .download-link {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 14px;
-  color: var(--mint-ink);
 }
 .account-privacy-link {
   padding-right: 15px;
@@ -1224,8 +1248,8 @@ summary {
 
 /* Distinct task handoff action across task-detail layouts. */
 .editor-form .do-task-button {
-  background: #7040d6;
-  border-color: #7040d6;
+  background: #7948cf;
+  border-color: #7948cf;
   color: #fff;
   font-weight: 600;
 }
@@ -1253,5 +1277,5 @@ summary {
 
 .app-shell [data-slot='button'].view-all-tasks-link {
   padding-inline: 0;
-  color: var(--mint-ink);
+  color: var(--blue);
 }

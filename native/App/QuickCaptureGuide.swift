@@ -233,9 +233,9 @@ private struct GuideRow: View {
         HStack(spacing: 12) {
             Text(number, format: .number)
                 .font(.subheadline.bold())
-                .foregroundStyle(Color.followAccent)
+                .foregroundStyle(Color.followSelection)
                 .frame(minWidth: 30, minHeight: 30)
-                .background(Color.followSettingsAccent.opacity(0.12), in: Circle())
+                .background(Color.followSelectionSurface, in: Circle())
             VStack(alignment: .leading, spacing: 4) {
                 Text(step.title).font(.body.weight(.semibold))
                 Text(step.summary).font(.subheadline).foregroundStyle(.secondary)
@@ -329,12 +329,12 @@ private struct GuideStepPage: View {
                 HStack {
                     Text("Step \(number) of \(count)")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.followAccent)
+                        .foregroundStyle(Color.followSelection)
                     Spacer()
                     HStack(spacing: 5) {
                         ForEach(1...count, id: \.self) { position in
                             Capsule()
-                                .fill(position == number ? Color.followAccent : Color.secondary.opacity(0.35))
+                                .fill(position == number ? Color.followSelection : Color.secondary.opacity(0.35))
                                 .frame(width: position == number ? 18 : 7, height: 7)
                         }
                     }

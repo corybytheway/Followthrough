@@ -7,6 +7,7 @@ import {
   type BackgroundRow,
 } from '@/lib/calendar-background-owners';
 import { syncCalendars } from '@/lib/calendar-sync';
+import { calendarConfig, readCalendar, retireMailGrants, withCalendarLock } from '@/lib/calendar-store';
 import { InputError } from '@/lib/validation';
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +22,22 @@ export async function POST(request: Request) {
     const rows = await env.DB.prepare(
       'SELECT owner_id, document FROM calendar_connections',
     ).all<BackgroundRow>();
+    // Include paused accounts. The scheduler can't provide an owner or token.
+    const pilot = calendarConfig().CALENDAR_BACKGROUND_OWNER_ID;
+    const row = rows.results?.find(item => item.owner_id === pilot);
+    if (pilot && row) {
+      try {
+        if (!JSON.parse(row.document).mailGrantsRetired) {
+          await withCalendarLock(pilot, async () => {
+            const { connection, credentials } = await readCalendar(pilot);
+            await retireMailGrants(pilot, connection, credentials);
+          });
+        }
+      } catch {
+        // Retry on the next timer without preventing other owners from syncing.
+        console.warn('Calendar-only migration deferred');
+      }
+    }
     const owners = dueCalendarOwners(rows.results || []);
     const results = await boundedWorkers(owners, 4, async owner => {
       try {

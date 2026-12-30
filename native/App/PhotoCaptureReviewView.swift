@@ -28,9 +28,10 @@ struct PhotoCaptureReviewView: View {
                         }
                         Section {
                             Button("Add to plan") { _ = store.addPhotoDrafts() }
+                                .buttonStyle(FollowthroughActionButtonStyle())
                                 .accessibilityIdentifier("photoAddToPlan")
                                 .disabled(validationError != nil || store.generatingPhotoDrafts)
-                            if let validationError { Text(validationError).foregroundStyle(.red) }
+                            if let validationError { Text(validationError).foregroundStyle(Color.followError) }
                         }
                         Section {
                             PhotoDraftSource(intake: intake, edit: { confirmRegenerate = true })
@@ -47,10 +48,21 @@ struct PhotoCaptureReviewView: View {
                                     .foregroundStyle(.secondary)
                             }
                             ForEach(intake.warnings, id: \.self) { warning in
-                                Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(Color.followWarning)
                             }
                         }
                         Section("Context & supporting OCR") {
+                            if intake.imageNames?.isEmpty == false, let workspace = store.workspace, !workspace.projects.isEmpty {
+                                Picker("Project", selection: Binding(
+                                    get: { workspace.project(intake.selectedProjectID)?.id },
+                                    set: { id in store.updatePhotoCapture { $0.selectedProjectID = id } }
+                                )) {
+                                    Text("Automatic").tag(String?.none)
+                                    ForEach(workspace.projectsAlphabetically) { Text($0.name).tag(Optional($0.id)) }
+                                }
+                                .pickerStyle(.menu)
+                                .accessibilityIdentifier("photoReviewProject")
+                            }
                             TextEditor(text: Binding(get: { store.reviewingPhotoCapture?.source ?? "" }, set: { value in
                                 store.updatePhotoCapture { $0.source = value; $0.interpretation = nil; $0.interpretationWarnings = nil }
                             }))
@@ -64,6 +76,7 @@ struct PhotoCaptureReviewView: View {
                                 ProgressView(intake.imageNames?.isEmpty == false ? "Understanding your photos…" : "Creating task drafts…")
                             } else {
                                 Button(intake.imageNames?.isEmpty == false ? "Understand photos & create drafts" : "Create task drafts") { Task { await store.generatePhotoDrafts() } }
+                                    .buttonStyle(FollowthroughActionButtonStyle())
                                     .accessibilityIdentifier("photoGenerateDrafts")
                                     .disabled(intake.source.utf16.count > 8000 || (intake.imageNames?.isEmpty != false && (try? PhotoCaptureInbox.validateSource(intake.source)) == nil))
                                 if intake.imageNames?.isEmpty == false {
@@ -81,7 +94,7 @@ struct PhotoCaptureReviewView: View {
                         }
                     }
                     if let error = store.photoReviewError {
-                        Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("photoReviewError") }
+                        Section { Text(error).foregroundStyle(Color.followError).accessibilityIdentifier("photoReviewError") }
                     }
                     Section {
                         Button("Discard photo intake", role: .destructive) { confirmDiscard = true }
@@ -227,7 +240,7 @@ private struct PhotoSaveStatus: View {
                 Text(message ?? "Waiting to sync. Your task drafts are kept on this device.")
                 Button("Retry sync", action: retry)
             case .needsAttention(let message):
-                Text(message).foregroundStyle(.red)
+                Text(message).foregroundStyle(Color.followError)
                 Button("Retry sync", action: retry)
                 Button("Edit drafts", action: edit)
             }

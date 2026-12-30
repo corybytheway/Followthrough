@@ -37,7 +37,7 @@ struct IOSWorkspaceNavigation: View {
             }
         }
         .tabViewStyle(.tabBarOnly)
-        .tint(.followBlue)
+        .tint(.followSelection)
         .modifier(IOSKeyboardVisibility())
         .onChange(of: captureTabSelected) { _, selected in
             guard selected else { return }
@@ -266,8 +266,8 @@ private struct IOSCaptureTabSurface: UIViewControllerRepresentable {
             isUserInteractionEnabled = false
             accessibilityElementsHidden = true
             autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            circle.backgroundColor = UIColor(.followMint)
-            plus.tintColor = UIColor(.followNavy)
+            circle.backgroundColor = UIColor(.followActionFill)
+            plus.tintColor = UIColor(.followActionLabel)
             plus.contentMode = .center
             addSubview(circle)
             circle.addSubview(plus)
@@ -325,9 +325,9 @@ private struct IOSNavigationItems: View {
             Button(action: onCapture) {
                 Image(systemName: "plus")
                     .font(.system(size: 27, weight: .semibold))
-                    .foregroundStyle(Color.followNavy)
+                    .foregroundStyle(Color.followActionLabel)
                     .frame(width: 56, height: 56)
-                    .background(Color.followMint, in: Circle())
+                    .background(Color.followActionFill, in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -356,7 +356,7 @@ private struct IOSNavigationItem: View {
                     .font(.system(size: 21, weight: selected ? .semibold : .regular))
                 Text(title).font(.caption2.weight(selected ? .semibold : .medium)).lineLimit(1)
             }
-            .foregroundStyle(selected ? Color.followBlue : Color.primary)
+            .foregroundStyle(selected ? Color.followSelection : Color.primary)
             .frame(maxWidth: .infinity, minHeight: 56)
             .contentShape(Rectangle())
         }

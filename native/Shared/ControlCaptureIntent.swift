@@ -42,6 +42,21 @@ struct ControlCaptureIntent: OpenIntent {
 import AppIntents
 import UserNotifications
 
+// The same installed control can always reach the standard in-app composer.
+// The foreground intent runs in the app, which installs the handler at launch.
+struct OpenStandardCaptureIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Capture"
+    static let isDiscoverable = false
+    static let openAppWhenRun = true
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    @MainActor static var openCapture: (() -> Void)?
+    @MainActor func perform() async throws -> some IntentResult {
+        Self.openCapture?()
+        return .result()
+    }
+}
+
 struct ControlCaptureIntent: AppIntent {
     static let title: LocalizedStringResource = "Capture Task"
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
@@ -54,7 +69,13 @@ struct ControlCaptureIntent: AppIntent {
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ProvidesDialog & OpensIntent {
+        if SharedStorage.widgetPlan()?.widgetAccess?.allowsQuickEntry(at: .now) == false {
+            if #available(iOS 18.2, *) {
+                return .result(opensIntent: OpenStandardCaptureIntent(), dialog: "Open Followthrough to add a task.")
+            }
+            return .result(dialog: "Open Followthrough to add a task.")
+        }
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized else {

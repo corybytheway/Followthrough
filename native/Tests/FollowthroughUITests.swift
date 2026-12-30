@@ -32,6 +32,160 @@ final class FollowthroughUITests: XCTestCase {
         return server
     }
 
+    func testPhoneProPaywall() {
+        app.launchArguments.append("--preview-pro-offer")
+        app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "offer-" + UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ name: String) {
+            let button = app.buttons[name].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 7), name + " " + app.debugDescription)
+            if !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+
+        let annual = app.buttons["membershipPlan-annual"].firstMatch
+        let lifetime = app.buttons["membershipPlan-lifetime"].firstMatch
+        XCTAssertTrue(annual.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(annual.isSelected)
+        XCTAssertTrue(app.staticTexts["Unlimited AI task captures"].exists)
+        XCTAssertTrue(lifetime.label.contains("$199"))
+        XCTAssertFalse(lifetime.label.contains("100"))
+        XCTAssertTrue(app.staticTexts["Renews at $59.99 a year until canceled."].exists)
+        XCTAssertEqual(app.buttons["membershipPurchase"].firstMatch.label, "Subscribe")
+        record("iPhone Pro annual")
+        tap("membershipPlan-monthly")
+        XCTAssertTrue(app.staticTexts["Renews at $6.99 a month until canceled."].exists)
+        XCTAssertEqual(app.buttons["membershipPurchase"].firstMatch.label, "Subscribe")
+        tap("membershipPlan-lifetime")
+        XCTAssertTrue(app.staticTexts["One payment of $199. No recurring charges."].exists)
+        XCTAssertEqual(app.buttons["membershipPurchase"].firstMatch.label, "Purchase")
+        record("iPhone Pro lifetime")
+        tap("membershipPurchase")
+        XCTAssertTrue(app.buttons["membershipConfirmPreview"].waitForExistence(timeout: 5))
+        record("iPhone Pro confirmation")
+        tap("membershipConfirmPreview")
+        XCTAssertTrue(app.staticTexts["Lifetime Pro"].waitForExistence(timeout: 5))
+        tap("membershipScenarios")
+        tap("Day 31")
+        XCTAssertTrue(app.staticTexts["0 of 7"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Lock Screen"].exists)
+        XCTAssertTrue(app.staticTexts["Control Center"].exists)
+        tap("membershipSeePro")
+        XCTAssertTrue(app.staticTexts["The Lifetime offer has ended."].waitForExistence(timeout: 5))
+        XCTAssertFalse(lifetime.exists)
+        tap("membershipRestore")
+        XCTAssertTrue(app.staticTexts["Restore the last plan you tried in this preview."].waitForExistence(timeout: 5))
+        tap("membershipConfirmPreview")
+        XCTAssertTrue(app.staticTexts["Lifetime Pro"].waitForExistence(timeout: 5))
+        tap("membershipResetPreview")
+        tap("membershipStayFree")
+        XCTAssertTrue(app.staticTexts["7 of 7"].waitForExistence(timeout: 5))
+    }
+
+    func testEmailForwardingOnTrialAndFree() async throws {
+        let server = "http://127.0.0.1:4571"
+        func launch(_ mode: String) async throws {
+            guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/" + mode)!),
+                  let session = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  session["ownerId"] as? String == "membership-sample" else {
+                throw XCTSkip("Start native/Scripts/serve-membership-fixture.py")
+            }
+            app.launchArguments = ["-server", server]
+            app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = data.base64EncodedString()
+            app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "forwarding-" + UUID().uuidString
+            app.launch()
+            XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
+            tapTab("Settings")
+            let link = app.buttons["emailForwardingSettings"]
+            XCTAssertTrue(link.waitForExistence(timeout: 6))
+            link.tap()
+        }
+        defer { app.terminate() }
+        try await launch("trial")
+        let enable = app.buttons["enableVerifiedSender"].firstMatch
+        XCTAssertTrue(enable.waitForExistence(timeout: 6))
+        let address = app.descendants(matching: .any)["forwardingAddress"].firstMatch
+        XCTAssertEqual(address.label, "tasks@followthrough.link")
+        record("Forwarding setup")
+        enable.tap()
+        let copy = app.buttons["Copy address"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["user@example.com"].exists)
+        XCTAssertEqual(address.label, "tasks@followthrough.link")
+        record("Forwarding ready")
+        copy.tap()
+        XCTAssertTrue(app.buttons["Address copied"].waitForExistence(timeout: 4))
+        app.terminate()
+        try await launch("limit")
+        XCTAssertTrue(copy.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["user@example.com"].exists)
+        XCTAssertFalse(app.buttons["Send verification code"].exists)
+        XCTAssertEqual(address.label, "tasks@followthrough.link")
+        record("Forwarding paused")
+    }
+
+    func testMembershipAndTrialExpiry() async throws {
+        let server = "http://127.0.0.1:4571"
+        func verifyDateOnly() {
+            let billingClaim = NSPredicate(format: "label CONTAINS[c] 'charged' OR label CONTAINS[c] 'automatic renewal'")
+            XCTAssertFalse(app.staticTexts.matching(billingClaim).firstMatch.exists)
+        }
+        func launch(_ mode: String) async throws {
+            guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/" + mode)!),
+                  let session = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  session["ownerId"] as? String == "membership-sample" else {
+                throw XCTSkip("Start native/Scripts/serve-membership-fixture.py")
+            }
+            app.launchArguments = ["-server", server]
+            app.launchEnvironment["FOLLOWTHROUGH_SESSION"] = data.base64EncodedString()
+            app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "membership-" + UUID().uuidString
+            app.launch()
+            XCTAssertTrue(app.descendants(matching: .any)["captureInput"].firstMatch.waitForExistence(timeout: 15))
+        }
+        try await launch("trial")
+        defer { app.terminate() }
+        tapTab("Settings")
+        let link = app.buttons["membershipSettings"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(app.staticTexts["7 days of Pro left"].waitForExistence(timeout: 5))
+        verifyDateOnly()
+        record("Membership trial")
+        app.terminate()
+        try await launch("expire")
+        let notice = app.buttons["membershipNotice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 6))
+        notice.tap()
+        XCTAssertTrue(app.staticTexts["Final day of Pro"].waitForExistence(timeout: 5))
+        verifyDateOnly()
+        record("Membership countdown")
+        // No revision bump, manual refresh or app relaunch at the boundary.
+        XCTAssertTrue(app.staticTexts["Free plan"].waitForExistence(timeout: 20))
+        verifyDateOnly()
+        XCTAssertTrue(app.staticTexts["AI captures this week"].exists)
+        XCTAssertTrue(app.staticTexts["0 of 7"].exists)
+        XCTAssertTrue(app.staticTexts["Resets Monday. One prompt can create several tasks."].exists)
+        XCTAssertTrue(app.staticTexts["Do This For Me"].exists)
+        XCTAssertTrue(app.staticTexts["Email forwarding"].exists)
+        record("Membership free")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 4))
+        record("Membership day 31")
+        app.buttons["Dismiss membership reminder"].tap()
+        XCTAssertFalse(notice.exists)
+        app.terminate()
+        try await launch("limit")
+        tapTab("Settings")
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(app.staticTexts["7 of 7"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Basic capture stays available. AI resets Monday."].exists)
+        XCTAssertTrue(app.staticTexts["0 of 1"].exists)
+        record("Membership weekly limit")
+    }
+
     func testTaskListAndOpenDetailsReceiveRemoteChanges() async throws {
         let server = try await launchAssistantFixture()
         defer { app.terminate() }
@@ -4175,14 +4329,15 @@ final class FollowthroughUITests: XCTestCase {
         return photos
     }
 
-    private func checkPhotoSharePreview(_ photos: XCUIApplication, name: String) -> [String] {
+    private func checkPhotoSharePreview(_ photos: XCUIApplication, name: String, hasContext: Bool = false) -> [String] {
         let save = photos.buttons["shareSave"].firstMatch
         let empty = photos.staticTexts["No tasks could be determined"]
         let unavailable = photos.staticTexts["Suggestions unavailable"]
         let tasks = photos.staticTexts.matching(identifier: "shareSuggestedTask")
         let error = photos.staticTexts["shareError"].firstMatch
+        let ready = photos.buttons.matching(NSPredicate(format: "identifier == 'shareSave' AND enabled == true")).firstMatch
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            error.exists || empty.exists || unavailable.exists || (save.exists && save.isEnabled && tasks.firstMatch.exists)
+            error.exists || empty.exists || unavailable.exists || (tasks.firstMatch.exists && ready.exists)
         }, object: nil)
         let result = XCTWaiter.wait(for: [settled], timeout: 90)
         record(name, application: photos)
@@ -4192,8 +4347,11 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertFalse(photos.staticTexts["Context & supporting OCR"].exists)
         XCTAssertFalse(photos.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Photo 1:\n")).firstMatch.exists)
         let titles = tasks.allElementsBoundByIndex.map(\.label)
+        let review = photos.buttons["shareSaveForReview"].firstMatch
+        XCTAssertEqual(review.exists, hasContext && titles.isEmpty)
         if titles.isEmpty {
             XCTAssertFalse(save.exists)
+            if hasContext { XCTAssertTrue(review.isHittable && review.isEnabled) }
             XCTAssertFalse(photos.staticTexts["Suggested tasks"].exists)
             if empty.exists {
                 XCTAssertTrue(photos.staticTexts["Try adding more context"].exists)
@@ -4469,12 +4627,167 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertEqual((state["saves"] as? [Any])?.count, 0)
     }
 
+    func testPhotoShareWithoutAddedContext() async throws {
+        try await verifyPhotoShareContext("neither")
+    }
+
+    func testPhotoShareWithProjectOnly() async throws {
+        try await verifyPhotoShareContext("project", selectProject: true)
+    }
+
+    func testPhotoShareWithNoteOnly() async throws {
+        try await verifyPhotoShareContext("note", note: "For Photo Studio by Friday")
+    }
+
+    func testPhotoShareWithBothProjectAndNote() async throws {
+        try await verifyPhotoShareContext("both", selectProject: true, note: "For Photo Studio by Friday")
+    }
+
+    func testPhotoShareRegeneratesWhenProjectChanges() async throws {
+        try launchPhotoFixture()
+        _ = try await photoFixture("/__fixture/reset", body: [:])
+        let photos = openPhotoShareExtension("Project refresh")
+        let initial = checkPhotoSharePreview(photos, name: "Initial automatic suggestions")
+        guard !initial.isEmpty else {
+            try await assertEmptyPhotoShareCloses(photos)
+            throw XCTSkip("Requires image suggestions and the synthetic task list.")
+        }
+        let picker = photos.buttons["shareProject"].firstMatch
+        let finding = photos.activityIndicators["shareReading"].firstMatch
+        var sawRefresh = false
+        for choice in ["Editorial", "Photo Studio", "Automatic"] {
+            picker.tap()
+            let item = photos.buttons[choice].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.tap()
+            if finding.exists {
+                sawRefresh = true
+                record(choice + " finding tasks", application: photos)
+            }
+            let results = checkPhotoSharePreview(photos, name: choice + " refreshed", hasContext: choice != "Automatic")
+            XCTAssertFalse(results.isEmpty)
+            XCTAssertTrue(picker.label.contains(choice))
+            if choice == "Automatic" {
+                XCTAssertFalse(photos.staticTexts["Suggested project: Photo Studio"].firstMatch.exists)
+            } else {
+                XCTAssertTrue(photos.staticTexts["Suggested project: " + choice].firstMatch.exists)
+            }
+        }
+        XCTAssertTrue(sawRefresh, "Changing just the project should run image analysis again.")
+        try await assertEmptyPhotoShareCloses(photos)
+    }
+
+    private func selectEditorialProject(in photos: XCUIApplication, name: String) {
+        let picker = photos.buttons["shareProject"].firstMatch
+        XCTAssertTrue(picker.isHittable && picker.label.contains("Automatic"))
+        picker.tap()
+        let project = photos.buttons["Editorial"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        record(name + " menu", application: photos)
+        project.tap()
+        record(name + " selected", application: photos)
+        XCTAssertTrue(picker.label.contains("Editorial"))
+        XCTAssertFalse(photos.keyboards.firstMatch.exists)
+    }
+
+    // Import a synthetic screenshot containing a legible task list as the latest photo.
+    private func verifyPhotoShareContext(_ scenario: String, selectProject: Bool = false, note: String? = nil) async throws {
+        try launchPhotoFixture()
+        _ = try await photoFixture("/__fixture/reset", body: [:])
+        let name = "Photo context " + scenario
+        let photos = openPhotoShareExtension(name)
+        let picker = photos.buttons["shareProject"].firstMatch
+        let context = photos.descendants(matching: .any)["shareContext"].firstMatch
+        let loaded = context.waitForExistence(timeout: 60)
+        record(name + " initial", application: photos)
+        XCTAssertTrue(loaded && context.isHittable)
+        XCTAssertFalse(photos.keyboards.firstMatch.exists)
+        XCTAssertTrue(picker.label.contains("Automatic"))
+        if selectProject { selectEditorialProject(in: photos, name: name) }
+        if let note {
+            context.tap()
+            record(name + " focused", application: photos)
+            context.typeText(note)
+            record(name + " typed", application: photos)
+            XCTAssertEqual(context.value as? String, note)
+            if photos.keyboards.firstMatch.exists {
+                let done = photos.buttons.matching(NSPredicate(format: "label == %@", "Done"))
+                XCTAssertTrue(done.firstMatch.waitForExistence(timeout: 5))
+                XCTAssertEqual(done.count, 1, "The keyboard should offer a single Done button.")
+                done.firstMatch.tap()
+                XCTAssertTrue(photos.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            }
+        }
+        let hasContext = selectProject || note != nil
+        let suggestions = checkPhotoSharePreview(photos, name: name + " preview", hasContext: hasContext)
+        XCTAssertTrue(picker.label.contains(selectProject ? "Editorial" : "Automatic"))
+        if suggestions.isEmpty && !hasContext {
+            try await assertEmptyPhotoShareCloses(photos)
+            return
+        }
+        if hasContext && !suggestions.isEmpty {
+            let expectedProject = selectProject ? "Editorial" : "Photo Studio"
+            XCTAssertTrue(photos.staticTexts["Suggested project: " + expectedProject].firstMatch.exists)
+        }
+        let action = photos.buttons[suggestions.isEmpty ? "shareSaveForReview" : "shareSave"].firstMatch
+        action.tap()
+        XCTAssertTrue(action.waitForNonExistence(timeout: 10))
+        let id = try assertSavedPhotoImages(1, phase: name, suggestions: suggestions, approved: !suggestions.isEmpty)
+        if suggestions.isEmpty {
+            app.activate()
+            let review = app.buttons["reviewSharedPhotos"]
+            XCTAssertTrue(review.waitForExistence(timeout: 15))
+            review.tap()
+            let project = app.buttons["photoReviewProject"]
+            XCTAssertTrue(project.waitForExistence(timeout: 5))
+            XCTAssertTrue(project.label.contains(selectProject ? "Editorial" : "Automatic"))
+            let source = app.descendants(matching: .any)["photoSource"].firstMatch
+            if let note { XCTAssertTrue((source.value as? String)?.hasPrefix(note) == true) }
+            record(name + " review")
+            let generate = app.buttons["photoOCRFallback"]
+            photoScrollTo(generate, name: name)
+            generate.tap()
+            let add = app.buttons["photoAddToPlan"]
+            XCTAssertTrue(add.waitForExistence(timeout: 15))
+            photoScrollTo(add, name: name)
+            let beforeApproval = try await photoFixture("/__fixture/state")
+            XCTAssertTrue(fixturePhotoTasks(beforeApproval).isEmpty)
+            add.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["photoSaveConfirmed"].firstMatch.waitForExistence(timeout: 15))
+            try assertPhotoImagesRemoved(id)
+            record(name + " approved")
+        } else {
+            try await assertApprovedPhotoSyncs(suggestions, intakeID: id, evidence: name + " synced")
+        }
+        let state = try await photoFixture("/__fixture/state")
+        let saved = fixturePhotoTasks(state)
+        XCTAssertEqual(saved.count, max(1, suggestions.count))
+        for task in saved {
+            if hasContext {
+                XCTAssertEqual(task["projectId"] as? String, selectProject ? "editorial" : "navigation-project")
+            }
+            let source = try XCTUnwrap(task["source"] as? String)
+            if let note {
+                XCTAssertTrue(source.hasPrefix(note + "\n\n"))
+                XCTAssertEqual(source.components(separatedBy: note).count, 2, "Store the note once alongside the screenshot text.")
+            }
+        }
+        let evidence = XCTAttachment(data: try JSONSerialization.data(withJSONObject: saved), uniformTypeIdentifier: "public.json")
+        evidence.name = name + " workspace"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
     func testPhotoShareWithoutClearTaskHasNoAddAction() async throws {
         _ = try await photoFixture("/__fixture/reset", body: [:])
         try launchPhotoFixture()
         let photos = openPhotoShareExtension("No-task photo")
         let suggestions = checkPhotoSharePreview(photos, name: "No-task photo preview")
         XCTAssertTrue(suggestions.isEmpty, "Use a blank synthetic image as the newest photo.")
+        XCTAssertFalse(photos.keyboards.firstMatch.exists)
+        XCTAssertTrue(photos.descendants(matching: .any)["shareContext"].firstMatch.isHittable)
+        selectEditorialProject(in: photos, name: "No-task photo")
+        XCTAssertTrue(checkPhotoSharePreview(photos, name: "No-task photo review option", hasContext: true).isEmpty)
         try await assertEmptyPhotoShareCloses(photos)
     }
 
