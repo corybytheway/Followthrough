@@ -60,10 +60,16 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { NativeSelect } from '@/components/ui/native-select';
 import { TaskTimeFields } from '@/components/task-time-fields';
 import { Button } from '@/components/ui/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
   newAccountWorkspace,
+  taskDeadlineAlert,
   taskLabel,
   projectShortName,
   suggestProjectShortName,
@@ -148,6 +154,44 @@ function Field({
     </label>
   );
 }
+
+function DeadlineIndicator({ overdue }: { overdue: boolean }) {
+  const [open, setOpen] = useState(false);
+  const message = overdue
+    ? 'This task is overdue.'
+    : 'This task may miss its deadline.';
+  return (
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger
+        type="button"
+        className="deadline-indicator"
+        aria-label={message}
+        delay={200}
+        closeOnClick={false}
+        onClick={() => setOpen(true)}
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          aria-hidden
+        >
+          <path
+            d="M8 3.6 13.2 12.6H2.8Z"
+            stroke="currentColor"
+            strokeWidth="4.5"
+            strokeLinejoin="round"
+          />
+          <rect x="7.1" y="5.1" width="1.8" height="4.4" rx=".9" fill="white" />
+          <circle cx="8" cy="11.5" r="1" fill="white" />
+        </svg>
+      </TooltipTrigger>
+      <TooltipContent role="tooltip">{message}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function dayLabel(day: string) {
   return new Date(day + 'T12:00:00Z').toLocaleDateString('en-US', {
     timeZone: 'UTC',
@@ -748,10 +792,23 @@ export default function FollowthroughApp({
     const project = state.projects.find((p) => p.id === task.projectId),
       blocked =
         task.status !== 'done' && hasUnfinishedPrerequisites(task, state.tasks),
-      warning = state.warnings.find(
-        (w) =>
-          w.taskId === task.id && ['deadline', 'capacity'].includes(w.reason),
-      );
+      warning =
+        task.status === 'done'
+          ? undefined
+          : state.warnings.find(
+              (w) =>
+                w.taskId === task.id &&
+                ['deadline', 'capacity'].includes(w.reason),
+            );
+    const showPriority = task.priority === 'high' || task.priority === 'top';
+    const alert = taskDeadlineAlert(
+      task,
+      state.currentDate,
+      warning?.reason === 'deadline',
+    );
+    const indicator = alert && (
+      <DeadlineIndicator overdue={alert === 'overdue'} />
+    );
     const planned = state.blocks.find((block) => block.taskId === task.id),
       completionPhase = completionPhases[task.id],
       searchQuery = tab === 'tasks' ? query : '',
@@ -797,14 +854,19 @@ export default function FollowthroughApp({
             />
           )}
           <div className="min-w-0 flex-1">
-            <button className="task-body w-full" onClick={() => openTask(task.id)}>
-              <strong>
+            <div className="task-body">
+              <button
+                type="button"
+                className="task-open"
+                onClick={() => openTask(task.id)}
+                aria-describedby={`task-meta-${task.id}`}
+              >
                 <SearchHighlightedText
                   text={taskLabel(task.title, project, showProjectPrefix)}
                   query={searchQuery}
                 />
-              </strong>
-              <span className="task-meta">
+              </button>
+              <span className="task-meta" id={`task-meta-${task.id}`}>
                 {project && (
                   <span style={{ color: project.color }}>
                     <SearchHighlightedText
@@ -830,7 +892,12 @@ export default function FollowthroughApp({
                     Blocked
                   </span>
                 )}
-                {task.dueDate && <span>Due {dayLabel(task.dueDate)}</span>}
+                {task.dueDate && (
+                  <span>
+                    Due {dayLabel(task.dueDate)}
+                    {!showPriority && indicator}
+                  </span>
+                )}
                 {planned && (
                   <span>
                     Planned{' '}
@@ -842,20 +909,23 @@ export default function FollowthroughApp({
                   <span className="pill">On hold</span>
                 )}
 
-                {(task.priority === 'high' || task.priority === 'top') && (
+                {showPriority && (
                   <span className="urgent" data-priority={task.priority}>
                     {task.priority === 'top' ? 'Top' : 'High'} priority
+                    {indicator}
                   </span>
                 )}
               </span>
               <TaskSearchContext task={task} query={searchQuery} />
-              {warning && <span className="task-warning">{warning.message}</span>}
-            </button>
+              {warning?.reason === 'capacity' && (
+                <span className="task-warning">{warning.message}</span>
+              )}
+            </div>
             {warning?.splitActionLabel && (
               <Button
                 variant="link"
                 size="sm"
-                className="px-0"
+                className="task-split px-0"
                 disabled={saving}
                 onClick={() => void splitForDeadline(task).catch(() => {})}
               >

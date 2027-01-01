@@ -74,6 +74,7 @@ struct TaskSuggestionsView: View {
                 )
                 .interactiveDismissDisabled(store.updatingSuggestions)
                 #if os(iOS)
+                .captureSheet(store)
                 .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(feedbackSheetHeight), .large])
                 .presentationDragIndicator(.visible)
                 #else
@@ -229,7 +230,7 @@ struct SuggestionTaskRow: View {
                 Circle().fill(.secondary).frame(width: 5, height: 5).accessibilityHidden(true)
                 Text("\(draft.priority) priority")
                     .fontWeight(draft.priority == "high" || draft.priority == "top" ? .semibold : .regular)
-                    .foregroundStyle(draft.priority == "top" ? Color.followError : draft.priority == "high" ? Color.followWarning : Color.secondary)
+                    .foregroundStyle(draft.priority == "top" ? Color.red : draft.priority == "high" ? Color.followHighPriority : Color.secondary)
             }.font(.caption).foregroundStyle(.secondary)
         }
     }

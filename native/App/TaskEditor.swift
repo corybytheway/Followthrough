@@ -69,7 +69,7 @@ struct TaskEditor: View {
                     .onChange(of: canHandoff) {
                         if !canHandoff { choosingAssistant = false; preparedHandoff = nil }
                     }
-                    .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
+                    .taskHandoffInstructions(store: store, handoff: $preparedHandoff, onOpen: openPreparedHandoff)
                     if dailyHandoffLimit, store.workspace?.membership?.status == "free" {
                         HandoffLimit { showHandoffOffer = true }
                     }
@@ -182,6 +182,7 @@ struct TaskEditor: View {
             MacMembershipSheet(store: store, reason: .handoff)
             #else
             PhoneMembershipScreen(store: store, reason: .handoff)
+                .captureSheet(store)
             #endif
         }
     }
@@ -856,6 +857,7 @@ extension ToggleStyle where Self == ChecklistStyle {
 
 
 private struct TaskHandoffInstructions: ViewModifier {
+    let store: WorkspaceStore
     @Binding var handoff: TaskHandoff?
     let onOpen: (TaskHandoff) -> Void
 
@@ -872,6 +874,7 @@ private struct TaskHandoffInstructions: ViewModifier {
                     handoff = nil
                     onOpen(prepared)
                 }
+                .captureSheet(store)
             }
         }
         #else
@@ -975,7 +978,7 @@ struct AssistantChoices: View {
 #endif
 
 extension View {
-    func taskHandoffInstructions(handoff: Binding<TaskHandoff?>, onOpen: @escaping (TaskHandoff) -> Void) -> some View {
-        modifier(TaskHandoffInstructions(handoff: handoff, onOpen: onOpen))
+    func taskHandoffInstructions(store: WorkspaceStore, handoff: Binding<TaskHandoff?>, onOpen: @escaping (TaskHandoff) -> Void) -> some View {
+        modifier(TaskHandoffInstructions(store: store, handoff: handoff, onOpen: onOpen))
     }
 }

@@ -2,7 +2,7 @@
 import SwiftUI
 import EventKit
 #if os(iOS)
-import UserNotifications
+// import UserNotifications  // Notification capture is disabled.
 import UIKit
 #else
 import AppKit
@@ -68,9 +68,10 @@ struct SettingsView: View {
             AIAssistantSettings(store: store)
             BasecampSettingsSection(store: store)
             #if os(iOS)
-            if store.workspace?.membership?.widgetAccess.allowsQuickEntry(at: .now) != false {
-                ControlCaptureSettings()
-            }
+            QuickCaptureSettings()
+            // if store.workspace?.membership?.widgetAccess.allowsQuickEntry(at: .now) != false {
+            //     ControlCaptureSettings()
+            // }
             #endif
             if store.suggestions?.status.available == true {
                 Section("Task suggestions") {
@@ -176,6 +177,7 @@ struct SettingsView: View {
         }
         .sheet(item: $deletionTarget) { target in
             DeleteAccountScreen(store: store, account: target.id)
+                .captureSheet(store)
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
@@ -185,7 +187,11 @@ struct SettingsView: View {
                 Task { await store.disconnect() }
             }
         }
-        .sheet(isPresented: $showForwarding) { ForwardingSettings(store: store).id(store.watchWorkspaceID) }
+        .sheet(isPresented: $showForwarding) {
+            ForwardingSettings(store: store)
+                .id(store.watchWorkspaceID)
+                .captureSheet(store)
+        }
         .task { await loadCalendars() }
         // Form aligns section IDs to their first row. Aligning the first
         // section to the bottom clamps at the top, revealing its header too.
@@ -200,6 +206,7 @@ struct SettingsView: View {
     }
 }
 
+/* Previous notification capture settings.
 #if os(iOS)
 private struct ControlCaptureSettings: View {
     @Environment(\.openURL) private var openURL
@@ -253,6 +260,7 @@ private struct ControlCaptureSettings: View {
     }
 }
 #endif
+*/
 
 private struct AIAssistantSettings: View {
     let store: WorkspaceStore

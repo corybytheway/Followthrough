@@ -133,6 +133,27 @@ struct FTTask: Codable, Identifiable, Hashable, Sendable {
         }
         return name
     }
+    // Compare only for presentation. A single changed word or digit can
+    // change a deadline, amount or instruction even in a long capture.
+    func originalInputForPreview(displayTitle: String) -> String? {
+        func normalized(_ text: String) -> String {
+            var value = text.lowercased()
+                .replacingOccurrences(of: "’", with: "'")
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            while let last = value.last, ".!?。！？".contains(last) { value.removeLast() }
+            return value.trimmingCharacters(in: .whitespaces)
+        }
+
+        let input = normalized(source)
+        guard !input.isEmpty else { return nil }
+        let titles = [normalized(displayTitle), normalized(title)]
+        if titles.contains(input) { return nil }
+        for prefix in ["please ", "remind me to ", "i need to "] where input.hasPrefix(prefix) {
+            if titles.contains(String(input.dropFirst(prefix.count))) { return nil }
+        }
+        return source
+    }
+
     var remainingLabel: String { Self.duration(remainingMinutes) }
     static let workdayMinutes = 8 * 60
     static let workweekMinutes = 5 * workdayMinutes
@@ -226,10 +247,18 @@ struct TaskTimeDraft: Equatable {
 }
 
 struct TaskDeadline {
+    enum Alert { case atRisk, overdue }
+
     let date: Date
     let dayOffset: Int
     let includesYear: Bool
     let timeZone: TimeZone
+
+    func alert(active: Bool, atRisk: Bool) -> Alert? {
+        guard active else { return nil }
+        if dayOffset < 0 { return .overdue }
+        return atRisk ? .atRisk : nil
+    }
 
     init?(day: String?, relativeTo now: Date, timeZone: TimeZone) {
         guard let day, day.utf8.count == 10 else { return nil }
@@ -431,6 +460,8 @@ struct PendingMutation: Codable, Identifiable, Sendable {
     var sendsCaptureReceipt: Bool? = nil
     // Optional so an outbox written before conflict review was supported still loads.
     var needsTaskReview: Bool? = nil
+    // A rejected capture can be corrected independently of later requests.
+    var captureRejection: String? = nil
 
     var taskIDNeedingReview: String? {
         guard needsTaskReview == true, case .string(let id) = body["id"] else { return nil }
@@ -444,6 +475,7 @@ extension Array where Element == PendingMutation {
     var nextSendableMutation: PendingMutation? {
         let pausedTasks = taskIDsNeedingReview
         return first { operation in
+            guard operation.captureRejection == nil else { return false }
             guard case .string(let id) = operation.body["id"] else { return true }
             return !pausedTasks.contains(id)
         }

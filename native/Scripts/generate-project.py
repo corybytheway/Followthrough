@@ -170,6 +170,10 @@ for testname, tested, sdk in [('FollowthroughUITests','FollowthroughIOS','iphone
     testdep=add(testname+'dependency','PBXTargetDependency',target=ident(tested),targetProxy=testproxy)
     testsettings={**common,'PRODUCT_NAME':testname,'PRODUCT_BUNDLE_IDENTIFIER':'dev.ethosapps.followthrough.local.'+testname.lower(),'GENERATE_INFOPLIST_FILE':'YES','SDKROOT':sdk,'SUPPORTED_PLATFORMS':'macosx' if sdk=='macosx' else 'iphonesimulator iphoneos','TEST_TARGET_NAME':tested,'TARGETED_DEVICE_FAMILY':'1,2','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/Frameworks','@loader_path/Frameworks']}
     if sdk=='macosx': testsettings.update({'DEVELOPMENT_TEAM':'6G252Y8692','CODE_SIGN_IDENTITY':'Apple Development'})
+    # AppIntentsTesting requires runtime support even to load the UI test bundle.
+    # Strip the patch and minor version from the selected destination, not the SDK.
+    if sdk == 'iphoneos':
+        testsettings['OTHER_SWIFT_FLAGS'] = ['$(inherited)', '-DFT_TEST_IOS_$(TARGET_DEVICE_OS_VERSION:base:base)']
     targets.append(add(testname,'PBXNativeTarget',name=testname,productName=testname,productReference=testproduct,productType='com.apple.product-type.bundle.ui-testing',buildConfigurationList=configs(testname,testsettings),buildPhases=[testphase],buildRules=[],dependencies=[testdep]))
 products=add('products' ,'PBXGroup',name='Products',children=productrefs,sourceTree='<group>')
 main=add('main','PBXGroup',children=list(refs.values())+[products],sourceTree='<group>')

@@ -146,6 +146,24 @@ export type PlanWarning = {
   message: string;
   splitActionLabel?: string;
 };
+
+// Both dates are calendar days in the workspace's time zone.
+export function taskDeadlineAlert(
+  task: Pick<Task, 'dueDate' | 'status' | 'deletedAt'>,
+  currentDate: string,
+  atRisk: boolean,
+): 'overdue' | 'at-risk' | null {
+  if (
+    !task.dueDate ||
+    task.deletedAt ||
+    task.status === 'done' ||
+    task.status === 'archived'
+  )
+    return null;
+  if (task.dueDate < currentDate) return 'overdue';
+  return atRisk ? 'at-risk' : null;
+}
+
 export type Snapshot = Workspace & {
   // Missing during rollout, null when the service cannot resolve this owner.
   membership?: import('./membership').Membership | null;
