@@ -226,10 +226,18 @@ struct TaskTimeDraft: Equatable {
 }
 
 struct TaskDeadline {
+    enum Alert { case atRisk, overdue }
+
     let date: Date
     let dayOffset: Int
     let includesYear: Bool
     let timeZone: TimeZone
+
+    func alert(active: Bool, atRisk: Bool) -> Alert? {
+        guard active else { return nil }
+        if dayOffset < 0 { return .overdue }
+        return atRisk ? .atRisk : nil
+    }
 
     init?(day: String?, relativeTo now: Date, timeZone: TimeZone) {
         guard let day, day.utf8.count == 10 else { return nil }

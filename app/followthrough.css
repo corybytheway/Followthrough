@@ -145,7 +145,6 @@
 }
 .suggestion-priority-high,
 .suggestion-priority-top {
-  color: #9a6400;
   font-weight: 600;
 }
 .suggestion-source {
@@ -303,6 +302,7 @@ p {
   opacity: 0;
 }
 .task-row {
+  --ring: var(--blue);
   display: flex;
   align-items: flex-start;
   gap: 14px;
@@ -312,7 +312,9 @@ p {
   overflow: hidden;
 }
 .task-row.blocked .task-body,
-.task-row.blocked .task-body * {
+.task-row.blocked
+  .task-body
+  :not(.task-overdue, .deadline-indicator, .deadline-indicator *) {
   color: var(--subtle) !important;
 }
 .task-row.blocked > [data-slot='checkbox'] {
@@ -354,17 +356,29 @@ p {
   outline-offset: 3px;
 }
 .task-body {
-  flex: 1;
+  position: relative;
   text-align: left;
   min-width: 0;
-  cursor: pointer;
 }
-.task-body > strong {
+.task-open {
+  cursor: pointer;
+  text-align: inherit;
   font-size: 16px;
   font-weight: 550;
   display: block;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+/* Keep the entire task clickable without nesting the warning button inside it. */
+.task-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.task-open:focus-visible {
+  outline: none;
+  text-decoration: underline 2px var(--blue);
+  text-underline-offset: 4px;
 }
 .task-meta {
   display: flex;
@@ -378,6 +392,16 @@ p {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.deadline-indicator {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -3px;
+  cursor: help;
+  border-radius: 5px;
 }
 .task-search-match {
   background: color-mix(in srgb, var(--mint) 24%, transparent);
@@ -410,12 +434,15 @@ p {
   line-height: 1.5;
   margin-top: 8px;
 }
+.task-row .task-split {
+  color: var(--blue);
+}
 .row-arrow {
   color: #8a9bb0;
   margin-top: 4px;
   flex-shrink: 0;
 }
-.completed .task-body > strong {
+.completed .task-open {
   text-decoration: line-through;
   color: #8591a2;
 }
@@ -445,10 +472,16 @@ p {
   padding: 0 5px;
 }
 .urgent {
-  color: #ffae00;
   font-weight: 700;
 }
-.urgent[data-priority='top'] {
+.urgent[data-priority='high'],
+.suggestion-priority-high {
+  color: #ffae00;
+}
+.urgent[data-priority='top'],
+.suggestion-priority-top,
+.task-overdue,
+.deadline-indicator {
   color: #e00000;
 }
 .small-note {

@@ -263,7 +263,7 @@ struct SidebarView: View {
                     store.selectSection(section.0)
                 } label: {
                     Label { Text(section.1) } icon: {
-                        section.2.foregroundStyle(selected ? Color.followSelection : Color.followSupporting)
+                        section.2.foregroundStyle(Color.followSelection)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -939,6 +939,7 @@ struct TaskRow: View {
     let onSplit: () -> Void
     private var completed: Bool { (completionStatus ?? task.status) == "done" }
     private var unavailable: Bool { blocked && !completed }
+    private var active: Bool { task.active && !completed }
     var body: some View {
         HStack(alignment:.top,spacing:12) {
             Button(action:onComplete) {
@@ -967,12 +968,13 @@ struct TaskRow: View {
                                 SearchHighlightedText(text: project.name, query: searchQuery, muted: unavailable).foregroundStyle(unavailable ? Color.secondary : Color.primary).lineLimit(1)
                             }.font(.system(size:12))
                         }
-                        TaskRowMetadata(task: task, timeZone: timeZone, completed: completed, unavailable: unavailable)
+                        TaskRowMetadata(task: task, timeZone: timeZone, active: active, unavailable: unavailable,
+                                        deadlineRisk: warning?.reason == "deadline")
                         if let excerpt = TaskSearch.excerpt(for: task, query: searchQuery) {
                             TaskSearchExcerptView(excerpt: excerpt, muted: unavailable)
                                 .accessibilityIdentifier("taskSearchExcerpt_\(task.id)")
                         }
-                        if let warning {
+                        if let warning, warning.reason == "capacity", active {
                             Label {
                                 Text(warning.message).foregroundStyle(unavailable ? Color.secondary : Color.primary)
                             } icon: {
@@ -987,7 +989,18 @@ struct TaskRow: View {
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                if let label = warning?.splitActionLabel, !completed {
+                // Keep the warning independently tappable without nesting it in the task button.
+                .overlayPreferenceValue(DeadlineIndicatorBounds.self) { indicator in
+                    if let indicator {
+                        GeometryReader { proxy in
+                            let bounds = proxy[indicator.bounds]
+                            DeadlineIndicator(alert: indicator.alert)
+                                .accessibilityIdentifier("taskSchedulingWarning_\(task.id)")
+                                .position(x: bounds.midX, y: bounds.midY)
+                        }
+                    }
+                }
+                if let label = warning?.splitActionLabel, active {
                     Button(action: onSplit) {
                         Text(label)
                             #if os(iOS)
@@ -1004,28 +1017,91 @@ struct TaskRow: View {
         }.padding(.horizontal,14).padding(.vertical,14)
     }
 }
+private struct DeadlineIndicatorBounds: PreferenceKey {
+    typealias Value = (bounds: Anchor<CGRect>, alert: TaskDeadline.Alert)?
+    static let defaultValue: Value = nil
+
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct DeadlineIndicator: View {
+    let alert: TaskDeadline.Alert
+    @State private var showingDetails = false
+    private var message: LocalizedStringKey {
+        alert == .overdue ? "This task is overdue." : "This task may miss its deadline."
+    }
+
+    var body: some View {
+        Button { showingDetails.toggle() } label: {
+            // Match the web icon. A round stroke gives all three corners the same radius.
+            Path { triangle in
+                triangle.move(to: CGPoint(x: 8, y: 3.6))
+                triangle.addLine(to: CGPoint(x: 13.2, y: 12.6))
+                triangle.addLine(to: CGPoint(x: 2.8, y: 12.6))
+                triangle.closeSubpath()
+            }
+            .stroke(.red, style: StrokeStyle(lineWidth: 4.5, lineJoin: .round))
+            .fill(.red)
+            .overlay {
+                Path { mark in
+                    mark.addRoundedRect(in: CGRect(x: 7.1, y: 5.1, width: 1.8, height: 4.4),
+                                        cornerSize: CGSize(width: 0.9, height: 0.9))
+                    mark.addEllipse(in: CGRect(x: 7, y: 10.5, width: 2, height: 2))
+                }
+                .fill(.white)
+            }
+            .frame(width: 16, height: 16)
+            .frame(width: 30, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(message)
+        .help(Text(message))
+        .popover(isPresented: $showingDetails) {
+            Text(message)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+}
+
 private struct TaskRowMetadata: View {
     let task: FTTask
     let timeZone: String
-    let completed: Bool
+    let active: Bool
     let unavailable: Bool
+    let deadlineRisk: Bool
 
     private var hasStatus: Bool { unavailable || task.priority == .top || task.priority == .high }
+
+    @ViewBuilder private func indicatorSpace(_ alert: TaskDeadline.Alert?) -> some View {
+        if let alert {
+            // Align the center of the symbol with the capital letters above the baseline.
+            Color.clear.frame(width: 16, height: 9)
+                .anchorPreference(key: DeadlineIndicatorBounds.self, value: .bounds) { ($0, alert) }
+        }
+    }
 
     var body: some View {
         TimelineView(.everyMinute) { context in
             let deadline = TaskDeadline(day: task.dueDate, relativeTo: context.date, timeZone: TimeZone(identifier: timeZone) ?? .current)
+            let alert = deadline?.alert(active: active, atRisk: deadlineRisk)
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(task.remainingLabel)
                     if let deadline {
                         TaskMetadataSeparator()
-                        TaskDeadlineText(deadline: deadline, completed: completed)
+                        TaskDeadlineText(deadline: deadline, overdue: alert == .overdue)
                     }
                     if hasStatus {
                         TaskMetadataSeparator()
                         TaskRowStatus(priority: task.priority, unavailable: unavailable)
                     }
+                    indicatorSpace(alert)
                 }
                 .fixedSize(horizontal: true, vertical: true)
                 VStack(alignment: .leading, spacing: 6) {
@@ -1033,11 +1109,17 @@ private struct TaskRowMetadata: View {
                         Text(task.remainingLabel).fixedSize()
                         if let deadline {
                             TaskMetadataSeparator()
-                            TaskDeadlineText(deadline: deadline, completed: completed)
+                            TaskDeadlineText(deadline: deadline, overdue: alert == .overdue)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        if !hasStatus { indicatorSpace(alert) }
                     }
-                    if hasStatus { TaskRowStatus(priority: task.priority, unavailable: unavailable) }
+                    if hasStatus {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            TaskRowStatus(priority: task.priority, unavailable: unavailable)
+                            indicatorSpace(alert)
+                        }
+                    }
                 }
             }
         }
@@ -1065,7 +1147,7 @@ private struct TaskRowStatus: View {
                 if unavailable { TaskMetadataSeparator() }
                 Text("\(priority.title) priority")
                     .fontWeight(.bold)
-                    .foregroundStyle(unavailable ? Color.secondary : priority == .top ? Color.followError : Color.followWarning)
+                    .foregroundStyle(unavailable ? Color.secondary : priority == .top ? Color.red : Color.followHighPriority)
             }
         }
     }
@@ -1074,9 +1156,8 @@ private struct TaskRowStatus: View {
 private struct TaskDeadlineText: View {
     @Environment(\.locale) private var locale
     let deadline: TaskDeadline
-    let completed: Bool
+    let overdue: Bool
 
-    private var overdue: Bool { deadline.dayOffset < 0 && !completed }
     private var dateFormat: Date.FormatStyle {
         var format = Date.FormatStyle.dateTime.month(.abbreviated).day()
         if deadline.includesYear { format = format.year() }
@@ -1087,12 +1168,11 @@ private struct TaskDeadlineText: View {
 
     var body: some View {
         Group {
-            if overdue { Text("Overdue \(deadline.date, format: dateFormat)") }
-            else if deadline.dayOffset == 0 { Text("Due today") }
+            if deadline.dayOffset == 0 { Text("Due today") }
             else if deadline.dayOffset == 1 { Text("Due tomorrow") }
             else { Text("Due \(deadline.date, format: dateFormat)") }
         }
-        .foregroundStyle(overdue ? Color.followError : Color.secondary)
+        .foregroundStyle(overdue ? Color.red : Color.secondary)
     }
 }
 private struct SearchHighlightedText: View {

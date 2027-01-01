@@ -18,6 +18,14 @@ struct VerifyTaskDeadline {
         precondition(deadline("2027-01-02", now: now)?.includesYear == true)
         precondition(deadline("2025-12-31", now: now)?.includesYear == true)
 
+        let today = deadline("2026-11-04", now: now)!
+        let yesterday = deadline("2026-11-03", now: now)!
+        precondition(today.alert(active: true, atRisk: false) == nil)
+        precondition(today.alert(active: true, atRisk: true) == .atRisk)
+        precondition(yesterday.alert(active: true, atRisk: true) == .overdue)
+        precondition(yesterday.alert(active: true, atRisk: false) == .overdue)
+        precondition(yesterday.alert(active: false, atRisk: true) == nil)
+
         // A date stays due for its entire day in the workspace, even when UTC
         // or the device's own time zone has already advanced to tomorrow.
         let midnightUTC = "2026-11-05T02:00:00Z"

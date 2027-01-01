@@ -16,6 +16,7 @@ extension Color {
     static var workDayOffText: Color { followAdaptiveColor(light: 0x596478, dark: 0xCFD2D8) }
 
     static var followBlue: Color { followAdaptiveColor(light: 0x245BDF, dark: 0x7AA2FF) }
+    static let followHighPriority = Color(hex: "#FFAE00")
 
     // One leading action per surface. Navy text stays readable on mint in both appearances.
     static var followActionFill: Color { followMint }
