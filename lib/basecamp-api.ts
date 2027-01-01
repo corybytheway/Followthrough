@@ -71,6 +71,19 @@ export function cardUrl(d: Destination) {
 }
 
 export class ProviderError extends InputError {
+  // A rejected replay says nothing about whether the original create landed.
+  replayFailed = false;
+
+  get createRejected() {
+    return (
+      !this.replayFailed &&
+      this.httpCode >= 400 &&
+      this.httpCode < 500 &&
+      this.httpCode !== 408 &&
+      this.httpCode !== 409
+    );
+  }
+
   constructor(
     readonly httpCode: number,
     readonly retryAfterSeconds = 0,
@@ -190,6 +203,9 @@ export class Basecamp {
   private readonly base: string;
   private readonly access: string;
   private keysHonored = false;
+  get supportsReplay() {
+    return this.keysHonored;
+  }
   constructor(credentials: Credentials, accountId: string) {
     if (!credentials.accounts.some((a) => a.id === id(accountId)))
       throw new InputError('Choose a connected Basecamp account.');
@@ -344,7 +360,12 @@ export class Basecamp {
       )
         throw error;
       await new Promise((resolve) => setTimeout(resolve, 500));
-      response = await send();
+      try {
+        response = await send();
+      } catch (retryError) {
+        if (retryError instanceof ProviderError) retryError.replayFailed = true;
+        throw retryError;
+      }
     }
     this.keysHonored = response.headers.get('Idempotency-Key-Honored') === '?1';
     return response;
@@ -359,14 +380,14 @@ export class Basecamp {
     return id(card.id);
   }
   async addStep(cardId: string, title: string, key: string) {
-    const step = await json<{ id: number }>(
+    const step = await json<{ id: number; completed: boolean }>(
       await this.write(
         'recordings/' + id(cardId) + '/subtasks.json',
         { title },
         key,
       ),
     );
-    return id(step.id);
+    return { id: id(step.id), completed: step.completed };
   }
   async completeStep(stepId: string) {
     await this.write('subtasks/' + id(stepId) + '/completion.json', {});

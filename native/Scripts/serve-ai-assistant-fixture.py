@@ -162,8 +162,12 @@ def main():
                     persist()
                     lock.notify_all()
                     self.respond(204)
+                elif self.path == '/__fixture/basecamp-move':
+                    state['basecampMove'] = 'pending'
+                    self.respond(204)
                 elif self.path == '/__fixture/reset-chooser':
                     state.pop('basecampLink', None)
+                    state.pop('basecampMove', None)
                     # The delayed response test replaces the task and enables the chooser.
                     workspace.update(copy.deepcopy(initial_workspace))
                     state['holdChooser'] = False
@@ -205,12 +209,18 @@ def main():
                     if request.get('taskId') != item['id'] or request.get('expectedUpdatedAt') != item['updatedAt']:
                         self.respond(409, {'error': 'Stale Basecamp task.'})
                         return
+                    if action == 'preview' and state.get('basecampMove') == 'pending':
+                        state['basecampMove'] = 'moved'
+                    project_id, project = ('22', 'Design') if state.get('basecampMove') == 'moved' else ('10', 'Demo')
                     if action == 'boards':
-                        self.respond(200, {'boards': [{'id': '4', 'name': 'Demo · iOS App'}]})
+                        self.respond(200, {'boards': [{'id': '4', 'projectId': project_id, 'name': project + ' · iOS App'}]})
+                        return
+                    if action in ('preview', 'send') and (request.get('projectId'), request.get('boardId')) != (project_id, '4'):
+                        self.respond(409, {'error': 'The Card Table moved to another project. Reload and review the destination.'})
                         return
                     if action == 'preview':
                         self.respond(200, {'preview': {
-                            'account': 'Test account', 'project': 'Demo', 'board': 'iOS App',
+                            'account': 'Test account', 'project': project, 'board': 'iOS App',
                             'column': 'Triage', 'title': item['title'], 'dueDate': item.get('dueDate'),
                             'notes': item['notes'], 'source': item['source'] if request.get('includeSource') else '',
                             'steps': item['steps'], 'fingerprint': 'reviewed-demo'
@@ -220,7 +230,7 @@ def main():
                         if request.get('fingerprint') != 'reviewed-demo' or request.get('includeSource') or request.get('cardUrl'):
                             self.respond(400, {'error': 'Review this draft without source text.'})
                             return
-                        state['basecampLink'] = {'phase': 'linked', 'url': 'https://3.basecamp.com/12/buckets/10/card_tables/cards/5'}
+                        state['basecampLink'] = {'phase': 'linked', 'url': f'https://3.basecamp.com/12/buckets/{project_id}/card_tables/cards/5'}
                     self.respond(200, {'configured': True, 'iosTriage': True, 'accounts': [{'id': '12', 'name': 'Test account'}],
                                        'link': state.get('basecampLink')})
                 elif self.path == '/api/native/handoff':

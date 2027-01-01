@@ -99,6 +99,21 @@ export async function checkCard(
 // The existing private timer fires even for workspaces without a connected
 // calendar. Bound provider requests and rotate by the oldest due check.
 export async function checkBasecampLinks() {
+  // Local retention must not depend on Basecamp access. A denied card can be
+  // paused indefinitely. Only interrupted transfers hold a checklist, and
+  // this statement checks the latest workspace without calling the provider.
+  await env.DB.prepare(
+    `UPDATE basecamp_links
+     SET phase='finished',step_plan=NULL,step_ids=NULL,pending_completion=NULL,
+         etag=NULL,problem=NULL
+     WHERE phase='sending' AND NOT EXISTS (
+       SELECT 1 FROM workspaces w, json_each(w.document, '$.tasks') t
+       WHERE w.owner_id=basecamp_links.owner_id
+         AND json_extract(t.value, '$.id')=basecamp_links.task_id
+         AND json_extract(t.value, '$.deletedAt') IS NULL
+         AND json_extract(t.value, '$.status') NOT IN ('done','archived')
+     )`,
+  ).run();
   const { results } = await env.DB.prepare(
     "SELECT owner_id,task_id FROM basecamp_links WHERE phase IN ('linked','sending') AND card_id IS NOT NULL AND next_check<=? ORDER BY next_check,linked_at LIMIT 12",
   )

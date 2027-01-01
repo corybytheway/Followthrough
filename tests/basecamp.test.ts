@@ -186,6 +186,7 @@ function fixture(t: TestContext) {
     onRead: () => {},
   };
   const base = 'https://3.basecampapi.com/12/';
+  const subtaskKeys = new Map<string, number>();
   const original = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = original;
@@ -221,6 +222,9 @@ function fixture(t: TestContext) {
       });
     assert.ok(url.startsWith(base));
     const path = url.slice(base.length);
+    const responseHeaders = new Headers();
+    if (controls.keysHonored)
+      responseHeaders.set('Idempotency-Key-Honored', '?1');
     const method = options.method ?? 'GET';
     const payload = JSON.parse(
       typeof options.body === 'string' ? options.body : '{}',
@@ -260,16 +264,13 @@ function fixture(t: TestContext) {
       ]);
     if (path === 'card_tables/4.json') controls.onRead();
     if (path === 'card_tables/4.json')
-      return Response.json(board, {
-        headers: controls.keysHonored
-          ? { 'Idempotency-Key-Honored': '?1' }
-          : {},
-      });
+      return Response.json(board, { headers: responseHeaders });
     if (path === 'card_tables/cards/5.json' && method === 'GET') {
       controls.onRead();
       if (controls.unchanged && headers.get('If-None-Match') === '"open"')
         return new Response(null, { status: 304 });
-      return Response.json(card, { headers: { ETag: '"open"' } });
+      responseHeaders.set('ETag', '"open"');
+      return Response.json(card, { headers: responseHeaders });
     }
     if (
       path === 'card_tables/lists/3/cards.json' ||
@@ -277,26 +278,37 @@ function fixture(t: TestContext) {
       (path === 'card_tables/cards/5.json' && method === 'PUT')
     ) {
       Object.assign(card, payload);
-      return Response.json(card, { status: method === 'PUT' ? 200 : 201 });
+      return Response.json(card, {
+        status: method === 'PUT' ? 200 : 201,
+        headers: responseHeaders,
+      });
     }
     if (path === 'recordings/5/subtasks.json' && method === 'GET')
       return Response.json(card.steps);
     if (path === 'recordings/5/subtasks.json' && method === 'POST') {
+      const key = controls.keysHonored && headers.get('Idempotency-Key');
+      if (key && subtaskKeys.has(key)) {
+        const prior = card.steps.find((s) => s.id === subtaskKeys.get(key));
+        if (!prior) return new Response(null, { status: 404 });
+        responseHeaders.set('Idempotent-Replayed', 'true');
+        return Response.json(prior, { status: 201, headers: responseHeaders });
+      }
       const step = {
         id: card.steps.length + 30,
         title: payload.title,
         completed: false,
       };
       card.steps.push(step);
+      if (key) subtaskKeys.set(key, step.id);
       card.subtasks_count++;
-      return Response.json(step, { status: 201 });
+      return Response.json(step, { status: 201, headers: responseHeaders });
     }
     const completion = path.match(/^subtasks\/(\d+)\/completion\.json$/);
     if (completion && method === 'POST') {
       const step = card.steps.find((s) => s.id === Number(completion[1]));
       assert.ok(step);
       step.completed = true;
-      return new Response(null, { status: 204 });
+      return new Response(null, { status: 204, headers: responseHeaders });
     }
     throw new Error('Unexpected ' + path);
   };
@@ -320,6 +332,7 @@ function fixture(t: TestContext) {
       taskId: task.id,
       expectedUpdatedAt: task.updatedAt,
       accountId: '12',
+      projectId: '10',
       boardId: '4',
       ...fields,
     });
@@ -782,7 +795,7 @@ void test('retry never posts a subtask added after the user approved the card', 
   const link = await f.connection.readLink(owner, f.task.id);
   assert.equal(link?.phase, 'sending');
   assert.equal(link.pending_completion, '30');
-  assert.equal(link.step_ids, '["30"]');
+  assert.equal(link.step_ids, '{"ids":["30"]}');
   assert.match(link.step_plan ?? '', /^v1\./);
   assert.ok(!link.step_plan?.includes(original[0].title));
   const newer = actions.applyAction(
@@ -899,6 +912,7 @@ void test('retrying an old transfer without its original checklist never writes 
 void test('retry restores a checked subtask after its create response is lost, even with a repeated title', async (t) => {
   const f = fixture(t);
   configureTriageWorkspace(f);
+  f.controls.keysHonored = true;
   await f.connect();
   const saved = actions.applyAction(f.workspace, {
     action: 'update_task',
@@ -912,32 +926,38 @@ void test('retry restores a checked subtask after its create response is lost, e
   }).workspace;
   f.save(saved);
   const expectedUpdatedAt = saved.tasks[0].updatedAt;
-  let drop = true;
+  // Drop both the initial response and the automatic replay response.
+  let drops = 2;
   const stub = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const r = await stub(input, init);
     if (
-      drop &&
+      drops > 0 &&
       f.card.steps.length === 2 &&
       requestUrl(input).endsWith('recordings/5/subtasks.json') &&
       init?.method === 'POST'
     ) {
-      drop = false;
+      drops--;
       throw new Error('lost response');
     }
     return r;
   };
   await assert.rejects(f.send({ expectedUpdatedAt }), /Couldn’t reach/);
+  assert.equal(drops, 0);
+  f.card.steps[1].title = 'Run tests (renamed in Basecamp)';
+  f.card.steps.push({ id: 97, title: 'Run tests', completed: false });
+  f.card.subtasks_count++;
   const recovered = await f.call('resume', { cardUrl, expectedUpdatedAt });
   assert.equal(recovered.link?.phase, 'linked');
   assert.deepEqual(
     f.card.steps.map((s) => s.completed),
-    [false, true],
+    [false, true, false],
   );
 });
 
 void test('subtask retries reuse the reviewed create key and the original payload', async (t) => {
   const f = fixture(t);
+  f.controls.keysHonored = true;
   await f.connect();
   f.controls.fail = 'recordings/5/subtasks.json';
   await assert.rejects(f.send(), /Couldn’t reach/);
@@ -946,10 +966,11 @@ void test('subtask retries reuse the reviewed create key and the original payloa
   const posts = f.attempts.filter(
     (a) => a.method === 'POST' && a.path.endsWith('/subtasks.json'),
   );
-  assert.equal(posts.length, 3);
+  assert.equal(posts.length, 4);
   assert.ok(posts[0].key);
   assert.deepEqual(posts[0], posts[1]);
-  assert.notEqual(posts[1].key, posts[2].key);
+  assert.deepEqual(posts[1], posts[2]);
+  assert.notEqual(posts[2].key, posts[3].key);
 });
 
 void test('repeated subtask titles retain their separate positions and completion states', async (t) => {
@@ -1053,10 +1074,234 @@ void test('a replaced lease stops the old writer before it can record or send an
   await assert.rejects(f.send(), /link changed/);
   assert.equal(f.card.steps.length, 1);
   assert.equal(f.card.steps[0].completed, false);
-  assert.equal((await f.connection.readLink(owner, f.task.id))?.step_ids, null);
+  assert.equal(
+    (await f.connection.readLink(owner, f.task.id))?.step_ids,
+    '{"ids":[],"replayUntil":0}',
+  );
   assert.equal(
     f.db.prepare('SELECT token FROM basecamp_locks WHERE owner_id=?').get(owner)
       ?.token,
     'replacement',
   );
+});
+
+void test('a definite rejection of the first card request still allows a corrected send', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  f.controls.fail = 'card_tables/lists/2/cards.json';
+  f.controls.httpCode = 422;
+  await assert.rejects(f.send(), /declined/);
+  assert.equal((await f.call('status')).link, null);
+  f.controls.fail = '';
+  assert.equal((await f.send()).link?.phase, 'linked');
+});
+
+void test('a rejected retry cannot erase the pending card after the original response was lost', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  f.controls.keysHonored = true;
+  const transport = globalThis.fetch;
+  const acceptedKeys = new Set<string>();
+  let sends = 0;
+  globalThis.fetch = async (input, init) => {
+    if (init?.method !== 'POST' || !requestUrl(input).endsWith('/cards.json'))
+      return transport(input, init);
+    sends++;
+    if (sends === 2)
+      return new Response(null, {
+        status: 429,
+        headers: { 'Retry-After': '60' },
+      });
+    const result = await transport(input, init);
+    if (result.status === 201)
+      acceptedKeys.add(new Headers(init.headers).get('Idempotency-Key')!);
+    if (sends === 1)
+      throw new Error('first card persisted before the response was lost');
+    return result;
+  };
+  await assert.rejects(f.send(), /Basecamp is busy/);
+  assert.equal(sends, 2);
+  const afterTimeout = (await f.call('status')).link;
+  // A later Create must be blocked until the original outcome is known.
+  const next = await f.send().catch((error: unknown) => error);
+  assert.deepEqual(
+    [
+      afterTimeout?.phase ?? null,
+      next instanceof validation.InputError,
+      acceptedKeys.size,
+    ],
+    ['creating', true, 1],
+  );
+});
+
+void test('retry leaves a teammate’s same-named open subtask alone after a rejected create', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  f.controls.fail = 'recordings/5/subtasks.json';
+  f.controls.httpCode = 403;
+  await assert.rejects(f.send(), /cannot perform/);
+  assert.equal(f.card.steps.length, 0);
+  f.controls.fail = '';
+  const teammateStep = {
+    id: 97,
+    title: f.task.steps[0].title,
+    completed: false,
+  };
+  f.card.steps.push(teammateStep);
+  f.card.subtasks_count++;
+  const recovered = await f.call('resume', { cardUrl });
+  assert.equal(recovered.link?.phase, 'linked');
+  assert.deepEqual(
+    f.card.steps.map((s) => s.completed),
+    [false, true, false],
+  );
+  assert.equal(
+    teammateStep.completed,
+    false,
+    'A different person’s step should stay open',
+  );
+});
+
+for (const reason of ['unsupported', 'expired', 'support withdrawn']) {
+  void test(
+    'uncertain subtask creates stop without safe Basecamp replay: ' + reason,
+    async (t) => {
+      const f = fixture(t);
+      await f.connect();
+      f.controls.keysHonored = reason !== 'unsupported';
+      f.controls.fail = 'recordings/5/subtasks.json';
+      await assert.rejects(f.send(), /Couldn’t reach/);
+      f.controls.fail = '';
+      f.controls.keysHonored = reason !== 'support withdrawn';
+      if (reason === 'expired') {
+        const now = Date.now;
+        t.after(() => {
+          Date.now = now;
+        });
+        const later = now() + 60 * 60_000;
+        Date.now = () => later;
+      }
+      f.card.steps.push({
+        id: 91,
+        title: f.task.steps[0].title,
+        completed: false,
+      });
+      f.card.subtasks_count++;
+      f.attempts.length = 0;
+      await assert.rejects(
+        f.call('resume', { cardUrl }),
+        /Finish the checklist in Basecamp/,
+      );
+      assert.ok(f.attempts.every((a) => a.method === 'GET'));
+      assert.equal(f.card.steps[0].completed, false);
+      f.card.completed = true;
+      await f.sync.checkBasecampLinks();
+      assert.equal((await f.call('status')).link?.phase, 'finished');
+      await assertTransferCleared(f);
+    },
+  );
+}
+
+void test('locally completing a task clears its encrypted checklist even if the card has lost access', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  f.controls.fail = 'subtasks/30/completion.json';
+  await assert.rejects(f.send());
+  f.controls.fail = 'card_tables/cards/5.json';
+  f.controls.httpCode = 403;
+  await f.sync.checkBasecampLinks();
+  const paused = await f.connection.readLink(owner, f.task.id);
+  assert.equal(paused?.next_check, f.connection.pausedCheck);
+  assert.ok(paused.step_plan);
+  await f.store.mutate(owner, {
+    action: 'complete_task',
+    id: f.task.id,
+    requestId: crypto.randomUUID(),
+  });
+  assert.equal(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].status,
+    'done',
+  );
+  const count = f.attempts.length;
+  await f.sync.checkBasecampLinks();
+  assert.equal(
+    f.attempts.length,
+    count,
+    'No further requests to the denied card',
+  );
+  assert.equal((await f.call('status')).link?.phase, 'finished');
+  await assertTransferCleared(f);
+});
+
+void test('a denied transfer stays paused while active and is cleared on local deletion', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.controls.fail = 'subtasks/30/completion.json';
+  await assert.rejects(f.send());
+  f.controls.fail = 'card_tables/cards/5.json';
+  f.controls.httpCode = 404;
+  await f.sync.checkBasecampLinks();
+  const before = await f.connection.readLink(owner, f.task.id);
+  assert.equal(before?.next_check, f.connection.pausedCheck);
+  assert.ok(before.step_plan);
+  const count = f.attempts.length;
+  await f.sync.checkBasecampLinks();
+  assert.deepEqual(await f.connection.readLink(owner, f.task.id), before);
+  await f.store.mutate(owner, {
+    action: 'delete_task',
+    id: f.task.id,
+    requestId: crypto.randomUUID(),
+  });
+  await f.sync.checkBasecampLinks();
+  await assertTransferCleared(f);
+  assert.equal(f.attempts.length, count);
+});
+
+void test('project selection is required at preview and revalidated when creating a card', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await assert.rejects(
+    f.call('preview', { projectId: undefined }),
+    /project list/,
+  );
+  const { preview } = await f.call('preview');
+  await assert.rejects(
+    f.call('send', { projectId: undefined, fingerprint: preview.fingerprint }),
+    /project list/,
+  );
+  f.board.bucket = { id: 22, name: 'Other project' };
+  await assert.rejects(
+    f.call('send', { fingerprint: preview.fingerprint }),
+    /moved/,
+  );
+  assert.ok(f.attempts.every((request) => request.method === 'GET'));
+});
+
+void test('do not send to a different project when a table moves before preview', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  // Board discovery at sign-in is optional. This connection has no saved preference.
+  f.controls.fail = 'projects.json';
+  await f.connect();
+  f.controls.fail = '';
+  assert.equal((await f.call('status')).defaultBoard, undefined);
+  const [choice] = (await f.call('boards')).boards;
+  assert.equal(choice.name, 'Demo · iOS App');
+  assert.equal(choice.projectId, '10');
+  f.board.bucket = { id: 22, name: 'Other project' };
+  f.card.bucket = f.board.bucket;
+  // Require the selected project to match the project that now owns the table.
+  await assert.rejects(
+    f.send({
+      boardId: choice.id,
+      projectId: choice.projectId,
+      includeSource: true,
+    }),
+    /project|destination|moved/i,
+  );
+  assert.ok(f.attempts.every((request) => request.method === 'GET'));
 });

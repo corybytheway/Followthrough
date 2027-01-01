@@ -282,7 +282,20 @@ function DestinationField({
   );
 }
 
-type Selection = { accountId: string; boardId: string; includeSource: boolean };
+type Selection = {
+  accountId: string;
+  board?: Board;
+  includeSource: boolean;
+};
+
+function cardFields({ accountId, board, includeSource }: Selection) {
+  return {
+    accountId,
+    boardId: board?.id,
+    projectId: board?.projectId,
+    includeSource,
+  };
+}
 
 function BasecampDialog({
   task,
@@ -300,7 +313,6 @@ function BasecampDialog({
     accountId:
       status.accounts.find((a) => a.id === status.defaultAccount)?.id ??
       status.accounts[0].id,
-    boardId: '',
     includeSource: false,
   });
   const [boards, setBoards] = useState<Board[]>([]);
@@ -309,7 +321,8 @@ function BasecampDialog({
   const [attempt, setAttempt] = useState(0);
   const [sending, setSending] = useState(false);
   const posting = useRef(false);
-  const { accountId, boardId, includeSource } = selection;
+  const { accountId, board, includeSource } = selection;
+  const boardId = board?.id ?? '';
   const preview = draft?.card;
   const ready = draft?.choice === selection && !!boardId && !error && !disabled;
 
@@ -330,12 +343,20 @@ function BasecampDialog({
           (b) =>
             b.id === status.defaultBoard && accountId === status.defaultAccount,
         );
-        setSelection((prev) => ({
-          ...prev,
-          boardId: options.some((b) => b.id === prev.boardId)
-            ? prev.boardId
-            : (preferred?.id ?? (options.length === 1 ? options[0].id : '')),
-        }));
+        setSelection((prev) => {
+          const selected =
+            options.find((b) => b.id === prev.board?.id) ??
+            preferred ??
+            (options.length === 1 ? options[0] : undefined);
+          return {
+            accountId,
+            board: selected,
+            includeSource:
+              prev.includeSource &&
+              selected?.id === prev.board?.id &&
+              selected?.projectId === prev.board?.projectId,
+          };
+        });
       })
       .catch((reason) => {
         if (!signal.aborted) setError(message(reason));
@@ -351,14 +372,14 @@ function BasecampDialog({
   ]);
 
   useEffect(() => {
-    if (!selection.boardId) return;
+    if (!selection.board) return;
     const controller = new AbortController();
     const { signal } = controller;
     request<{ preview: Preview }>(
       { id, updatedAt },
       'preview',
       signal,
-      selection,
+      cardFields(selection),
     )
       .then((result) => {
         if (!signal.aborted)
@@ -377,7 +398,7 @@ function BasecampDialog({
     const { signal } = new AbortController();
     try {
       const result = await request<Status>(task, 'send', signal, {
-        ...selection,
+        ...cardFields(selection),
         fingerprint: preview.fingerprint,
       });
       if (!result.link) throw new Error('Basecamp didn’t confirm this card.');
@@ -461,7 +482,6 @@ function BasecampDialog({
                 setBoards([]);
                 setSelection({
                   accountId: id,
-                  boardId: '',
                   includeSource: false,
                 });
               }}
@@ -477,7 +497,11 @@ function BasecampDialog({
                     if (boardId === id) return;
                     setError('');
                     setDraft(undefined);
-                    setSelection({ ...selection, boardId: id });
+                    setSelection({
+                      accountId,
+                      board: boards.find((b) => b.id === id),
+                      includeSource: false,
+                    });
                   }}
                 />
                 {(status.iosTriage || preview?.column) && (

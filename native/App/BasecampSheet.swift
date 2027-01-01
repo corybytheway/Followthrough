@@ -8,9 +8,10 @@
 import SwiftUI
 
 struct BasecampReply: Decodable, Sendable {
-    struct Choice: Decodable, Sendable, Identifiable {
+    struct Choice: Decodable, Sendable, Identifiable, Equatable {
         let id: String
         let name: String
+        let projectId: String?
     }
 
     struct Destination: Decodable, Sendable {
@@ -235,11 +236,12 @@ struct BasecampTaskAction: View {
 
 private struct BasecampSelection: Equatable {
     var account: String
-    var board = ""
+    var board: BasecampReply.Choice?
     var includeSource = false
 
     var fields: [String: JSONValue] {
-        ["accountId": .string(account), "boardId": .string(board), "includeSource": .bool(includeSource)]
+        ["accountId": .string(account), "boardId": .string(board?.id ?? ""),
+         "projectId": .string(board?.projectId ?? ""), "includeSource": .bool(includeSource)]
     }
 }
 
@@ -278,13 +280,16 @@ private struct BasecampSheet: View {
                                         loading: loadedAccount != selection.account, triage: status.iosTriage == true)
                     if let error {
                         Text(error).foregroundStyle(.red)
-                        Button("Try again") { Task { await load(selection) } }
+                        Button("Try again") {
+                            loadedAccount = nil
+                            Task { await load(selection) }
+                        }
                             .buttonStyle(.plain).foregroundStyle(Color.followBlue)
                         BasecampSettingsLink(store: store, title: "Basecamp settings")
                     } else if let preview {
                         BasecampContents(preview: preview, hasSource: !task.source.isEmpty,
                                          includeSource: $selection.includeSource)
-                    } else if !selection.board.isEmpty || loadedAccount == nil {
+                    } else if selection.board != nil || loadedAccount == nil {
                         ProgressView().controlSize(.small).accessibilityLabel("Loading card")
                     }
                 }
@@ -321,15 +326,17 @@ private struct BasecampSheet: View {
                 boards = reply.boards ?? []
                 loadedAccount = choice.account
                 let preferred = boards.first { $0.id == status.defaultBoard && choice.account == status.defaultAccount }
-                let initial = preferred ?? (boards.count == 1 ? boards.first : nil)
-                selection.board = initial?.id ?? ""
+                let previous = boards.first { $0.id == choice.board?.id }
+                let initial = previous ?? preferred ?? (boards.count == 1 ? boards.first : nil)
+                if initial != choice.board { selection.includeSource = false }
+                selection.board = initial
                 if boards.isEmpty {
                     error = String(localized: "No matching Card Table. Check your project access.")
                     loadedAccount = nil
                 }
                 if selection != choice || boards.isEmpty { return }
             }
-            guard !choice.board.isEmpty else { preview = nil; return }
+            guard choice.board != nil else { preview = nil; return }
             let reply = try await store.basecamp(task, action: "preview", fields: choice.fields)
             try Task.checkCancellation()
             guard selection == choice else { return }
@@ -449,8 +456,9 @@ private struct BasecampDestination: View {
             }
             if !loading, !boards.isEmpty {
                 Divider()
-                BasecampChoice(title: "Project and Card Table", choices: boards, value: selection.board) { id in
-                    selection.board = id
+                BasecampChoice(title: "Project and Card Table", choices: boards, value: selection.board?.id ?? "") { id in
+                    selection.board = boards.first { $0.id == id }
+                    selection.includeSource = false
                 }
                 if triage {
                     Text("New cards go to Triage.").font(.callout).foregroundStyle(.secondary)

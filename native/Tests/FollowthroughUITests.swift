@@ -50,9 +50,7 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Disconnect Basecamp"].firstMatch.exists)
     }
 
-    func testBasecampCardReviewAndCompletion() async throws {
-        let server = try await launchAssistantFixture(basecamp: true)
-        defer { app.terminate() }
+    private func openBasecampReview() {
         let row = app.buttons.matching(NSPredicate(
             format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", "Add a legend to the turbulence map"
         )).firstMatch
@@ -61,6 +59,31 @@ final class FollowthroughUITests: XCTestCase {
         let open = app.buttons["sendToBasecamp"]
         XCTAssertTrue(open.waitForExistence(timeout: 8))
         open.tap()
+    }
+
+    func testBasecampMovedTableRequiresNewReview() async throws {
+        let server = try await launchAssistantFixture(basecamp: true)
+        defer { app.terminate() }
+        var move = URLRequest(url: URL(string: server + "/__fixture/basecamp-move")!)
+        move.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: move)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        openBasecampReview()
+        let retry = app.buttons["Try again"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        let confirm = app.buttons["basecampConfirm"]
+        XCTAssertTrue(confirm.exists)
+        XCTAssertFalse(confirm.isEnabled)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["Design · iOS App"].waitForExistence(timeout: 8))
+        XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.buttons["openInBasecamp"].exists)
+    }
+
+    func testBasecampCardReviewAndCompletion() async throws {
+        let server = try await launchAssistantFixture(basecamp: true)
+        defer { app.terminate() }
+        openBasecampReview()
         let confirm = app.buttons["basecampConfirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
         XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 5))

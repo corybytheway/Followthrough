@@ -20,9 +20,6 @@ import {
 import { hash } from './calendar-security';
 import type { Task } from './model';
 
-const normalized = (title: string) =>
-  title.trim().replace(/\s+/g, ' ').toLowerCase();
-
 function richText(raw: string) {
   return raw
     .replaceAll('&', '&amp;')
@@ -51,7 +48,16 @@ export async function planCard(
   const provider = new Basecamp(credentials, accountId);
   const account = credentials.accounts.find((a) => a.id === accountId)!.name;
   const boardId = id(input.boardId);
+  // The picker and preview use different Basecamp requests. Check the project
+  // the user actually selected, including when there is no preferred board.
+  if (!input.projectId)
+    throw conflict('Reload the project list before sending to Basecamp.');
+  const projectId = id(input.projectId);
   const board = await provider.destination(boardId, iosTriage);
+  if (board.projectId !== projectId)
+    throw conflict(
+      'The Card Table moved to another project. Reload and review the destination.',
+    );
   if (
     iosTriage &&
     credentials.preferred?.boardId === boardId &&
@@ -112,6 +118,18 @@ export async function planCard(
   };
 }
 
+// The acknowledged IDs are ordered by checklist position. While a create is
+// in flight, also retain its replay deadline. Zero means keys were unsupported.
+type StepProgress = { ids: string[]; replayUntil?: number };
+
+function startingStep(provider: Basecamp, ids: string[]): StepProgress {
+  // Basecamp remembers a key for one hour. Leave time for the request itself.
+  return {
+    ids,
+    replayUntil: provider.supportsReplay ? Date.now() + 59 * 60_000 : 0,
+  };
+}
+
 export async function sendCard(
   owner: string,
   task: Task,
@@ -150,13 +168,7 @@ export async function sendCard(
   try {
     cardId = await provider.create(columnId, fields);
   } catch (error) {
-    if (
-      error instanceof ProviderError &&
-      error.httpCode >= 400 &&
-      error.httpCode < 500 &&
-      error.httpCode !== 408 &&
-      error.httpCode !== 409
-    ) {
+    if (error instanceof ProviderError && error.createRejected) {
       await env.DB.prepare(
         `DELETE FROM basecamp_links WHERE owner_id=? AND task_id=? AND phase='creating'
           AND EXISTS (SELECT 1 FROM basecamp_locks WHERE owner_id=? AND token=?)`,
@@ -167,8 +179,9 @@ export async function sendCard(
     throw error;
   }
   await lease.renew();
+  const progress = startingStep(provider, []);
   const saved = await env.DB.prepare(
-    `UPDATE basecamp_links SET card_id=?,phase=?,step_plan=?
+    `UPDATE basecamp_links SET card_id=?,phase=?,step_plan=?,step_ids=?
      WHERE owner_id=? AND task_id=? AND phase='creating'
        AND EXISTS (SELECT 1 FROM basecamp_locks WHERE owner_id=? AND token=?)`,
   )
@@ -176,6 +189,7 @@ export async function sendCard(
       cardId,
       steps.length ? 'sending' : 'linked',
       encrypted,
+      steps.length ? JSON.stringify(progress) : null,
       owner,
       task.id,
       owner,
@@ -185,7 +199,7 @@ export async function sendCard(
   if (!saved.meta.changes)
     throw conflict('The Basecamp link changed. Refresh the task.');
   if (steps.length)
-    await sendSteps(owner, task.id, provider, cardId, lease, steps, []);
+    await sendSteps(owner, task.id, provider, cardId, lease, steps, progress);
 }
 
 // A retry can address only the confirmed card. Never rebuild the checklist
@@ -198,33 +212,26 @@ export async function resumeSteps(
   lease: BasecampLease,
 ) {
   const steps = await approvedSteps(owner, link);
-  const sent: string[] = JSON.parse(link.step_ids ?? '[]');
-  const remote = await provider.steps(card);
-  let recovered: Card['steps'][number] | undefined;
+  const saved: StepProgress | string[] = JSON.parse(link.step_ids ?? '[]');
+  // Pre-upgrade rows recorded IDs but no proof of safe replay.
+  const progress = Array.isArray(saved)
+    ? { ids: saved, replayUntil: 0 }
+    : saved;
+  let pending: Card['steps'][number] | undefined;
   if (link.pending_completion) {
-    // Basecamp may have completed the step before the response was lost.
-    recovered = remote.find(
-      (step) => String(step.id) === link.pending_completion,
-    );
-    if (!recovered || sent.pop() !== link.pending_completion)
+    const remote = await provider.steps(card);
+    pending = remote.find((s) => String(s.id) === link.pending_completion);
+    if (!pending || progress.ids.at(-1) !== link.pending_completion)
       throw conflict(
         'The pending subtask changed. Check the card in Basecamp.',
       );
-  } else {
-    // Only the next unacknowledged create could have landed without an ID.
-    // Do not reuse earlier occurrences, or match later steps by title.
-    const next = steps[sent.length];
-    if (!next) throw conflict('Check the subtasks in Basecamp.');
-    const candidates = remote.filter(
-      (step) =>
-        !sent.includes(String(step.id)) &&
-        normalized(step.title) === normalized(next.title),
-    );
-    if (candidates.length > 1)
+  } else if (progress.replayUntil !== undefined) {
+    // A teammate can create or rename steps at any time. A title match is
+    // never permission to check a step. Only replay the original request.
+    if (!provider.supportsReplay || Date.now() >= progress.replayUntil)
       throw conflict(
-        'Several subtasks match the interrupted step. Check the card in Basecamp.',
+        'Couldn’t confirm the last subtask. Finish the checklist in Basecamp.',
       );
-    recovered = candidates[0];
   }
   await sendSteps(
     owner,
@@ -233,8 +240,9 @@ export async function resumeSteps(
     id(card.id),
     lease,
     steps,
-    sent,
-    recovered,
+    progress,
+    true,
+    pending,
   );
 }
 
@@ -245,14 +253,19 @@ async function sendSteps(
   cardId: string,
   lease: BasecampLease,
   steps: ApprovedStep[],
-  sent: string[],
-  recovered?: Card['steps'][number],
+  progress: StepProgress,
+  resuming = false,
+  pending?: Card['steps'][number],
 ) {
-  // Keep the pending ID until its checkmark is confirmed. The lease token
-  // prevents a late response from overwriting a subsequent writer's progress.
-  async function checkpoint(pending: string | null) {
+  const { ids } = progress;
+  // Acknowledge one step and reserve the next in one write. A late response
+  // cannot overwrite another writer's progress or revive a completed task.
+  async function checkpoint(
+    next: StepProgress,
+    pendingId: string | null = null,
+  ) {
     await lease.renew();
-    const finished = sent.length === steps.length && !pending;
+    const finished = ids.length === steps.length && !pendingId;
     const result = await env.DB.prepare(
       `UPDATE basecamp_links SET step_ids=?,pending_completion=?,
          step_plan=CASE WHEN ? THEN NULL ELSE step_plan END,
@@ -261,8 +274,8 @@ async function sendSteps(
          AND EXISTS (SELECT 1 FROM basecamp_locks WHERE owner_id=? AND token=?)`,
     )
       .bind(
-        finished ? null : JSON.stringify(sent),
-        pending,
+        finished ? null : JSON.stringify(next),
+        pendingId,
         Number(finished),
         finished ? 'linked' : 'sending',
         owner,
@@ -276,20 +289,34 @@ async function sendSteps(
       throw conflict('The Basecamp link changed. Refresh the task.');
   }
 
-  while (sent.length < steps.length) {
-    const step = steps[sent.length];
+  let replay = resuming && !pending && progress.replayUntil !== undefined;
+  if (pending && !pending.completed) {
     await lease.renew();
-    const stepId = recovered
-      ? id(recovered.id)
-      : await provider.addStep(cardId, step.title, step.key);
-    const check = step.done && !recovered?.completed;
-    recovered = undefined;
-    sent.push(stepId);
-    await checkpoint(check ? stepId : null);
-    if (check) {
-      await lease.renew();
-      await provider.completeStep(stepId);
-      await checkpoint(null);
+    await provider.completeStep(id(pending.id));
+  }
+  if (resuming && !replay) {
+    // A confirmed checkmark or definite rejection leaves no create in flight.
+    await checkpoint(startingStep(provider, ids));
+  }
+
+  while (ids.length < steps.length) {
+    const step = steps[ids.length];
+    await lease.renew();
+    let created;
+    try {
+      created = await provider.addStep(cardId, step.title, step.key);
+    } catch (error) {
+      if (!replay && error instanceof ProviderError && error.createRejected)
+        await checkpoint({ ids });
+      throw error;
     }
+    replay = false;
+    ids.push(created.id);
+    if (step.done && !created.completed) {
+      await checkpoint({ ids }, created.id);
+      await lease.renew();
+      await provider.completeStep(created.id);
+    }
+    await checkpoint(startingStep(provider, ids));
   }
 }
