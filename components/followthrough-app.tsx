@@ -28,6 +28,7 @@ import { BrandMark } from '@/components/brand-mark';
 import {
   ArrowUpRight,
   CalendarDays,
+  Columns3,
   ListTodo,
   FolderOpen,
   Settings2,
@@ -1668,12 +1669,6 @@ function TaskEditor({
             {openingHandoff ? <Loader2 className="spin" /> : <ArrowUpRight />}{' '}
             {openingHandoff ? 'Opening assistant…' : 'Do this for me'}
           </Button>
-          <BasecampButton
-            key={taskVersion}
-            task={initial}
-            refresh={onHandoffConflict}
-            disabled={saving || openingHandoff || hasUnsavedChanges()}
-          />
           {choosingFor === taskVersion && (
             <AssistantChooser
               onCancel={() => setChoosingFor(null)}
@@ -1708,6 +1703,13 @@ function TaskEditor({
             />
           )}
         </>
+      )}
+      {initial.id && state.integrations.basecampAvailable && (
+        <BasecampButton
+          key={taskVersion}
+          task={initial}
+          disabled={!handoffTarget || saving || openingHandoff || hasUnsavedChanges()}
+        />
       )}
       {initial.captureMode === 'basic' && initial.estimateProvisional && (
         <div className="draft-note">
@@ -2307,7 +2309,15 @@ function SettingsPanel({
         <CalendarSettings />
         <SuggestionSettings />
         <OpenAISettings />
-        {state.integrations.basecampAvailable && <a href="/settings/basecamp" className="underline">Basecamp settings</a>}
+        {state.integrations.basecampAvailable && (
+          <div className="settings-card">
+            <Columns3 />
+            <h2>Basecamp</h2>
+            <Link href="/settings/basecamp" className="basecamp-link">
+              Basecamp settings <ArrowRight className="inline size-4" />
+            </Link>
+          </div>
+        )}
         {state.integrations.emailSetupAvailable && <EmailCaptureSettings />}
         <div className="settings-card">
           <MessageSquare />

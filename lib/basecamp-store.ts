@@ -261,6 +261,7 @@ export type Link = {
   task_id: string;
   account_id: string;
   project_id: string;
+  board_id: string | null;
   card_id: string | null;
   phase: 'creating' | 'sending' | 'linked' | 'finished';
   pending_completion: string | null;

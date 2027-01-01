@@ -1255,3 +1255,22 @@ summary {
   padding-inline: 0;
   color: var(--mint-ink);
 }
+
+/* Followthrough uses navy on mint for primary actions in both appearances. */
+.basecamp-action {
+  --primary-action-fill: var(--mint);
+  --primary-action-text: var(--ink);
+  --primary-action-hover: #62f0c5;
+  min-height: 40px;
+  font-weight: 600;
+}
+.basecamp-link {
+  color: var(--blue);
+  font-weight: 500;
+}
+.basecamp-link:hover {
+  text-decoration: underline;
+}
+.dark .basecamp-link {
+  color: #7aa2ff;
+}

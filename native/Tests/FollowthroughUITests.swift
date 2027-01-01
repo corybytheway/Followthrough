@@ -35,7 +35,7 @@ final class FollowthroughUITests: XCTestCase {
     }
 
     func testBasecampCardReviewAndCompletion() async throws {
-        _ = try await launchAssistantFixture(basecamp: true)
+        let server = try await launchAssistantFixture(basecamp: true)
         defer { app.terminate() }
         let row = app.buttons.matching(NSPredicate(
             format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", "Add a legend to the turbulence map"
@@ -45,31 +45,23 @@ final class FollowthroughUITests: XCTestCase {
         let open = app.buttons["sendToBasecamp"]
         XCTAssertTrue(open.waitForExistence(timeout: 8))
         open.tap()
-        let review = app.buttons["basecampReview"]
-        XCTAssertTrue(review.waitForExistence(timeout: 8))
-        XCTAssertTrue(review.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        record("Basecamp destination")
-        review.tap()
         let confirm = app.buttons["basecampConfirm"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        XCTAssertEqual(confirm.label, "Create and link card")
-        record("Basecamp new card preview")
-        app.buttons["Back"].firstMatch.tap()
-        app.buttons["Existing card"].firstMatch.tap()
-        let field = app.textFields["Basecamp card link"].firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText("https://3.basecamp.com/12/buckets/10/card_tables/cards/5")
-        review.tap()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        XCTAssertEqual(confirm.label, "Update and link card")
-        record("Basecamp existing card preview")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(confirm.label, "Create")
+        XCTAssertFalse(app.buttons["Existing card"].exists)
+        XCTAssertFalse(app.buttons["basecampReview"].exists)
+        XCTAssertTrue(app.staticTexts["New cards go to Triage."].exists)
+        record("Basecamp new card")
         confirm.tap()
-        let check = app.buttons["Check completion"]
-        XCTAssertTrue(check.waitForExistence(timeout: 5))
-        record("Basecamp linked card")
-        check.tap()
-        // Completing the task removes the send action and dismisses its sheet.
+        XCTAssertTrue(app.buttons["openInBasecamp"].waitForExistence(timeout: 8))
+        XCTAssertFalse(confirm.exists)
+        XCTAssertFalse(app.buttons["Check completion"].exists)
+        record("Basecamp linked task")
+        var done = URLRequest(url: URL(string: server + "/__fixture/basecamp-done")!)
+        done.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: done)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
         XCTAssertTrue(app.buttons["Reopen task"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["sendToBasecamp"].exists)
         record("Basecamp completed task")

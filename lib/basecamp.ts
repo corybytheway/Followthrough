@@ -1,7 +1,7 @@
 // Created by Cory McCabe
 import { env } from 'cloudflare:workers';
 import { Basecamp, cardUrl, id, isIOSApp } from './basecamp-api';
-import { linkTarget, planCard, sendCard } from './basecamp-send';
+import { linkTarget, planCard, resumeSteps, sendCard } from './basecamp-send';
 import {
   access,
   callbackURL,
@@ -71,12 +71,12 @@ async function dispatch(
   web: boolean,
 ) {
   const action = input.action;
-  if (web && action === 'connection') {
+  if (action === 'connection') {
     const credentials = await storedCredentials(owner);
     return {
       canSetUp: ownerSetupAllowed(owner),
       configured: await configured(owner),
-      callback: callbackURL(),
+      callback: web ? callbackURL() : undefined,
       connected: !!credentials,
       iosTriage: usesIOSTriage(owner),
       destination: credentials?.preferred,
@@ -135,21 +135,39 @@ async function dispatch(
     await checkCard(owner, link, await access(owner));
     return latest();
   }
+  if (action === 'resume') {
+    if (
+      link?.phase !== 'sending' ||
+      !link.board_id ||
+      !link.card_id ||
+      input.cardUrl !== cardUrl(linkTarget(link))
+    ) {
+      throw conflict('No interrupted card creation to resume.');
+    }
+    const current = await activeTask(owner, taskId, input.expectedUpdatedAt);
+    const provider = new Basecamp(await access(owner), link.account_id);
+    await resumeSteps(owner, current, provider, link);
+    return latest();
+  }
   if (action !== 'preview' && action !== 'send')
     throw new InputError('Choose a Basecamp action.');
+  if (input.cardUrl)
+    throw new InputError('Followthrough only creates new cards.');
+  if (link) throw conflict('This task already has a Basecamp link.');
   const current = await activeTask(owner, taskId, input.expectedUpdatedAt);
   const plan = await planCard(
     await access(owner),
     current,
-    link,
     input,
     usesIOSTriage(owner),
   );
   if (action === 'preview') return { preview: plan.preview };
   if (plan.preview.fingerprint !== input.fingerprint)
-    throw conflict('The card changed. Review it again before sending.');
+    throw conflict(
+      'The destination or task changed. Reload the card before sending.',
+    );
   await activeTask(owner, taskId, input.expectedUpdatedAt);
-  await sendCard(owner, current, link, plan);
+  await sendCard(owner, current, plan);
   return latest();
 }
 
@@ -159,9 +177,12 @@ export async function basecampResponse(
   web = false,
 ) {
   const input = object(raw);
-  const result = await withBasecampLock(owner, () =>
-    dispatch(owner, input, web),
-  );
+  // Task details and Settings read local state on open. They neither rotate
+  // credentials nor write links, so they must not block the completion timer.
+  const result =
+    input.action === 'status' || input.action === 'connection'
+      ? await dispatch(owner, input, web)
+      : await withBasecampLock(owner, () => dispatch(owner, input, web));
   return Response.json(result, {
     headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
   });

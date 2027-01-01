@@ -13,10 +13,20 @@ struct BasecampReply: Decodable, Sendable {
         let name: String
     }
 
+    struct Destination: Decodable, Sendable {
+        let name, column: String
+    }
+
     struct CardLink: Decodable, Sendable {
         let phase: String
         let url: URL?
         let problem: String?
+
+        var cardURL: URL? {
+            guard let url, url.scheme == "https", url.host == "3.basecamp.com",
+                  url.user == nil, url.password == nil, url.port == nil else { return nil }
+            return url
+        }
     }
 
     struct Preview: Decodable, Sendable {
@@ -25,314 +35,543 @@ struct BasecampReply: Decodable, Sendable {
             let done: Bool
         }
 
-        let account, project, column, title, notes, source, fingerprint: String
-        let board, dueDate, markComplete: String?
-        let existing, keepsNotes, keepsDate: Bool
-        let keptSteps: Int
+        let column, title, notes, source, fingerprint: String
+        let dueDate: String?
         let steps: [Step]
     }
 
-    let configured: Bool?
-    let canSetUp, iosTriage: Bool?
+    let configured, connected, canSetUp, iosTriage: Bool?
     let accounts, boards: [Choice]?
     let defaultAccount, defaultBoard: String?
+    let destination: Destination?
     let authorizeUrl: URL?
     let link: CardLink?
     let preview: Preview?
+
+    var hasAccount: Bool { connected ?? (accounts?.isEmpty == false) }
+    var available: Bool { configured == true || canSetUp == true || hasAccount }
 }
 
-@MainActor @Observable
-private final class BasecampDraft {
-    var status: BasecampReply?
-    var account = ""
-    var boards: [BasecampReply.Choice] = []
-    var board = ""
-    var existing = false
-    var cardURL = ""
-    var includeSource = false
-    var preview: BasecampReply.Preview?
-    var busy = false
-    var error: String?
-    var message: String?
-    var connecting = false
-    var connected: Bool { status?.accounts?.isEmpty == false }
-    var canReview: Bool {
-        if let link = status?.link {
-            return link.url != nil && (link.phase == "linked" || link.phase == "sending")
+private let basecampPrimary = FollowthroughActionButtonStyle(fill: .followMint, foreground: .followNavy)
+
+struct BasecampSettingsSection: View {
+    let store: WorkspaceStore
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var info: BasecampReply?
+    @State private var busy = false
+    @State private var error: String?
+    @State private var disconnecting = false
+
+    var body: some View {
+        Section("Basecamp") {
+            if let info, info.hasAccount {
+                if disconnecting {
+                    Text("Disconnect Basecamp?").font(.headline)
+                    Text("Followthrough will remove all task links. Your cards will stay in Basecamp.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 16) {
+                        Button("Cancel", role: .cancel) { disconnecting = false }
+                            .buttonStyle(.bordered)
+                        Button("Disconnect", role: .destructive) { Task { await run("disconnect") } }
+                            .buttonStyle(.bordered)
+                            .tint(.red)
+                    }
+                } else {
+                    if let destination = info.destination {
+                        LabeledContent("New cards", value: "\(destination.name) · \(destination.column)")
+                    } else {
+                        Label("Connected", systemImage: "checkmark.circle")
+                    }
+                    BasecampSettingsLink(store: store, title: "Basecamp settings")
+                    Button("Disconnect Basecamp", role: .destructive) { disconnecting = true }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red)
+                }
+            } else if info?.configured == true {
+                Button("Connect Basecamp") { Task { await run("connect") } }
+                    .buttonStyle(basecampPrimary)
+            } else if info?.canSetUp == true || error != nil {
+                BasecampSettingsLink(store: store, title: "Set up Basecamp")
+            } else if info == nil {
+                ProgressView().controlSize(.small)
+            } else {
+                Text("Your workspace owner can set up Basecamp.").foregroundStyle(.secondary)
+            }
+            if let error { Text(error).foregroundStyle(.red) }
         }
-        return existing ? !cardURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : !board.isEmpty
+        .disabled(busy)
+        .task { if info == nil { await run("connection") } }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { Task { await run("connection") } }
+        }
     }
 
-    func perform(_ action: String, store: WorkspaceStore, task: FTTask, openURL: OpenURLAction) async {
+    private func run(_ action: String) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         error = nil
-        message = nil
         do {
-            let url = status?.link?.url?.absoluteString ?? (existing ? cardURL : "")
-            var fields: [String: JSONValue] = [
-                "accountId": .string(account), "boardId": .string(board),
-                "cardUrl": .string(url), "includeSource": .bool(includeSource)
-            ]
-            if let preview { fields["fingerprint"] = .string(preview.fingerprint) }
+            let reply = try await store.basecamp(action: action)
             if action == "connect" {
-                let reply = try await store.basecamp(task, action: action, fields: [:])
-                guard let target = reply.authorizeUrl, target.scheme == "https", target.host == "launchpad.37signals.com" else {
+                guard let url = reply.authorizeUrl, url.scheme == "https", url.host == "launchpad.37signals.com" else {
                     throw APIError.response(0, "Couldn’t start Basecamp sign-in.")
                 }
-                connecting = true
-                message = String(localized: "Return here after connecting Basecamp.")
-                openURL(target)
-                return
+                openURL(url)
+            } else {
+                if !reply.hasAccount { disconnecting = false }
+                info = reply
             }
-            if action == "preview" {
-                preview = try await store.basecamp(task, action: action, fields: fields).preview
-                return
-            }
-            if action != "boards" {
-                let reply = try await store.basecamp(task, action: action, fields: fields)
-                status = reply
-                preview = nil
-                connecting = false
-                if action == "send" { includeSource = false }
-                if action == "check", reply.link?.problem == nil {
-                    message = reply.link?.phase == "finished" ? String(localized: "Completion handled.") : String(localized: "This card is still open.")
-                }
-                if action == "unlink" || action == "disconnect" {
-                    includeSource = false
-                    existing = false
-                    cardURL = ""
-                }
-                account = reply.accounts?.first { $0.id == reply.defaultAccount }?.id ?? reply.accounts?.first?.id ?? ""
-            }
-            guard connected, status?.link == nil else { return }
-            boards = []
-            board = ""
-            let result = try await store.basecamp(task, action: "boards", fields: ["accountId": .string(account)])
-            boards = result.boards ?? []
-            board = boards.first { $0.id == status?.defaultBoard && account == status?.defaultAccount }?.id
-                ?? (boards.count == 1 ? boards[0].id : "")
         } catch is CancellationError {
             return
         } catch {
-            self.error = error.localizedDescription
-            preview = nil
-            if action == "send", let refreshed = try? await store.basecamp(task, action: "status", fields: [:]) {
-                status = refreshed
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct BasecampSettingsLink: View {
+    let store: WorkspaceStore
+    let title: LocalizedStringKey
+
+    var body: some View {
+        if let base = try? store.client.baseURL {
+            Link(destination: base.appendingPathComponent("settings/basecamp")) {
+                Label(title, systemImage: "arrow.up.right")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.followBlue)
+            .accessibilityIdentifier("basecampSettings")
+        }
+    }
+}
+
+struct BasecampTaskAction: View {
+    let store: WorkspaceStore
+    let task: FTTask
+    let canSend: Bool
+    @State private var status: BasecampReply?
+    @State private var selected: FTTask?
+    @State private var error: String?
+    @State private var clearing = false
+    @State private var busy = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let link = status?.link {
+                if let url = link.cardURL {
+                    Button("Open in Basecamp", systemImage: "arrow.up.right.square") { openURL(url) }
+                        .buttonStyle(FollowthroughActionButtonStyle(fill: .primary.opacity(0.12), foreground: .primary))
+                        .accessibilityIdentifier("openInBasecamp")
+                    if link.phase == "sending", task.active {
+                        Text("The card was created, but some subtasks didn’t send.").foregroundStyle(.secondary)
+                        Button("Retry subtasks") { Task { await update("resume") } }
+                            .disabled(busy || !canSend)
+                    }
+                    if let problem = link.problem {
+                        Text(problem).foregroundStyle(.secondary)
+                        BasecampSettingsLink(store: store, title: "Basecamp settings")
+                    }
+                } else {
+                    Text("Creation wasn’t confirmed. Check Basecamp before trying again.")
+                    Button("Clear pending send") { clearing = true }.disabled(busy)
+                }
+            } else if task.active {
+                if let status, status.hasAccount {
+                    Button("Send to Basecamp", systemImage: "rectangle.3.group") { selected = task }
+                        .buttonStyle(basecampPrimary)
+                        .disabled(!canSend || busy)
+                        .accessibilityIdentifier("sendToBasecamp")
+                } else if let status, status.available {
+                    BasecampSettingsLink(store: store, title: status.configured == true ? "Connect Basecamp" : "Set up Basecamp")
+                } else if status == nil, error != nil {
+                    Button("Retry Basecamp") { Task { await update("status") } }.disabled(busy)
+                }
+            }
+            if let error { Text(error).font(.callout).foregroundStyle(.red) }
+        }
+        .tint(.primary)
+        .task(id: task.id) { await update("status") }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active && selected == nil { Task { await update("status") } }
+        }
+        .confirmationDialog("Only clear this if no card was created. Sending again could create a duplicate.",
+                            isPresented: $clearing, titleVisibility: .visible) {
+            Button("Clear pending send", role: .destructive) { Task { await update("unlink") } }
+        }
+        .sheet(item: $selected) { saved in
+            if let status {
+                BasecampSheet(store: store, task: saved, status: status) { result in
+                    self.status = result
+                    selected = nil
+                }
+            }
+        }
+    }
+
+    private func update(_ action: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        error = nil
+        do {
+            let reply = try await store.basecamp(task, action: action,
+                                                 fields: action == "status" ? [:] : ["cardUrl": .string(status?.link?.cardURL?.absoluteString ?? "")])
+            try Task.checkCancellation()
+            status = reply
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled && (action != "status" || (status == nil && task.active && store.connected)) {
+                self.error = error.localizedDescription
             }
         }
     }
 }
 
-struct BasecampSheet: View {
+private struct BasecampSelection: Equatable {
+    var account: String
+    var board = ""
+    var includeSource = false
+
+    var fields: [String: JSONValue] {
+        ["accountId": .string(account), "boardId": .string(board), "includeSource": .bool(includeSource)]
+    }
+}
+
+private struct BasecampSheet: View {
     let store: WorkspaceStore
     let task: FTTask
+    let status: BasecampReply
+    let onCreated: (BasecampReply) -> Void
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var draft = BasecampDraft()
-    @State private var unlinking = false
-    @State private var disconnecting = false
+    @State private var selection: BasecampSelection
+    @State private var boards: [BasecampReply.Choice] = []
+    @State private var loadedAccount: String?
+    @State private var reviewed: BasecampSelection?
+    @State private var preview: BasecampReply.Preview?
+    @State private var sending = false
+    @State private var error: String?
+
+    init(store: WorkspaceStore, task: FTTask, status: BasecampReply, onCreated: @escaping (BasecampReply) -> Void) {
+        self.store = store
+        self.task = task
+        self.status = status
+        self.onCreated = onCreated
+        let accounts = status.accounts ?? []
+        let account = accounts.first { $0.id == status.defaultAccount } ?? accounts.first
+        _selection = State(initialValue: BasecampSelection(account: account?.id ?? ""))
+    }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if draft.preview == nil || draft.busy {
-                    Section {
-                        if draft.preview == nil { Text(task.title).font(.headline) }
-                        if draft.busy { ProgressView("Working with Basecamp…") }
-                        if let error = draft.error { Text(error).foregroundStyle(.red) }
-                        if let message = draft.message { Text(message).foregroundStyle(.secondary) }
-                        if draft.status?.configured == false {
-                            if draft.status?.canSetUp == true {
-                                Link("Set up Basecamp", destination: URL(string: APIClient.liveServer + "/settings/basecamp")!)
-                                Text("Use the same Followthrough account in your browser. Return here and refresh the connection after approving access.")
-                            } else {
-                                Text("Basecamp hasn’t been set up on the Followthrough server yet.")
-                            }
-                        } else if draft.status != nil && !draft.connected {
-                            Text("Connect your account to create a card or fill in one your team already started.")
-                        }
+        VStack(spacing: 0) {
+            BasecampHeader(isSending: sending, close: { dismiss() })
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    BasecampTaskSummary(title: task.title, dueDate: task.dueDate)
+                    BasecampDestination(accounts: status.accounts ?? [], boards: boards,
+                                        selection: $selection, column: preview?.column,
+                                        loading: loadedAccount != selection.account, triage: status.iosTriage == true)
+                    if let error {
+                        Text(error).foregroundStyle(.red)
+                        Button("Try again") { Task { await load(selection) } }
+                            .buttonStyle(.plain).foregroundStyle(Color.followBlue)
+                        BasecampSettingsLink(store: store, title: "Basecamp settings")
+                    } else if let preview {
+                        BasecampContents(preview: preview, hasSource: !task.source.isEmpty,
+                                         includeSource: $selection.includeSource)
+                    } else if !selection.board.isEmpty || loadedAccount == nil {
+                        ProgressView().controlSize(.small).accessibilityLabel("Loading card")
                     }
                 }
-                if let preview = draft.preview {
-                    BasecampPreview(preview: preview)
-                } else if draft.connected {
-                    if let link = draft.status?.link {
-                        BasecampLinkedCard(link: link, check: { run("check") })
-                    } else {
-                        BasecampDestination(draft: draft, loadBoards: { run("boards") })
-                    }
-                }
-                if draft.connected && draft.status?.configured == true && (draft.status?.link == nil || draft.canReview) {
-                    Section {
-                        if draft.preview == nil && !task.source.isEmpty {
-                            Toggle("Include original input", isOn: $draft.includeSource)
-                        }
-                        Text("Moving the card to Done completes this task. Moving it back won’t reopen it.")
-                            .font(.callout).foregroundStyle(.secondary)
-                        if let preview = draft.preview {
-                            Button("Back") { draft.preview = nil }
-                            Button(preview.existing ? "Update and link card" : "Create and link card") { run("send") }
-                                .buttonStyle(.borderedProminent)
-                                .accessibilityIdentifier("basecampConfirm")
-                        } else {
-                            Button(draft.status?.link == nil ? "Review card" : "Review missing details") { run("preview") }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(!draft.canReview)
-                                .accessibilityIdentifier("basecampReview")
-                        }
-                    }
-                }
-                if draft.preview == nil {
-                    Section {
-                        if draft.status?.configured == true && (!draft.connected || draft.error != nil || draft.status?.link?.problem != nil) {
-                            Button(draft.connected ? "Reconnect Basecamp" : "Connect Basecamp") { run("connect") }
-                        }
-                        if !draft.connected || draft.error != nil || draft.connecting {
-                            Button("Refresh connection") { run("status") }
-                        }
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .disabled(sending)
             }
-            .formStyle(.grouped)
-            .disabled(draft.busy)
-            .navigationTitle("Send to Basecamp")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(draft.busy)
-                }
-                if draft.connected && draft.preview == nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu("Manage Basecamp", systemImage: "ellipsis") {
-                            if draft.status?.link != nil {
-                                Button("Unlink card", role: .destructive) { unlinking = true }
-                            }
-                            Button("Disconnect Basecamp", role: .destructive) { disconnecting = true }
-                        }
-                        .disabled(draft.busy)
-                    }
-                }
-            }
-            .confirmationDialog("Stop syncing this task? The Basecamp card will stay intact.", isPresented: $unlinking, titleVisibility: .visible) {
-                Button("Unlink card", role: .destructive) { run("unlink") }
-            }
-            .confirmationDialog("Remove all Basecamp links from Followthrough? Cards will stay in Basecamp.", isPresented: $disconnecting, titleVisibility: .visible) {
-                Button("Disconnect Basecamp", role: .destructive) { run("disconnect") }
-            }
+            BasecampFooter(sending: sending, ready: preview != nil && reviewed == selection,
+                           create: { Task { await create() } })
         }
-        .interactiveDismissDisabled(draft.busy)
-        .task { await draft.perform("status", store: store, task: task, openURL: openURL) }
-        .onChange(of: scenePhase) {
-            if scenePhase == .active && draft.connecting { run("status") }
-        }
+        .background(Color.canvas)
+        .tint(.primary)
+        .interactiveDismissDisabled(sending)
+        .task(id: selection) { await load(selection) }
         #if os(macOS)
-        .frame(width: 490, height: 600)
+        .frame(width: 560, height: 632)
+        .font(.system(size: 14))
         #endif
     }
 
-    private func run(_ action: String) {
-        Task { await draft.perform(action, store: store, task: task, openURL: openURL) }
+    // The displayed draft and fingerprint must refer to the same account, board and opt-in.
+    private func load(_ choice: BasecampSelection) async {
+        guard !sending else { return }
+        error = nil
+        reviewed = nil
+        do {
+            if loadedAccount != choice.account {
+                preview = nil
+                boards = []
+                let reply = try await store.basecamp(task, action: "boards", fields: ["accountId": .string(choice.account)])
+                try Task.checkCancellation()
+                guard selection == choice else { return }
+                boards = reply.boards ?? []
+                loadedAccount = choice.account
+                let preferred = boards.first { $0.id == status.defaultBoard && choice.account == status.defaultAccount }
+                let initial = preferred ?? (boards.count == 1 ? boards.first : nil)
+                selection.board = initial?.id ?? ""
+                if boards.isEmpty {
+                    error = String(localized: "No matching Card Table. Check your project access.")
+                    loadedAccount = nil
+                }
+                if selection != choice || boards.isEmpty { return }
+            }
+            guard !choice.board.isEmpty else { preview = nil; return }
+            let reply = try await store.basecamp(task, action: "preview", fields: choice.fields)
+            try Task.checkCancellation()
+            guard selection == choice else { return }
+            guard let card = reply.preview else { throw APIError.response(0, "Couldn’t load this card.") }
+            preview = card
+            reviewed = choice
+        } catch {
+            if Task.isCancelled || selection != choice { return }
+            self.error = error.localizedDescription
+            preview = nil
+        }
+    }
+
+    private func create() async {
+        guard !sending, reviewed == selection, let preview else { return }
+        sending = true
+        defer { sending = false }
+        var fields = selection.fields
+        fields["fingerprint"] = .string(preview.fingerprint)
+        do {
+            let result = try await store.basecamp(task, action: "send", fields: fields)
+            guard result.link != nil else { throw APIError.response(0, "Basecamp didn’t confirm this card.") }
+            onCreated(result)
+        } catch {
+            // A timed-out response may have already reserved or created a card.
+            if let latest = try? await store.basecamp(task, action: "status"), latest.link != nil {
+                onCreated(latest)
+                return
+            }
+            self.error = error.localizedDescription
+            reviewed = nil
+        }
+    }
+}
+
+private struct BasecampHeader: View {
+    let isSending: Bool
+    let close: () -> Void
+
+    var body: some View {
+        HStack {
+            Text("Send to Basecamp").font(.title3.weight(.semibold))
+            Spacer()
+            Button("Close", action: close)
+                .buttonStyle(.bordered)
+                .tint(.primary)
+                .controlSize(.large)
+                .keyboardShortcut(.cancelAction)
+                .disabled(isSending)
+                .accessibilityIdentifier("basecampClose")
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 20)
+        .padding(.bottom, 4)
+    }
+}
+
+private struct BasecampField<Content: View>: View {
+    let title: LocalizedStringKey
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct BasecampTaskSummary: View {
+    let title: String
+    let dueDate: String?
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 16) {
+                BasecampField(title: "Task") {
+                    Text(title).font(.headline).fixedSize(horizontal: true, vertical: false)
+                }
+                if let dueDate {
+                    BasecampDueDate(value: dueDate).fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                BasecampField(title: "Task") { Text(title).font(.headline) }
+                if let dueDate { BasecampDueDate(value: dueDate) }
+            }
+        }
+    }
+}
+
+private struct BasecampDueDate: View {
+    let value: String
+
+    var body: some View {
+        BasecampField(title: "Due date") {
+            if let date = WatchCalendarDay.date(value) {
+                Text(date, format: .dateTime.month(.abbreviated).day().year())
+            } else {
+                Text(value)
+            }
+        }
     }
 }
 
 private struct BasecampDestination: View {
-    @Bindable var draft: BasecampDraft
-    let loadBoards: () -> Void
+    let accounts, boards: [BasecampReply.Choice]
+    @Binding var selection: BasecampSelection
+    let column: String?
+    let loading, triage: Bool
 
     var body: some View {
-        Section {
-            Picker("Destination", selection: $draft.existing) {
-                Text("New card").tag(false)
-                Text("Existing card").tag(true)
+        VStack(alignment: .leading, spacing: 9) {
+            BasecampChoice(title: "Account", choices: accounts, value: selection.account) { id in
+                selection = BasecampSelection(account: id)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            if draft.existing {
-                TextField("Basecamp card link", text: $draft.cardURL)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                Text("Fill empty fields and add missing subtasks. The card stays in its current column.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                if let accounts = draft.status?.accounts {
-                    Picker("Account", selection: $draft.account) {
-                        ForEach(accounts) { Text($0.name).tag($0.id) }
-                    }
-                    .onChange(of: draft.account) {
-                        if !draft.busy { loadBoards() }
-                    }
+            if !loading, !boards.isEmpty {
+                Divider()
+                BasecampChoice(title: "Project and Card Table", choices: boards, value: selection.board) { id in
+                    selection.board = id
                 }
-                Picker("Project and Card Table", selection: $draft.board) {
-                    Text("Choose a Card Table").tag("")
-                    ForEach(draft.boards) { Text($0.name).tag($0.id) }
+                if triage {
+                    Text("New cards go to Triage.").font(.callout).foregroundStyle(.secondary)
+                } else if let column {
+                    Text("New cards go to \(column).").font(.callout).foregroundStyle(.secondary)
                 }
-                if draft.boards.isEmpty && !draft.busy && draft.error == nil {
-                    Text(draft.status?.iosTriage == true ? "No iOS App Card Table found. Check the account and project access." : "No enabled Card Tables found for this account.").foregroundStyle(.secondary)
-                } else if draft.status?.iosTriage == true {
-                    Text("New cards go to Triage.").foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+// Single destinations are labels. Multiple choices expand inline with an explicit checkmark.
+private struct BasecampChoice: View {
+    let title: LocalizedStringKey
+    let choices: [BasecampReply.Choice]
+    let value: String
+    let select: (String) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        let selected = choices.first { $0.id == value }
+        if choices.count == 1, let selected {
+            BasecampField(title: title) { Text(selected.name) }
+        } else {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack {
+                    BasecampField(title: title) {
+                        Text(selected?.name ?? String(localized: "Choose a Card Table"))
+                    }
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            if expanded {
+                ForEach(choices) { item in
+                    Button {
+                        expanded = false
+                        if value != item.id { select(item.id) }
+                    } label: {
+                        HStack {
+                            Text(item.name)
+                            Spacer()
+                            if value == item.id { Image(systemName: "checkmark").foregroundStyle(.primary) }
+                        }
+                        .padding(10)
+                        .background(value == item.id ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(value == item.id ? .isSelected : [])
                 }
             }
         }
     }
 }
 
-private struct BasecampLinkedCard: View {
-    let link: BasecampReply.CardLink
-    let check: () -> Void
-
-    var body: some View {
-        Section {
-            switch link.phase {
-            case "creating":
-                Text("Basecamp didn’t confirm creation. Check for the card before clearing this link. If it exists, use its link to finish sending.")
-            case "sending": Text("The send was interrupted. Review what’s still missing.")
-            case "finished": Text("Completion checks have ended for this link.")
-            default: Text("This task is linked to a Basecamp card.")
-            }
-            if let problem = link.problem { Text(problem).foregroundStyle(.secondary) }
-            if let url = link.url, url.scheme == "https", url.host == "3.basecamp.com" {
-                Link("Open in Basecamp", destination: url)
-            }
-            if link.phase == "linked" { Button("Check completion", action: check) }
-        }
-    }
-}
-
-private struct BasecampPreview: View {
+private struct BasecampContents: View {
     let preview: BasecampReply.Preview
+    let hasSource: Bool
+    @Binding var includeSource: Bool
 
     var body: some View {
-        Section("Basecamp card") {
-            Text([preview.account, preview.project, preview.board, preview.column].compactMap { $0 }.joined(separator: " / "))
-                .font(.callout).foregroundStyle(.secondary)
-            Text(preview.title).font(.headline)
-            if let date = preview.dueDate {
-                LabeledContent(preview.keepsDate ? "Keeping due date" : "Due", value: date)
-            }
-            if preview.keepsNotes { Text("Keeping the existing notes. No new notes or original input will be added.") }
-            if !preview.notes.isEmpty { Text(preview.notes) }
-            if !preview.source.isEmpty {
-                Text("Original input").font(.headline)
-                Text(preview.source)
-            }
+        if !preview.notes.isEmpty {
+            BasecampField(title: "Notes") { Text(preview.notes).textSelection(.enabled) }
         }
-        if preview.keptSteps > 0 || !preview.steps.isEmpty || preview.markComplete != nil {
-            Section("Subtasks") {
-                if preview.keptSteps > 0 { Text("Keeping \(preview.keptSteps) existing subtasks.") }
-                if let title = preview.markComplete { Text("Finish checking off “\(title)”.") }
-                ForEach(preview.steps, id: \.title) { step in
-                    Label(step.title, systemImage: step.done ? "checkmark.square.fill" : "square")
-                        .strikethrough(step.done)
+        if !preview.steps.isEmpty {
+            BasecampField(title: "Subtasks") {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(preview.steps, id: \.title) { step in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: step.done ? "checkmark.square.fill" : "square")
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(step.done ? "Completed" : "Open")
+                            Text(step.title).strikethrough(step.done)
+                        }
+                    }
                 }
             }
         }
+        if hasSource {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Include original input", isOn: $includeSource)
+                    .toggleStyle(.switch)
+                    .tint(.followMint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("basecampIncludeSource")
+                if includeSource, !preview.source.isEmpty {
+                    Text(preview.source).textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+private struct BasecampFooter: View {
+    let sending, ready: Bool
+    let create: () -> Void
+
+    var body: some View {
+        Divider()
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Moving the card to Done in Basecamp completes this Followthrough task. Moving it back won’t reopen it.",
+                  systemImage: "arrow.triangle.2.circlepath")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: create) {
+                Text(sending ? "Creating…" : "Create").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(basecampPrimary)
+            .accessibilityIdentifier("basecampConfirm")
+            .disabled(!ready || sending)
+        }
+        .padding(.vertical, 16)
+        .padding(.horizontal, 24)
     }
 }

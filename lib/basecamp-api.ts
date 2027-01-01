@@ -70,22 +70,6 @@ export function cardUrl(d: Destination) {
   );
 }
 
-export function parseCardUrl(raw: string): Destination {
-  const match =
-    /^https:\/\/3\.basecamp\.com\/(\d+)\/buckets\/(\d+)\/card_tables\/cards\/(\d+)\/?(?:[?#].*)?$/.exec(
-      raw.trim(),
-    );
-  if (!match)
-    throw new InputError(
-      'Paste the full Basecamp card link from the card’s menu.',
-    );
-  return {
-    accountId: id(match[1]),
-    projectId: id(match[2]),
-    cardId: id(match[3]),
-  };
-}
-
 export class ProviderError extends InputError {
   constructor(
     readonly httpCode: number,
@@ -329,8 +313,8 @@ export class Basecamp {
     );
   }
 
-  private async write(path: string, fields: object, method = 'POST') {
-    const create = method === 'POST' && !path.endsWith('/completion.json');
+  private async write(path: string, fields: object) {
+    const create = !path.endsWith('/completion.json');
     const headers = new Headers({
       'Content-Type': 'application/json; charset=utf-8',
     });
@@ -339,7 +323,7 @@ export class Basecamp {
     const send = () =>
       request(
         this.base + path,
-        { method, headers, body: JSON.stringify(fields) },
+        { method: 'POST', headers, body: JSON.stringify(fields) },
         this.access,
       );
     let response: Response;
@@ -370,13 +354,6 @@ export class Basecamp {
       ),
     );
     return id(card.id);
-  }
-  async update(cardId: string, fields: CardFields) {
-    await this.write(
-      'card_tables/cards/' + id(cardId) + '.json',
-      fields,
-      'PUT',
-    );
   }
   async addStep(cardId: string, title: string) {
     const step = await json<{ id: number }>(

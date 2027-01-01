@@ -182,40 +182,41 @@ def main():
                     persist()
                     lock.notify_all()
                     self.respond(204)
+                elif self.path == '/__fixture/basecamp-done' and state.get('basecampLink'):
+                    state['basecampLink']['phase'] = 'finished'
+                    workspace['tasks'][0].update(status='done', completedAt=datetime.now(now.tzinfo).isoformat(), remainingMinutes=0)
+                    workspace['revision'] += 1
+                    workspace['blocks'] = []
+                    persist()
+                    lock.notify_all()
+                    self.respond(204)
                 elif self.path == '/api/native/handoff' and 'basecamp' in body:
                     request = body['basecamp']
                     item = workspace['tasks'][0]
+                    action = request['action']
+                    if action == 'connection':
+                        self.respond(200, {'configured': True, 'connected': True})
+                        return
                     if request.get('taskId') != item['id'] or request.get('expectedUpdatedAt') != item['updatedAt']:
                         self.respond(409, {'error': 'Stale Basecamp task.'})
                         return
-                    action = request['action']
                     if action == 'boards':
-                        self.respond(200, {'boards': [{'id': '4', 'name': 'Demo · iOS'}]})
+                        self.respond(200, {'boards': [{'id': '4', 'name': 'Demo · iOS App'}]})
                         return
                     if action == 'preview':
-                        existing = bool(request.get('cardUrl'))
                         self.respond(200, {'preview': {
-                            'account': 'Test account', 'project': 'Demo', 'board': 'iOS',
-                            'column': 'Doing' if existing else 'Upcoming', 'existing': existing,
-                            'title': 'Map legend' if existing else item['title'], 'dueDate': item.get('dueDate'),
+                            'account': 'Test account', 'project': 'Demo', 'board': 'iOS App',
+                            'column': 'Triage', 'title': item['title'], 'dueDate': item.get('dueDate'),
                             'notes': item['notes'], 'source': item['source'] if request.get('includeSource') else '',
-                            'keepsDate': False, 'keepsNotes': False, 'keptSteps': 0,
                             'steps': item['steps'], 'fingerprint': 'reviewed-demo'
                         }})
                         return
                     if action == 'send':
-                        if request.get('fingerprint') != 'reviewed-demo' or request.get('includeSource'):
+                        if request.get('fingerprint') != 'reviewed-demo' or request.get('includeSource') or request.get('cardUrl'):
                             self.respond(400, {'error': 'Review this draft without source text.'})
                             return
                         state['basecampLink'] = {'phase': 'linked', 'url': 'https://3.basecamp.com/12/buckets/10/card_tables/cards/5'}
-                    if action == 'check' and state.get('basecampLink'):
-                        state['basecampLink']['phase'] = 'finished'
-                        item.update(status='done', completedAt=datetime.now(now.tzinfo).isoformat(), remainingMinutes=0)
-                        workspace['revision'] += 1
-                        workspace['blocks'] = []
-                        persist()
-                        lock.notify_all()
-                    self.respond(200, {'configured': True, 'accounts': [{'id': '12', 'name': 'Test account'}],
+                    self.respond(200, {'configured': True, 'iosTriage': True, 'accounts': [{'id': '12', 'name': 'Test account'}],
                                        'link': state.get('basecampLink')})
                 elif self.path == '/api/native/handoff':
                     if body.get('expectedUpdatedAt') != workspace['tasks'][0]['updatedAt']:

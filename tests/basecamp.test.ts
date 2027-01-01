@@ -249,6 +249,7 @@ function fixture(t: TestContext) {
           ],
         },
       ]);
+    if (path === 'card_tables/4.json') controls.onRead();
     if (path === 'card_tables/4.json')
       return Response.json(board, {
         headers: controls.keysHonored
@@ -401,8 +402,7 @@ void test('the original workspace finds iOS App on connect and sends new cards t
     f.attempts.find((x) => x.method === 'POST')?.path,
     'card_tables/lists/2/cards.json',
   );
-  const existing = await f.call('preview', { cardUrl });
-  assert.equal(existing.preview.column, 'Doing');
+  assert.equal((await f.call('status')).link?.url, cardUrl);
 });
 
 void test('missing Triage or a different table cannot silently send a new iOS App card to Upcoming', async (t) => {
@@ -415,7 +415,7 @@ void test('missing Triage or a different table cannot silently send a new iOS Ap
   f.board.lists[1].status = 'archived';
   await assert.rejects(f.call('preview'), /Triage/);
   assert.ok(f.attempts.every((x) => x.method === 'GET'));
-  await f.send({ cardUrl });
+  await assert.rejects(f.send({ cardUrl }), /only creates new cards/);
   assert.equal(f.card.parent.title, 'Doing');
   assert.ok(!f.attempts.some((x) => x.path.includes('/lists/')));
 });
@@ -494,56 +494,59 @@ void test('new card uses an open column, real steps and deadline, remembers the 
   assert.deepEqual((await f.call('status', {}, 'other')).accounts, []);
 });
 
-void test('existing cards keep notes, due date, title, assignees and matching steps. A stale preview never writes', async (t) => {
+void test('an existing card URL cannot be used to preview, send or redirect a retry', async (t) => {
   const f = fixture(t);
   await f.connect();
-  const fields = { cardUrl: cardUrl + '#comment', includeSource: true };
-  const { preview } = await f.call('preview', fields);
-  f.card.content = '<div>Team notes</div>';
-  f.card.due_on = '2031-01-12';
-  f.card.steps = [{ id: 1, title: ' reproduce  ', completed: false }];
-  f.card.subtasks_count = 1;
+  const { preview } = await f.call('preview');
   await assert.rejects(
-    f.call('send', { ...fields, fingerprint: preview.fingerprint }),
+    f.call('preview', { cardUrl }),
+    /only creates new cards/,
+  );
+  await assert.rejects(
+    f.call('send', { cardUrl, fingerprint: preview.fingerprint }),
+    /only creates new cards/,
+  );
+  await assert.rejects(f.call('resume', { cardUrl }), /No interrupted/);
+  assert.ok(f.attempts.every((a) => a.method === 'GET'));
+  assert.equal((await f.call('status')).link, null);
+});
+
+void test('changing original input or the board invalidates the one-screen preview before any write', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  const { preview } = await f.call('preview');
+  assert.equal(preview.source, '');
+  await assert.rejects(
+    f.call('send', { includeSource: true, fingerprint: preview.fingerprint }),
+    /changed/,
+  );
+  f.board.title = 'Another board';
+  await assert.rejects(
+    f.call('send', { fingerprint: preview.fingerprint }),
     /changed/,
   );
   assert.ok(f.attempts.every((a) => a.method === 'GET'));
-  await f.send(fields);
-  assert.equal(f.card.title, 'Map');
-  assert.equal(f.card.content, '<div>Team notes</div>');
-  assert.equal(f.card.due_on, '2031-01-12');
+  await f.send({ includeSource: true });
+  const post = f.attempts.find((a) => a.path.endsWith('/cards.json'))!;
+  assert.match(post.payload.content, /Private &lt;email&gt;/);
+  assert.equal(f.card.steps.length, 2);
   assert.ok(!f.attempts.some((a) => a.method === 'PUT'));
-  assert.deepEqual(
-    f.card.steps.map((s) => s.title),
-    [' reproduce  ', 'Test cold launch'],
-  );
-  assert.equal(f.card.steps[0].completed, false);
 });
 
-void test('only fills missing fields and sends escaped original input on explicit opt-in', async (t) => {
+void test('native settings can read connection status without a selected task or registration details', async (t) => {
   const f = fixture(t);
   await f.connect();
-  f.card.content = '<div><br></div>';
-  const fields = { cardUrl, includeSource: true };
-  await assert.rejects(
-    f.call('preview', { ...fields, expectedUpdatedAt: 'stale' }),
-    /task changed/,
+  const response = await f.backend.basecampResponse(owner, {
+    action: 'connection',
+  });
+  const info = (await response.json()) as Record<string, unknown>;
+  assert.equal(info.connected, true);
+  assert.equal(info.configured, true);
+  assert.equal(info.callback, undefined);
+  assert.doesNotMatch(
+    JSON.stringify(info),
+    /secret|access|refresh|clientId|clientSecret/,
   );
-  await assert.rejects(
-    f.call('preview', { cardUrl: 'https://other.invalid/' + cardUrl }),
-    /card link/,
-  );
-  await assert.rejects(
-    f.call('preview', { cardUrl: cardUrl.replace('buckets/10', 'buckets/11') }),
-    /moved/,
-  );
-  await f.send(fields);
-  const put = f.attempts.find((a) => a.method === 'PUT')!;
-  assert.deepEqual(Object.keys(put.payload).sort(), ['content', 'due_on']);
-  assert.match(put.payload.content, /Private &lt;email&gt;/);
-  await f.send(fields);
-  assert.equal(f.card.steps.length, 2);
-  assert.equal(f.attempts.filter((a) => a.method === 'PUT').length, 1);
 });
 
 void test('incomplete sends resume on the same card and restore checks without duplicate subtasks', async (t) => {
@@ -553,7 +556,15 @@ void test('incomplete sends resume on the same card and restore checks without d
   await assert.rejects(f.send(), /Couldn’t reach/);
   assert.equal((await f.call('status')).link?.phase, 'sending');
   f.controls.fail = '';
-  await f.send({ cardUrl });
+  await assert.rejects(
+    f.call('resume', { cardUrl: cardUrl + '7' }),
+    /No interrupted/,
+  );
+  f.card.content = '<div>Team update</div>';
+  await f.call('resume', { cardUrl });
+  await assert.rejects(f.call('resume', { cardUrl }), /No interrupted/);
+  assert.equal(f.card.content, '<div>Team update</div>');
+  assert.ok(!f.attempts.some((a) => a.method === 'PUT'));
   assert.deepEqual(
     f.card.steps.map((s) => s.completed),
     [true, false],
@@ -699,26 +710,21 @@ void test('provider rate limits delay background work, and archived cards never 
   );
 });
 
-void test('a second workspace task cannot claim the same card, and changes during review require a new preview', async (t) => {
+void test('a stale task cannot be sent before or during creation', async (t) => {
   const f = fixture(t);
   await f.connect();
-  await f.send({ cardUrl });
-  const other = { ...f.task, id: 'second' };
-  f.workspace.tasks.push(other);
-  f.save(f.workspace);
-  await assert.rejects(f.send({ cardUrl, taskId: other.id }), /already linked/);
-  const { preview } = await f.call('preview', { cardUrl });
+  await assert.rejects(
+    f.call('preview', { expectedUpdatedAt: 'stale' }),
+    /task changed/,
+  );
+  const { preview } = await f.call('preview');
   f.controls.onRead = () => {
     f.task.updatedAt = 'changed';
     f.save(f.workspace);
   };
   await assert.rejects(
-    f.call('send', {
-      cardUrl,
-      expectedUpdatedAt: f.task.updatedAt,
-      fingerprint: preview.fingerprint,
-    }),
+    f.call('send', { fingerprint: preview.fingerprint }),
     /task changed/,
   );
-  assert.equal(f.card.steps.length, 2);
+  assert.ok(f.attempts.every((a) => a.method === 'GET'));
 });

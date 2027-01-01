@@ -17,6 +17,7 @@ struct SettingsView: View {
         Form {
             WorkHoursSettings(store: store, settings: settings)
             AIAssistantSettings(store: store)
+            BasecampSettingsSection(store: store)
             #if os(iOS)
             ControlCaptureSettings()
             #endif

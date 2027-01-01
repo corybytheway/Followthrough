@@ -1,24 +1,30 @@
 // Created by Cory McCabe
 'use client';
 
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  CalendarDays,
   CheckSquare,
   Columns3,
-  Loader2,
+  RefreshCw,
   Square,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Button, buttonVariants } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import type { Account, Board } from '@/lib/basecamp-api';
 import type { planCard } from '@/lib/basecamp-send';
 import type { Task } from '@/lib/model';
@@ -37,79 +43,185 @@ type Status = {
     problem?: string;
   };
 };
-type Reply = Status & {
-  boards: Board[];
-  preview: Preview;
-  authorizeUrl: string;
-};
 
-function Review({ preview: p }: { preview: Preview }) {
-  return (
-    <section className="grid gap-3 rounded-xl border p-4 text-sm break-words">
-      <p className="text-muted-foreground text-xs">
-        {[p.account, p.project, p.board, p.column].filter(Boolean).join(' / ')}
-      </p>
-      <h3 className="font-semibold text-base">{p.title}</h3>
-      {p.dueDate && (
-        <p className="flex items-center gap-2">
-          <CalendarDays size={16} />
-          {p.keepsDate ? 'Keeping due date' : 'Due'} {p.dueDate}
-        </p>
-      )}
-      {p.keepsNotes && (
-        <p>
-          Keeping the card’s existing notes. No new notes or original input will
-          be added.
-        </p>
-      )}
-      {p.notes && <p className="whitespace-pre-wrap">{p.notes}</p>}
-      {p.source && (
-        <div>
-          <strong>Original input</strong>
-          <p className="whitespace-pre-wrap">{p.source}</p>
-        </div>
-      )}
-      {p.keptSteps > 0 && <p>Keeping {p.keptSteps} existing subtasks.</p>}
-      {p.markComplete && <p>Finish checking off “{p.markComplete}”.</p>}
-      {p.steps.length > 0 && (
-        <div className="grid gap-2">
-          <strong>Subtasks to add</strong>
-          {p.steps.map((step) => (
-            <div key={step.title} className="flex items-start gap-2">
-              {step.done ? (
-                <CheckSquare
-                  className="mt-0.5 size-4 shrink-0"
-                  aria-label="Completed"
-                />
-              ) : (
-                <Square className="mt-0.5 size-4 shrink-0" aria-label="Open" />
-              )}
-              <span className={step.done ? 'line-through' : ''}>
-                {step.title}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  );
+async function request<T>(
+  task: Pick<Task, 'id' | 'updatedAt'>,
+  action: string,
+  signal: AbortSignal,
+  fields: Record<string, unknown> = {},
+) {
+  const response = await fetch('/api/basecamp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      action,
+      taskId: task.id,
+      expectedUpdatedAt: task.updatedAt,
+      ...fields,
+    }),
+  });
+  const data = (await response.json()) as T & { error?: string };
+  signal.throwIfAborted();
+  if (!response.ok) throw new Error(data.error || 'Couldn’t reach Basecamp.');
+  return data;
+}
+
+function message(reason: unknown) {
+  return reason instanceof Error ? reason.message : 'Couldn’t reach Basecamp.';
 }
 
 export function BasecampButton({
   task,
   disabled,
-  refresh,
 }: {
   task: Task;
   disabled: boolean;
-  refresh: (signal: AbortSignal) => Promise<void>;
 }) {
+  const { id, updatedAt } = task;
+  const [status, setStatus] = useState<Status>();
   const [open, setOpen] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const current = useRef<AbortController | null>(null);
+  const link = status?.link;
+  const active = task.status !== 'done' && task.status !== 'archived';
+
+  useEffect(() => {
+    if (open || busy) return;
+    const load = () => {
+      current.current?.abort();
+      const controller = new AbortController();
+      current.current = controller;
+      request<Status>({ id, updatedAt }, 'status', controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          setStatus(result);
+          if (!result.link) setError('');
+        })
+        .catch((reason) => {
+          if (!controller.signal.aborted) setError(message(reason));
+        });
+    };
+    load();
+    window.addEventListener('focus', load);
+    return () => {
+      current.current?.abort();
+      window.removeEventListener('focus', load);
+    };
+  }, [id, updatedAt, open, busy]);
+
+  async function recover(action: 'unlink' | 'resume') {
+    if (busy || !link) return;
+    if (
+      action === 'unlink' &&
+      !confirm(
+        'Only clear this if no card was created. Sending again could create a duplicate.',
+      )
+    )
+      return;
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(
+        await request<Status>(task, action, new AbortController().signal, {
+          cardUrl: link.url ?? '',
+        }),
+      );
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (link) {
+    return (
+      <>
+        {link.url ? (
+          <a
+            className={buttonVariants({ variant: 'secondary', size: 'lg' })}
+            href={link.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <ArrowUpRight /> Open in Basecamp
+          </a>
+        ) : (
+          <>
+            <p className="secondary-text">
+              Creation wasn’t confirmed. Check Basecamp before trying again.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void recover('unlink')}
+            >
+              Clear pending send
+            </Button>
+          </>
+        )}
+        {active && link.phase === 'sending' && (
+          <>
+            <p className="secondary-text">
+              The card was created, but some subtasks didn’t send.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={disabled || busy}
+              onClick={() => void recover('resume')}
+            >
+              Retry subtasks
+            </Button>
+          </>
+        )}
+        {(link.problem || error) && (
+          <p className="form-error" role="alert">
+            {error || link.problem}{' '}
+            <Link
+              className="basecamp-link"
+              href="/settings/basecamp"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Basecamp settings
+            </Link>
+          </p>
+        )}
+      </>
+    );
+  }
+  if (!active) return null;
+  if (!status)
+    return error ? (
+      <Link
+        className="basecamp-link"
+        href="/settings/basecamp"
+        target="_blank"
+        rel="noreferrer"
+      >
+        Basecamp settings
+      </Link>
+    ) : null;
+  if (!status.accounts.length)
+    return status.configured || status.canSetUp ? (
+      <Link
+        className="basecamp-link"
+        href="/settings/basecamp"
+        target="_blank"
+        rel="noreferrer"
+      >
+        {status.configured ? 'Connect' : 'Set up'} Basecamp{' '}
+        <ArrowUpRight className="inline size-4" />
+      </Link>
+    ) : null;
   return (
     <>
       <Button
         type="button"
-        variant="outline"
+        className="basecamp-action"
         disabled={disabled}
         onClick={() => setOpen(true)}
       >
@@ -118,455 +230,367 @@ export function BasecampButton({
       {open && (
         <BasecampDialog
           task={task}
-          close={() => setOpen(false)}
-          refresh={refresh}
+          status={status}
+          disabled={disabled}
+          close={(created) => {
+            if (created) setStatus(created);
+            setOpen(false);
+          }}
         />
       )}
     </>
   );
 }
 
+function DestinationField({
+  label,
+  options,
+  value,
+  select,
+}: {
+  label: string;
+  options: Account[];
+  value: string;
+  select: (id: string) => void;
+}) {
+  return (
+    <div className="grid min-w-0 gap-1">
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      {options.length === 1 ? (
+        <span>{options[0].name}</span>
+      ) : (
+        <Select
+          items={options.map((item) => ({ value: item.id, label: item.name }))}
+          value={value || null}
+          onValueChange={(id) => {
+            if (id) select(id);
+          }}
+        >
+          <SelectTrigger aria-label={label} className="w-full">
+            <SelectValue placeholder="Choose a Card Table" />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </div>
+  );
+}
+
+type Selection = { accountId: string; boardId: string; includeSource: boolean };
+
 function BasecampDialog({
   task,
+  status,
+  disabled,
   close,
-  refresh,
 }: {
   task: Task;
-  close: () => void;
-  refresh: (signal: AbortSignal) => Promise<void>;
+  status: Status;
+  disabled: boolean;
+  close: (created?: Status) => void;
 }) {
-  const [status, setStatus] = useState<Status>();
-  const [account, setAccount] = useState('');
+  const { id, updatedAt } = task;
+  const [selection, setSelection] = useState<Selection>({
+    accountId:
+      status.accounts.find((a) => a.id === status.defaultAccount)?.id ??
+      status.accounts[0].id,
+    boardId: '',
+    includeSource: false,
+  });
   const [boards, setBoards] = useState<Board[]>([]);
-  const [board, setBoard] = useState('');
-  const [existing, setExisting] = useState(false);
-  const [cardUrl, setCardUrl] = useState('');
-  const [includeSource, setIncludeSource] = useState(false);
-  const [preview, setPreview] = useState<Preview>();
-  const [busy, setBusy] = useState(true);
+  const [draft, setDraft] = useState<{ choice: Selection; card: Preview }>();
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [authorize, setAuthorize] = useState('');
-  const current = useRef<AbortController | null>(null);
-  const link = status?.link;
-  const connected = !!status?.accounts.length;
-  const linked = !!link?.url;
-  const target = link
-    ? { cardUrl: link.url ?? '' }
-    : existing
-      ? { cardUrl: cardUrl.trim() }
-      : { accountId: account, boardId: board };
-  const canReview = linked || (existing ? !!cardUrl.trim() : !!board);
+  const [attempt, setAttempt] = useState(0);
+  const [sending, setSending] = useState(false);
+  const posting = useRef(false);
+  const { accountId, boardId, includeSource } = selection;
+  const preview = draft?.card;
+  const ready = draft?.choice === selection && !!boardId && !error && !disabled;
 
-  async function call(
-    action: string,
-    signal: AbortSignal,
-    fields: Record<string, unknown> = {},
-  ) {
-    const response = await fetch('/api/basecamp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        action,
-        taskId: task.id,
-        expectedUpdatedAt: task.updatedAt,
-        ...fields,
-      }),
-    });
-    const data = (await response.json()) as Reply & { error?: string };
-    if (signal.aborted) throw new Error('Cancelled');
-    if (!response.ok) throw new Error(data.error || 'Couldn’t reach Basecamp.');
-    return data;
-  }
-
-  async function run(action: string, selected?: string) {
-    current.current?.abort();
+  useEffect(() => {
     const controller = new AbortController();
-    current.current = controller;
-    const signal = controller.signal;
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      if (action === 'connect') {
-        // Keep the task open during the separate Launchpad sign-in.
-        const tab = window.open('about:blank', '_blank');
-        if (tab) tab.opener = null;
-        try {
-          const result = await call(action, signal);
-          if (tab) tab.location.replace(result.authorizeUrl);
-          else setAuthorize(result.authorizeUrl);
-          setMessage('After connecting, refresh the connection here.');
-        } catch (reason) {
-          tab?.close();
-          throw reason;
+    const { signal } = controller;
+    request<{ boards: Board[] }>({ id, updatedAt }, 'boards', signal, {
+      accountId,
+    })
+      .then(({ boards: options }) => {
+        if (signal.aborted) return;
+        setBoards(options);
+        if (!options.length) {
+          setError('No matching Card Table. Check your project access.');
+          return;
         }
-        return;
-      }
-      if (action === 'preview') {
-        const result = await call(action, signal, { ...target, includeSource });
-        setPreview(result.preview);
-        return;
-      }
-      let state = status;
-      if (action !== 'boards') {
-        state = await call(action, signal, {
-          ...target,
-          includeSource,
-          fingerprint: preview?.fingerprint,
-        });
-        setStatus(state);
-        setAuthorize('');
-        setPreview(undefined);
-        if (action === 'send') setIncludeSource(false);
-        if (action === 'check' && state.link?.phase === 'finished') {
-          await refresh(signal);
-        }
-        if (action === 'check' && !state.link?.problem)
-          setMessage(
-            state.link?.phase === 'finished'
-              ? 'Completion handled.'
-              : 'This card is still open.',
-          );
-        if (action === 'unlink' || action === 'disconnect') {
-          setIncludeSource(false);
-          setExisting(false);
-          setCardUrl('');
-        }
-      }
-      if (!state?.accounts.length || state.link) return;
-      const accountId =
-        selected ||
-        state.accounts.find((a) => a.id === state.defaultAccount)?.id ||
-        state.accounts[0].id;
-      setAccount(accountId);
-      setBoard('');
-      setBoards([]);
-      const result = await call('boards', signal, { accountId });
-      setBoards(result.boards);
-      setBoard(
-        result.boards.find(
+        const preferred = options.find(
           (b) =>
-            b.id === state.defaultBoard && state?.defaultAccount === accountId,
-        )?.id || (result.boards.length === 1 ? result.boards[0].id : ''),
-      );
+            b.id === status.defaultBoard && accountId === status.defaultAccount,
+        );
+        setSelection((prev) => ({
+          ...prev,
+          boardId: options.some((b) => b.id === prev.boardId)
+            ? prev.boardId
+            : (preferred?.id ?? (options.length === 1 ? options[0].id : '')),
+        }));
+      })
+      .catch((reason) => {
+        if (!signal.aborted) setError(message(reason));
+      });
+    return () => controller.abort();
+  }, [
+    accountId,
+    id,
+    updatedAt,
+    status.defaultAccount,
+    status.defaultBoard,
+    attempt,
+  ]);
+
+  useEffect(() => {
+    if (!selection.boardId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request<{ preview: Preview }>(
+      { id, updatedAt },
+      'preview',
+      signal,
+      selection,
+    )
+      .then((result) => {
+        if (!signal.aborted)
+          setDraft({ choice: selection, card: result.preview });
+      })
+      .catch((reason) => {
+        if (!signal.aborted) setError(message(reason));
+      });
+    return () => controller.abort();
+  }, [selection, id, updatedAt]);
+
+  async function create() {
+    if (!ready || !preview || posting.current) return;
+    posting.current = true;
+    setSending(true);
+    const { signal } = new AbortController();
+    try {
+      const result = await request<Status>(task, 'send', signal, {
+        ...selection,
+        fingerprint: preview.fingerprint,
+      });
+      if (!result.link) throw new Error('Basecamp didn’t confirm this card.');
+      close(result);
     } catch (reason) {
-      if (signal.aborted) return;
-      setError(
-        reason instanceof Error ? reason.message : 'Couldn’t reach Basecamp.',
+      // A lost response can still mean a card exists. Refresh before permitting a retry.
+      const latest = await request<Status>(task, 'status', signal).catch(
+        () => null,
       );
-      setPreview(undefined);
-      if (action === 'send') {
-        try {
-          setStatus(await call('status', signal));
-        } catch {
-          /* Preserve the original failure. */
-        }
+      if (latest?.link) {
+        close(latest);
+        return;
       }
+      setError(message(reason));
+      setDraft(undefined);
     } finally {
-      if (!signal.aborted) setBusy(false);
+      posting.current = false;
+      setSending(false);
     }
   }
-
-  const loadStatus = useEffectEvent(() => run('status'));
-  useEffect(() => {
-    // Avoid starting a request for a dialog already dismissed or remounted.
-    let mounted = true;
-    queueMicrotask(() => {
-      if (mounted) void loadStatus();
-    });
-    return () => {
-      mounted = false;
-      current.current?.abort();
-    };
-  }, [task.id, task.updatedAt]);
 
   return (
     <Dialog
       open
-      onOpenChange={(open) => {
-        if (!open && !busy) close();
+      onOpenChange={(value) => {
+        if (!value && !posting.current) close();
       }}
     >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Send to Basecamp</DialogTitle>
-          <DialogDescription>{task.title}</DialogDescription>
-        </DialogHeader>
-        {error && (
-          <p role="alert" className="form-error">
-            {error}
-          </p>
-        )}
-        {message && <output className="text-sm">{message}</output>}
-        {busy && (
-          <output className="flex items-center gap-2 text-sm">
-            <Loader2 className="spin size-4" />
-            Working with Basecamp…
-          </output>
-        )}
-        {status && !status.configured && (
-          <p className="text-sm">
-            {status.canSetUp ? (
-              <a
-                href="/settings/basecamp"
-                className="underline"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Set up Basecamp
-              </a>
-            ) : (
-              'Basecamp hasn’t been set up on the Followthrough server yet.'
+      <DialogContent
+        showCloseButton={false}
+        className="flex max-h-[90dvh] text-foreground flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
+      >
+        <div className="flex items-center justify-between gap-3 px-5 pt-4">
+          <DialogTitle className="font-semibold">Send to Basecamp</DialogTitle>
+          <Button
+            variant="secondary"
+            type="button"
+            disabled={sending}
+            onClick={() => close()}
+          >
+            Close
+          </Button>
+        </div>
+        <DialogDescription className="sr-only">
+          Create a new card from the saved task.
+        </DialogDescription>
+        <fieldset
+          className="grid min-w-0 gap-4 overflow-y-auto p-5 [overflow-wrap:anywhere]"
+          disabled={sending}
+        >
+          <div className="flex flex-wrap justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="mb-1 text-xs font-medium text-muted-foreground">
+                Task
+              </p>
+              <p className="font-semibold">{task.title}</p>
+            </div>
+            {task.dueDate && (
+              <div>
+                <p className="mb-1 text-xs font-medium text-muted-foreground">
+                  Due date
+                </p>
+                <time dateTime={task.dueDate}>
+                  {new Date(task.dueDate + 'T12:00:00').toLocaleDateString(
+                    undefined,
+                    { month: 'short', day: 'numeric', year: 'numeric' },
+                  )}
+                </time>
+              </div>
             )}
-          </p>
-        )}
-        {status?.configured && !connected && (
-          <p className="text-sm">
-            Connect your account to create a card or fill in a card your team
-            already started.
-          </p>
-        )}
-        {connected && !preview && !link && (
-          <div className="grid gap-4">
-            <fieldset
-              className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1"
-              aria-label="Destination"
-            >
-              {['New card', 'Existing card'].map((label, i) => (
-                <Button
-                  type="button"
-                  key={label}
-                  aria-pressed={existing === !!i}
-                  variant={existing === !!i ? 'outline' : 'ghost'}
-                  disabled={busy}
-                  onClick={() => {
-                    setExisting(!!i);
-                    setError('');
-                  }}
-                >
-                  {label}
-                </Button>
-              ))}
-            </fieldset>
-            {existing ? (
-              <label
-                htmlFor="basecamp-card-link"
-                className="grid gap-2 text-sm"
-              >
-                Basecamp card link
-                <Input
-                  id="basecamp-card-link"
-                  type="url"
-                  value={cardUrl}
-                  placeholder="https://3.basecamp.com/…"
-                  disabled={busy}
-                  onChange={(e) => setCardUrl(e.target.value)}
-                />
-                <span className="text-muted-foreground text-xs">
-                  Fill empty fields and add missing subtasks. The card stays in
-                  its current column.
-                </span>
-              </label>
-            ) : (
+          </div>
+          <div className="grid min-w-0 gap-3 rounded-xl bg-muted p-4">
+            <DestinationField
+              label="Account"
+              options={status.accounts}
+              value={accountId}
+              select={(id) => {
+                if (accountId === id) return;
+                setError('');
+                setDraft(undefined);
+                setBoards([]);
+                setSelection({
+                  accountId: id,
+                  boardId: '',
+                  includeSource: false,
+                });
+              }}
+            />
+            {boards.length > 0 && (
               <>
-                <label className="grid gap-1 text-sm">
-                  Account
-                  <select
-                    className="min-w-0 rounded-lg border bg-background p-2"
-                    disabled={busy}
-                    value={account}
-                    onChange={(e) => void run('boards', e.target.value)}
-                  >
-                    {status.accounts.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="grid gap-1 text-sm">
-                  Project and Card Table
-                  <select
-                    className="min-w-0 rounded-lg border bg-background p-2"
-                    disabled={busy}
-                    value={board}
-                    onChange={(e) => setBoard(e.target.value)}
-                  >
-                    <option value="">Choose a Card Table</option>
-                    {boards.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {!boards.length && !busy && !error && (
-                  <p className="text-sm">
-                    {status?.iosTriage
-                      ? 'No iOS App Card Table found. Check the account and project access.'
-                      : 'No enabled Card Tables found for this account.'}
+                <hr />
+                <DestinationField
+                  label="Project and Card Table"
+                  options={boards}
+                  value={boardId}
+                  select={(id) => {
+                    if (boardId === id) return;
+                    setError('');
+                    setDraft(undefined);
+                    setSelection({ ...selection, boardId: id });
+                  }}
+                />
+                {(status.iosTriage || preview?.column) && (
+                  <p className="text-xs text-muted-foreground">
+                    New cards go to{' '}
+                    {status.iosTriage ? 'Triage' : preview?.column}.
                   </p>
-                )}
-                {!!boards.length && status?.iosTriage && (
-                  <p className="text-sm">New cards go to Triage.</p>
                 )}
               </>
             )}
           </div>
-        )}
-        {connected && link && !preview && (
-          <>
-            <p className="text-sm">
-              {link.phase === 'creating'
-                ? 'Basecamp didn’t confirm creation. Check for the card before clearing this link. If it exists, use its link to finish sending.'
-                : link.phase === 'sending'
-                  ? 'The send was interrupted. Review what’s still missing.'
-                  : link.phase === 'finished'
-                    ? 'Completion checks have ended for this link.'
-                    : 'This task is linked to a Basecamp card.'}
-            </p>
-            {link.problem && (
-              <p role="alert" className="text-sm">
-                {link.problem}
+          {error ? (
+            <div className="grid justify-items-start gap-2">
+              <p className="form-error" role="alert">
+                {error}
               </p>
-            )}
-            {link.url && (
-              <a
-                className="flex items-center gap-1 text-sm underline"
-                href={link.url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open in Basecamp <ArrowUpRight size={16} />
-              </a>
-            )}
-            {link.phase === 'linked' && (
               <Button
-                type="button"
-                disabled={busy}
                 variant="outline"
-                onClick={() => void run('check')}
-              >
-                Check completion
-              </Button>
-            )}
-            <Button
-              type="button"
-              disabled={busy}
-              variant="ghost"
-              onClick={() => {
-                if (
-                  window.confirm(
-                    'Stop syncing this task? The Basecamp card will stay where it is.',
-                  )
-                )
-                  void run('unlink');
-              }}
-            >
-              Unlink card
-            </Button>
-          </>
-        )}
-        {connected &&
-          status.configured &&
-          (!link || link.phase === 'sending' || link.phase === 'linked') && (
-            <>
-              {preview ? (
-                <Review preview={preview} />
-              ) : (
-                task.source && (
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={includeSource}
-                      disabled={busy}
-                      onChange={(e) => setIncludeSource(e.target.checked)}
-                    />{' '}
-                    Include original input
-                  </label>
-                )
-              )}
-              <p className="text-muted-foreground text-xs">
-                When the card moves to Done, Followthrough completes this task.
-                Moving it back won’t reopen the task.
-              </p>
-              {preview && (
-                <Button
-                  type="button"
-                  disabled={busy}
-                  variant="outline"
-                  onClick={() => setPreview(undefined)}
-                >
-                  Back
-                </Button>
-              )}
-              <Button
                 type="button"
-                disabled={busy || !canReview}
-                onClick={() => void run(preview ? 'send' : 'preview')}
-              >
-                {preview
-                  ? preview.existing
-                    ? 'Update and link card'
-                    : 'Create and link card'
-                  : link
-                    ? 'Review missing details'
-                    : 'Review card'}
-              </Button>
-            </>
-          )}
-        {!preview && (
-          <>
-            {status?.configured && (!connected || error || link?.problem) && (
-              <Button
-                type="button"
-                disabled={busy}
-                onClick={() => void run('connect')}
-              >
-                {connected ? 'Reconnect' : 'Connect'} Basecamp
-              </Button>
-            )}
-            {authorize && (
-              <a
-                className="text-sm underline"
-                href={authorize}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Continue to Basecamp
-              </a>
-            )}
-            {(!connected || error || message) && (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void run('status')}
-              >
-                Refresh connection
-              </Button>
-            )}
-            {connected && (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={busy}
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      'Disconnect Basecamp and remove all card links? Your Basecamp cards will stay intact.',
-                    )
-                  )
-                    void run('disconnect');
+                  setError('');
+                  setDraft(undefined);
+                  setAttempt((n) => n + 1);
                 }}
               >
-                Disconnect Basecamp
+                Try again
               </Button>
-            )}
-          </>
-        )}
+              <Link
+                href="/settings/basecamp"
+                target="_blank"
+                rel="noreferrer"
+                className="basecamp-link"
+              >
+                Basecamp settings
+              </Link>
+            </div>
+          ) : preview ? (
+            <>
+              {preview.notes && (
+                <div>
+                  <p className="mb-1 text-xs font-medium text-muted-foreground">
+                    Notes
+                  </p>
+                  <p className="whitespace-pre-wrap">{preview.notes}</p>
+                </div>
+              )}
+              {!!preview.steps.length && (
+                <div className="grid gap-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Subtasks
+                  </p>
+                  {preview.steps.map((step) => {
+                    const Icon = step.done ? CheckSquare : Square;
+                    return (
+                      <div className="flex items-start gap-2" key={step.title}>
+                        <Icon
+                          className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                          aria-label={step.done ? 'Completed' : 'Open'}
+                        />
+                        <span className={step.done ? 'line-through' : ''}>
+                          {step.title}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {task.source && (
+                <div className="grid gap-2">
+                  <label
+                    htmlFor="basecamp-original"
+                    className="flex items-center justify-between gap-3"
+                  >
+                    Include original input
+                    <Switch
+                      id="basecamp-original"
+                      checked={includeSource}
+                      disabled={sending}
+                      onCheckedChange={(value) =>
+                        setSelection({ ...selection, includeSource: value })
+                      }
+                    />
+                  </label>
+                  {includeSource && (
+                    <p className="whitespace-pre-wrap">{task.source}</p>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            (!boards.length || boardId) && (
+              <output className="text-muted-foreground">Loading card…</output>
+            )
+          )}
+        </fieldset>
+        <div className="grid shrink-0 gap-3 border-t p-5">
+          <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+            <RefreshCw
+              className="mt-0.5 size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            Moving the card to Done in Basecamp completes this Followthrough
+            task. Moving it back won’t reopen it.
+          </p>
+          <Button
+            type="button"
+            className="basecamp-action"
+            disabled={!ready || sending}
+            onClick={() => void create()}
+          >
+            {sending ? 'Creating…' : 'Create'}
+          </Button>
+        </div>
       </DialogContent>
     </Dialog>
   );

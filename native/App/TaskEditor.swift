@@ -21,7 +21,6 @@ struct TaskEditor: View {
     @State private var openingHandoff = false
     @State private var preparedHandoff: TaskHandoff?
     @State private var choosingAssistant = false
-    @State private var basecampTask: FTTask?
 
     init(store: WorkspaceStore, task: FTTask) {
         self.store = store
@@ -76,18 +75,8 @@ struct TaskEditor: View {
                         onNextWeek: { performAction { store.postpone($0, nextWeek: true) } }
                     )
                     .disabled(validationError != nil || store.isTaskPaused(task.id))
-                    if draft.active {
-                        Button("Send to Basecamp", systemImage: "rectangle.3.group") {
-                            basecampTask = handoffTask
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .disabled(!canHandoff || openingHandoff)
-                        .accessibilityIdentifier("sendToBasecamp")
-                        .sheet(item: $basecampTask) { selected in
-                            BasecampSheet(store: store, task: selected)
-                        }
-                    }
+                    BasecampTaskAction(store: store, task: currentTask,
+                                       canSend: draft.active && canHandoff && !openingHandoff)
                     TaskPlanningFields(draft: $draft, time: $time, minuteFocus: $minuteFocus, sessionMinutes: sessionMinutes,
                                        canLog: draft.active, canFinish: workspace?.hasUnfinishedPrerequisites(for: draft) != true)
                     if !draft.steps.isEmpty { SuggestedStepsSection(steps: $draft.steps) }

@@ -1,9 +1,10 @@
 // Created by Cory McCabe
 'use client';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { CheckCircle2, Copy } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Copy } from 'lucide-react';
 import type { PreferredBoard } from '@/lib/basecamp-api';
 
 type Info = {
@@ -21,7 +22,10 @@ async function request(action: string, fields: Record<string, string> = {}) {
     body: JSON.stringify({ action, ...fields }),
     cache: 'no-store',
   });
-  const data = await response.json() as Info & {error?: string; authorizeUrl:string};
+  const data = (await response.json()) as Info & {
+    error?: string;
+    authorizeUrl: string;
+  };
   if (!response.ok) throw new Error(data.error || 'Could not reach Basecamp.');
   return data;
 }
@@ -69,36 +73,28 @@ export function BasecampSettings() {
     }
   }
   return (
-    <div className="mt-6 grid gap-5 text-base leading-relaxed">
+    <div className="mt-6 grid min-w-0 gap-5 text-sm">
       {error && (
         <p className="form-error" role="alert">
           {error}
         </p>
       )}
-      {!info && !error && <p>Checking your connection…</p>}
+      {!info && !error && <output>Checking connection…</output>}
       {info?.connected ? (
         <>
-          <p className="flex items-center gap-2 font-semibold">
-            <CheckCircle2 size={20} />
-            Basecamp connected
-          </p>
-          {info.iosTriage && (
-            <>
-              {info.destination ? (
-                <div className="rounded-xl border p-4">
-                  <p className="text-sm text-muted-foreground">
-                    New cards go to
-                  </p>
-                  <p className="font-semibold">
-                    {info.destination.name} · {info.destination.column}
-                  </p>
-                </div>
-              ) : (
-                <p>
-                  Check that your account can access the iOS App Card Table and
-                  its Triage column.
+          <div className="grid gap-3 rounded-xl bg-muted p-4">
+            <div className="flex items-center gap-2 font-medium">
+              <CheckCircle2 className="size-4" /> Connected
+            </div>
+            {info.destination && (
+              <div>
+                <p className="text-xs text-muted-foreground">New cards go to</p>
+                <p className="mt-1 font-medium">
+                  {info.destination.name} · {info.destination.column}
                 </p>
-              )}
+              </div>
+            )}
+            {info.iosTriage && !info.destination && (
               <Button
                 disabled={busy}
                 variant="outline"
@@ -106,156 +102,162 @@ export function BasecampSettings() {
               >
                 Check board access
               </Button>
-            </>
-          )}
-          <p>
-            Open a saved task and choose <strong>Send to Basecamp</strong>. Use{' '}
-            <strong>Refresh connection</strong> if the task is already open. You
-            can review every card before sharing it.
-          </p>
-          <a className="font-medium underline" href="/tasks">
-            Open tasks
-          </a>
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              if (
-                confirm(
-                  'Remove the connection and all local card links? Your Basecamp cards will stay intact.',
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Link className="basecamp-link" href="/tasks">
+              Open tasks <ArrowUpRight className="inline size-4" />
+            </Link>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  confirm(
+                    'Disconnect Basecamp and remove all task links? Your cards will stay in Basecamp.',
+                  )
                 )
-              )
-                void run('disconnect');
-            }}
-          >
-            Disconnect Basecamp
-          </Button>
+                  void run('disconnect');
+              }}
+            >
+              Disconnect Basecamp
+            </Button>
+          </div>
         </>
       ) : (
-        info && (
+        info &&
+        (info.canSetUp && (!info.configured || edit) ? (
           <>
-            {info.iosTriage && (
-              <p>
-                Send new cards to <strong>iOS App · Triage</strong> or fill in
-                missing details on an existing card. Moving a linked card to
-                Done completes its task in Followthrough.
-              </p>
-            )}
-            {info.canSetUp && (!info.configured || edit) ? (
-              <>
-                <div className="grid gap-2">
-                  <h2 className="font-semibold">1. Register Followthrough</h2>
-                  <p>
-                    Open{' '}
-                    <a
-                      className="underline"
-                      rel="noreferrer"
-                      target="_blank"
-                      href="https://launchpad.37signals.com/integrations"
-                    >
-                      37signals integrations
-                    </a>
-                    . Choose Basecamp and use <strong>Followthrough</strong> as
-                    the name and{' '}
-                    <strong>{new URL(info.callback).origin}</strong> as the
-                    website.
-                  </p>
-                  <span className="mt-1 text-sm font-medium">Redirect URI</span>
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted p-3">
-                    <code className="min-w-0 flex-1 break-all text-sm">
-                      {info.callback}
-                    </code>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(info.callback);
-                          setCopied(true);
-                        } catch {
-                          setError('Select and copy the redirect URI above.');
-                        }
-                      }}
-                    >
-                      <Copy />
-                      {copied ? 'Copied' : 'Copy'}
-                    </Button>
-                  </div>
-                </div>
-                <form
-                  className="grid gap-4 border-t pt-5"
-                  method="post"
-                  autoComplete="off"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const form = e.currentTarget;
-                    const clientId = (
-                      form.elements.namedItem(
-                        'basecamp-client',
-                      ) as HTMLInputElement
-                    ).value.trim();
-                    const clientSecret = (
-                      form.elements.namedItem(
-                        'basecamp-secret',
-                      ) as HTMLInputElement
-                    ).value.trim();
-                    form.reset();
-                    void run('register', { clientId, clientSecret });
-                  }}
+            <div className="grid min-w-0 gap-3">
+              <p className="leading-relaxed">
+                Register <strong>Followthrough</strong> for Basecamp in{' '}
+                <a
+                  className="basecamp-link"
+                  rel="noreferrer"
+                  target="_blank"
+                  href="https://launchpad.37signals.com/integrations"
                 >
-                  <h2 className="font-semibold">2. Connect your account</h2>
-                  <p>
-                    Enter the two values from 37signals here. They are encrypted
-                    for your workspace. You’ll approve access on Basecamp next.
-                  </p>
-                  <label className="grid gap-1.5 text-sm font-medium">
-                    Client ID
-                    <Input
-                      id="basecamp-client"
-                      required
-                      autoComplete="off"
-                      spellCheck={false}
-                      autoCapitalize="off"
-                    />
-                  </label>
-                  <label className="grid gap-1.5 text-sm font-medium">
-                    Client secret
-                    <Input
-                      type="password"
-                      id="basecamp-secret"
-                      required
-                      autoComplete="off"
-                    />
-                  </label>
-                  <Button type="submit" disabled={busy}>
-                    Connect Basecamp
-                  </Button>
-                </form>
-              </>
-            ) : info.configured ? (
-              <>
-                <Button disabled={busy} onClick={() => run('connect')}>
-                  Connect Basecamp
-                </Button>
-                {info.canSetUp && (
-                  <Button
-                    disabled={busy}
-                    variant="ghost"
-                    onClick={() => setEdit(true)}
-                  >
-                    Change registration
-                  </Button>
-                )}
-              </>
-            ) : (
-              <p>
-                Basecamp setup is currently available to the workspace owner.
+                  37signals integrations
+                </a>
+                . Use <strong>{new URL(info.callback).origin}</strong> as the
+                website.
               </p>
+              <div className="grid min-w-0 gap-1.5">
+                <span className="font-medium">Redirect URI</span>
+                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted p-2.5">
+                  <code className="min-w-0 flex-1 [overflow-wrap:anywhere] text-xs">
+                    {info.callback}
+                  </code>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(info.callback);
+                        setCopied(true);
+                      } catch {
+                        setError('Select and copy the redirect URI.');
+                      }
+                    }}
+                  >
+                    <Copy />
+                    {copied ? 'Copied' : 'Copy'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+            <form
+              className="grid min-w-0 gap-4"
+              method="post"
+              autoComplete="off"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const clientId = (
+                  form.elements.namedItem('basecamp-client') as HTMLInputElement
+                ).value.trim();
+                const clientSecret = (
+                  form.elements.namedItem('basecamp-secret') as HTMLInputElement
+                ).value.trim();
+                form.reset();
+                void run('register', { clientId, clientSecret });
+              }}
+            >
+              <label
+                htmlFor="basecamp-client"
+                className="grid gap-1.5 font-medium"
+              >
+                Client ID
+                <Input
+                  id="basecamp-client"
+                  required
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoCapitalize="off"
+                />
+              </label>
+              <label
+                htmlFor="basecamp-secret"
+                className="grid gap-1.5 font-medium"
+              >
+                Client secret
+                <Input
+                  type="password"
+                  id="basecamp-secret"
+                  required
+                  autoComplete="off"
+                />
+              </label>
+              <Button className="basecamp-action" type="submit" disabled={busy}>
+                Connect Basecamp
+              </Button>
+              {edit && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setEdit(false)}
+                >
+                  Cancel
+                </Button>
+              )}
+            </form>
+          </>
+        ) : info.configured ? (
+          <>
+            <p>
+              {info.iosTriage ? (
+                <>
+                  Create cards in <strong>iOS App · Triage</strong> from your
+                  tasks.
+                </>
+              ) : (
+                'Create cards from your Followthrough tasks.'
+              )}
+            </p>
+            <Button
+              className="basecamp-action"
+              disabled={busy}
+              onClick={() => run('connect')}
+            >
+              Connect Basecamp
+            </Button>
+            {info.canSetUp && (
+              <button
+                type="button"
+                className="basecamp-link justify-self-center"
+                disabled={busy}
+                onClick={() => setEdit(true)}
+              >
+                Change registration
+              </button>
             )}
           </>
-        )
+        ) : (
+          <p>Your workspace owner can set up Basecamp.</p>
+        ))
       )}
-      {busy && <p role="status">Checking Basecamp…</p>}
+      {busy && <output>Checking Basecamp…</output>}
     </div>
   );
 }
