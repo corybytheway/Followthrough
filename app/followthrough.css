@@ -312,9 +312,7 @@ p {
   overflow: hidden;
 }
 .task-row.blocked .task-body,
-.task-row.blocked
-  .task-body
-  :not(.task-overdue, .deadline-indicator, .deadline-indicator *) {
+.task-row.blocked .task-body :not(.deadline-indicator, .deadline-indicator *) {
   color: var(--subtle) !important;
 }
 .task-row.blocked > [data-slot='checkbox'] {
@@ -480,7 +478,6 @@ p {
 }
 .urgent[data-priority='top'],
 .suggestion-priority-top,
-.task-overdue,
 .deadline-indicator {
   color: #e00000;
 }

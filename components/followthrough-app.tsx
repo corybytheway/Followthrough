@@ -891,9 +891,7 @@ export default function FollowthroughApp({
                   </span>
                 )}
                 {task.dueDate && (
-                  <span
-                    className={alert === 'overdue' ? 'task-overdue' : undefined}
-                  >
+                  <span>
                     Due {dayLabel(task.dueDate)}
                     {!showPriority && indicator}
                   </span>

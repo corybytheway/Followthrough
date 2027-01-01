@@ -1095,7 +1095,7 @@ private struct TaskRowMetadata: View {
                     Text(task.remainingLabel)
                     if let deadline {
                         TaskMetadataSeparator()
-                        TaskDeadlineText(deadline: deadline, overdue: alert == .overdue)
+                        TaskDeadlineText(deadline: deadline)
                     }
                     if hasStatus {
                         TaskMetadataSeparator()
@@ -1109,7 +1109,7 @@ private struct TaskRowMetadata: View {
                         Text(task.remainingLabel).fixedSize()
                         if let deadline {
                             TaskMetadataSeparator()
-                            TaskDeadlineText(deadline: deadline, overdue: alert == .overdue)
+                            TaskDeadlineText(deadline: deadline)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if !hasStatus { indicatorSpace(alert) }
@@ -1156,7 +1156,6 @@ private struct TaskRowStatus: View {
 private struct TaskDeadlineText: View {
     @Environment(\.locale) private var locale
     let deadline: TaskDeadline
-    let overdue: Bool
 
     private var dateFormat: Date.FormatStyle {
         var format = Date.FormatStyle.dateTime.month(.abbreviated).day()
@@ -1167,12 +1166,9 @@ private struct TaskDeadlineText: View {
     }
 
     var body: some View {
-        Group {
-            if deadline.dayOffset == 0 { Text("Due today") }
-            else if deadline.dayOffset == 1 { Text("Due tomorrow") }
-            else { Text("Due \(deadline.date, format: dateFormat)") }
-        }
-        .foregroundStyle(overdue ? Color.red : Color.secondary)
+        if deadline.dayOffset == 0 { Text("Due today") }
+        else if deadline.dayOffset == 1 { Text("Due tomorrow") }
+        else { Text("Due \(deadline.date, format: dateFormat)") }
     }
 }
 private struct SearchHighlightedText: View {
