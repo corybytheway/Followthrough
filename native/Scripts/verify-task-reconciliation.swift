@@ -345,6 +345,13 @@ import Foundation
         try expect("Unrelated captures remain sendable past a saved conflict", queued.nextSendableMutation?.id == capture.id)
         try expect("Later edits to the conflicted task wait in order", Array(queued.prefix(2)).nextSendableMutation == nil)
 
+        var rejected = PendingMutation(endpoint: "api/native/inbox", body: ["source": .string("First")], title: "First")
+        rejected.captureRejection = "Please correct this request."
+        let reloaded = try JSONDecoder().decode([PendingMutation].self, from: JSONEncoder().encode([rejected, capture]))
+        try expect("The rejected request survives a restart", reloaded.first?.captureRejection == rejected.captureRejection)
+        try expect("New captures can sync past rejected requests", reloaded.nextSendableMutation?.id == capture.id)
+        try expect("Rejected requests wait for explicit edits", [rejected].nextSendableMutation == nil)
+
         var otherTask = second
         otherTask.body["id"] = .string("other-task")
         try expect("Independent task edits also remain sendable", [queued[0], queued[1], otherTask].nextSendableMutation?.id == otherTask.id)

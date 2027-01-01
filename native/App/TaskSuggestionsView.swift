@@ -74,6 +74,7 @@ struct TaskSuggestionsView: View {
                 )
                 .interactiveDismissDisabled(store.updatingSuggestions)
                 #if os(iOS)
+                .captureSheet(store)
                 .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(feedbackSheetHeight), .large])
                 .presentationDragIndicator(.visible)
                 #else

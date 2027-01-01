@@ -12,11 +12,11 @@ import ServiceManagement
         WorkspaceStore.shared.purchases.listen(WorkspaceStore.shared)
         #if os(iOS)
         _ = PhoneWatchCaptureRelay.shared
-        OpenStandardCaptureIntent.openCapture = { WorkspaceStore.shared.focusCapture() }
+        // OpenStandardCaptureIntent.openCapture = { WorkspaceStore.shared.focusCapture() }
         #endif
     }
     #if os(iOS)
-    @UIApplicationDelegateAdaptor(FollowthroughIOSAppDelegate.self) private var appDelegate
+    // @UIApplicationDelegateAdaptor(FollowthroughIOSAppDelegate.self) private var appDelegate
     #elseif os(macOS)
     @NSApplicationDelegateAdaptor(FollowthroughMacAppDelegate.self) private var appDelegate
     @State private var captureShortcut = MacCaptureShortcut()
@@ -112,6 +112,13 @@ private struct WorkspaceWindowContent: View {
             }
             #endif
             .onOpenURL { store.open($0) }
+            #if os(iOS)
+            .onChange(of: phase == .active && store.connected && CaptureLaunch.shared.pending, initial: true) { _, ready in
+                guard ready else { return }
+                CaptureLaunch.shared.pending = false
+                store.openTaskCapture()
+            }
+            #endif
             .task(id: watching) {
                 if let watching { await store.observeWorkspaceChanges(in: watching) }
             }
@@ -158,8 +165,18 @@ struct RootView: View {
             }
         }
         .modifier(CapturePresentation(store: store))
-        .sheet(item: $store.selectedTask) { TaskEditor(store: store, task: $0) }
-        .sheet(isPresented: $store.photoReviewPresented) { PhotoCaptureReviewView(store: store) }
+        .sheet(item: $store.selectedTask, onDismiss: store.openPendingTask) { task in
+            TaskEditor(store: store, task: task)
+                .captureSheet(store)
+        }
+        .sheet(item: $store.projectEditor, onDismiss: store.openPendingTask) { destination in
+            ProjectEditor(store: store, project: destination.project)
+                .captureSheet(store)
+        }
+        .sheet(isPresented: $store.photoReviewPresented, onDismiss: store.openPendingTask) {
+            PhotoCaptureReviewView(store: store)
+                .captureSheet(store)
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.hasRejectedPhotoDrafts || !store.photoCaptures.isEmpty {
                 HStack {
@@ -446,7 +463,7 @@ struct WorkspaceSaveStatus: View {
         // moving the search field or page. A successful save has no control.
         .frame(width: statusSize, height: statusSize)
         .popover(isPresented: $showingDetails, arrowEdge: .top) {
-            WorkspaceSaveDetails(store: store)
+            WorkspaceSaveDetails(store: store, showingDetails: $showingDetails)
                 .presentationCompactAdaptation(.popover)
         }
     }
@@ -454,6 +471,7 @@ struct WorkspaceSaveStatus: View {
 
 private struct WorkspaceSaveDetails: View {
     @Bindable var store: WorkspaceStore
+    @Binding var showingDetails: Bool
     @State private var confirmingDiscard = false
     @State private var discardID: String?
 
@@ -463,6 +481,10 @@ private struct WorkspaceSaveDetails: View {
                 Label(store.blockedMutation ? "Review saved changes" : "Could not sync", systemImage: "exclamationmark.icloud")
                     .font(.headline)
                 Text(error).font(.callout).foregroundStyle(Color.secondary)
+            } else if let request = store.rejectedCapture {
+                Label("A request needs editing", systemImage: "exclamationmark.circle")
+                    .font(.headline)
+                Text(request.captureRejection ?? "").font(.callout).foregroundStyle(.secondary)
             } else if store.savedChangeNeedingReview != nil {
                 Label("Review saved changes", systemImage: "exclamationmark.icloud")
                     .font(.headline)
@@ -483,19 +505,27 @@ private struct WorkspaceSaveDetails: View {
                 Label("All changes saved", systemImage: "checkmark.icloud")
                     .font(.headline)
             }
-            if !store.pending.isEmpty {
-                Text(store.pending.count == 1 ? "1 change is saved on this device and waiting to sync." : "\(store.pending.count) changes are saved on this device and waiting to sync.")
+            let waiting = store.pending.count { $0.captureRejection == nil }
+            if waiting > 0 {
+                Text(waiting == 1 ? "1 change is saved on this device and waiting to sync." : "\(waiting) changes are saved on this device and waiting to sync.")
                     .font(.callout).foregroundStyle(Color.secondary)
             }
             if !store.connected {
                 Button("Reconnect") { store.connect() }
                     .disabled(store.authorizing)
-            } else if store.error != nil || !store.pending.isEmpty || store.blockedMutation {
+            } else if store.error != nil || waiting > 0 || store.blockedMutation {
                 Button("Retry") { store.retry() }
                     .disabled(store.syncing)
             } else if store.suggestionSyncError != nil {
                 Button("Retry suggestions") { Task { await store.refreshSuggestions(check: true, force: true) } }
                     .disabled(store.syncing || store.updatingSuggestions)
+            }
+            if store.rejectedCapture != nil {
+                Button("Review capture") {
+                    showingDetails = false
+                    store.focusCapture()
+                }
+                .accessibilityIdentifier("reviewRejectedCapture")
             }
             if store.reviewableTaskConflict != nil {
                 Button("Review saved task") { store.reviewSavedTask() }
@@ -516,6 +546,7 @@ private struct WorkspaceSaveDetails: View {
         .fixedSize(horizontal: false, vertical: true)
         .sheet(item: $store.taskConflict) { conflict in
             TaskSyncConflictView(store: store, conflict: conflict)
+                .captureSheet(store)
         }
         .confirmationDialog("Discard this saved edit?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Discard saved edit", role: .destructive) {
@@ -1299,7 +1330,6 @@ struct TasksView: View {
     }
     @State private var search = ""
     @State private var includeCompleted = false
-    @State private var editingProject: FTProject?
     @State private var projectFilter: TaskProjectFilter = .all
     @State private var visibleTasks: [FTTask]
     private var searching: Bool { !TaskSearch.normalizedQuery(search).isEmpty }
@@ -1366,7 +1396,7 @@ struct TasksView: View {
                 }
                 MacTaskToolbar(store: store, text: $search, actionsWidth: 40) {
                     if let project = workspace.project(projectId) {
-                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { editingProject = project }
+                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { store.projectEditor = .init(project: project) }
                             .frame(width: 32, height: 30)
                     } else {
                         TaskListFilterMenu(includeCompleted: $includeCompleted, projectFilter: $projectFilter,
@@ -1379,7 +1409,7 @@ struct TasksView: View {
                 #else
                 ToolbarItem(placement: .primaryAction) {
                     if let project = workspace.project(projectId) {
-                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { editingProject = project }
+                        ProjectTaskSettingsMenu(includeCompleted: $includeCompleted, searching: searching) { store.projectEditor = .init(project: project) }
                     } else {
                         TaskListFilterMenu(includeCompleted: $includeCompleted, projectFilter: $projectFilter,
                                            projectIsFiltered: projectIsFiltered, allowsProjectSelection: projectId == nil,
@@ -1390,7 +1420,6 @@ struct TasksView: View {
                 #endif
             }
         }
-        .sheet(item:$editingProject) { ProjectEditor(store:store,project:$0) }
         .modifier(SectionScrollToTop(store: store, section: "tasks", anchor: projectId == nil ? visibleTasks.first?.id : nil))
     }
     private func refreshTasks() {
@@ -1482,8 +1511,6 @@ struct ProjectsView: View {
     #else
     @AppStorage("followthrough.projects.layout") private var layout: ProjectLayout = .grid
     #endif
-    @State private var editing: FTProject?
-    @State private var adding = false
     @State private var taskProject: FTProject?
     @State private var deletingProject: FTProject?
     @State private var confirmDelete = false
@@ -1492,7 +1519,7 @@ struct ProjectsView: View {
             if projects.isEmpty {
                 ContentUnavailableView("No projects yet",systemImage:"folder",description:Text("Create a project to keep related tasks together."))
             } else if layout == .grid {
-                ProjectGrid(projects:projects,onSelect:openProject,onEdit:{ editing = $0 },onDelete:requestDelete)
+                ProjectGrid(projects:projects,onSelect:openProject,onEdit:{ store.projectEditor = .init(project: $0) },onDelete:requestDelete)
             } else {
                 List(projects) { project in
                     Button { openProject(project) } label: {
@@ -1504,10 +1531,10 @@ struct ProjectsView: View {
                     .id(project.id)
                     .swipeActions(edge:.trailing,allowsFullSwipe:false) {
                         Button("Delete",systemImage:"trash",role:.destructive) { requestDelete(project) }.tint(.red)
-                        Button("Edit",systemImage:"pencil") { editing = project }.tint(.gray)
+                        Button("Edit",systemImage:"pencil") { store.projectEditor = .init(project: project) }.tint(.gray)
                     }
                     .contextMenu {
-                        Button("Edit project",systemImage:"pencil") { editing = project }
+                        Button("Edit project",systemImage:"pencil") { store.projectEditor = .init(project: project) }
                         Button("Delete project",systemImage:"trash",role:.destructive) { requestDelete(project) }
                     }
                 }
@@ -1526,7 +1553,7 @@ struct ProjectsView: View {
         .toolbar {
             if toolbarActive {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New project", systemImage: "plus") { adding = true }
+                    Button("New project", systemImage: "plus") { store.projectEditor = .init(project: nil) }
                         .tint(.followLink)
                         .help("New project")
                         .accessibilityIdentifier("newProject")
@@ -1550,8 +1577,6 @@ struct ProjectsView: View {
                 }
             }
         }
-        .sheet(item:$editing) { ProjectEditor(store:store,project:$0) }
-        .sheet(isPresented:$adding) { ProjectEditor(store:store,project:nil) }
         .confirmationDialog("Delete this project?",isPresented:$confirmDelete,titleVisibility:.visible) {
             Button("Delete project",role:.destructive) {
                 if let project = deletingProject { store.deleteProject(project) }
@@ -1711,6 +1736,7 @@ private struct ProjectColorSelection {
     func matches(_ other: String) -> Bool { hex.caseInsensitiveCompare(other) == .orderedSame }
 }
 private struct ProjectColorPalette: View {
+    let store: WorkspaceStore
     @Binding var selection: ProjectColorSelection
     #if os(macOS)
     @State private var colorPanel = ProjectColorPanelPresenter()
@@ -1771,6 +1797,7 @@ private struct ProjectColorPalette: View {
                     .padding(.vertical,12)
                     .background(.bar)
                 }
+                .captureSheet(store)
         }
         #endif
     }
@@ -1931,7 +1958,7 @@ struct ProjectEditor: View {
                     TextField("Description",text:$detail,axis:.vertical).lineLimit(3...6)
                 }
                 Section("Color") {
-                    ProjectColorPalette(selection:$projectColor)
+                    ProjectColorPalette(store: store, selection:$projectColor)
                 }
                 ProjectKeywordsEditor(
                     keywords: $keywords, input: $keywordInput,
@@ -2171,7 +2198,7 @@ struct MenuBarContent: View {
                         assistantChoiceTask = nil
                     }
                 }
-                .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
+                .taskHandoffInstructions(store: store, handoff: $preparedHandoff, onOpen: openPreparedHandoff)
             } else {
                 Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
                     .font(.headline)

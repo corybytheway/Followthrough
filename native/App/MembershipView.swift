@@ -56,10 +56,12 @@ struct MembershipPresentation: ViewModifier {
             #else
             .sheet(isPresented: $store.showMembership, onDismiss: { store.proOfferReason = nil }) {
                 PhoneMembershipScreen(store: store, reason: store.proOfferReason)
+                    .captureSheet(store)
             }
             #if DEBUG
             .sheet(isPresented: $store.showProPreview) {
                 PhoneMembershipScreen()
+                    .captureSheet(store)
             }
             #endif
             #endif
@@ -243,10 +245,7 @@ struct MembershipDetails: View {
     }
 
     private var controlNote: LocalizedStringKey {
-        switch phase {
-        case .free, .trial: "Capture Task opens the app on Free. You can keep the control where it is."
-        default: "Add a task straight from a notification on iPhone."
-        }
+        "Use Open Task Editor to add a task in Followthrough. To type over another app, see Quick Capture in Settings."
     }
     #endif
 }

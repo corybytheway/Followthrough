@@ -334,7 +334,8 @@ struct InlineCaptureCard: View {
     @Bindable var store: WorkspaceStore
 
     var body: some View {
-        CaptureCard(store: store, focusedPresentation: store.captureFocused && store.selectedSection == "today")
+        CaptureCard(store: store, focusedPresentation: store.captureFocused && !store.captureOverSheet
+                    && store.selectedSection == "today")
             .id("todayCapture")
             .anchorPreference(key: CaptureFocusBounds.self, value: .bounds) {
                 CaptureFocusAnchors(card: $0)
@@ -352,19 +353,34 @@ private struct CaptureCardShadow: ViewModifier {
     }
 }
 
+extension View {
+    @ViewBuilder
+    func captureSheet(_ store: WorkspaceStore) -> some View {
+        #if os(iOS)
+        modifier(CapturePresentation(store: store, inSheet: true))
+        #else
+        self
+        #endif
+    }
+}
+
 struct CapturePresentation: ViewModifier {
     @Bindable var store: WorkspaceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var focusesToday: Bool { store.selectedSection == "today" && store.workspace != nil }
+    // Present a single card on the visible surface without replacing unsaved edits.
+    var inSheet = false
+    @State private var sheetID = UUID()
+    private var presenting: Bool { store.presentsCapture(on: inSheet ? sheetID : nil) }
+    private var focusesToday: Bool { !inSheet && store.selectedSection == "today" && store.workspace != nil }
 
     func body(content: Content) -> some View {
         content
-            .blur(radius: store.captureFocused && !focusesToday ? 8 : 0)
-            .allowsHitTesting(!store.captureFocused || focusesToday)
-            .accessibilityHidden(store.captureFocused && !focusesToday)
+            .blur(radius: presenting && !focusesToday ? 8 : 0)
+            .allowsHitTesting(!presenting || focusesToday)
+            .accessibilityHidden(presenting && !focusesToday)
             .overlayPreferenceValue(CaptureFocusBounds.self) { anchors in
-                if store.captureFocused {
+                if presenting {
                     if focusesToday {
                         if let card = anchors.card {
                             CaptureTodaySpotlight(store: store, card: card, viewport: anchors.viewport)
@@ -376,7 +392,9 @@ struct CapturePresentation: ViewModifier {
                     }
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: store.captureFocused)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: presenting)
+            .onAppear { if inSheet { store.captureSheetAppeared(sheetID) } }
+            .onDisappear { if inSheet { store.captureSheetDisappeared(sheetID) } }
     }
 }
 
@@ -456,11 +474,17 @@ struct CaptureCard: View {
     var focusedPresentation = false
     @FocusState private var inputFocused: Bool
     @State private var submissionError: String?
+    @State private var correctionID: String?
+    @State private var correctionText = ""
+
+    private var input: Binding<String> {
+        correctionID == nil ? $store.captureText : $correctionText
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
-                Text("What do you need to do?")
+                Text(correctionID == nil ? "What do you need to do?" : "Edit request")
                     .font(.system(size: 19, weight: .semibold))
                 Spacer(minLength: 8)
                 #if os(macOS)
@@ -469,12 +493,13 @@ struct CaptureCard: View {
                     .accessibilityHidden(true)
                 #endif
             }
-            if focusedPresentation, let receipt = store.captureReceipt {
+            if focusedPresentation, correctionID == nil, let receipt = store.captureReceipt {
                 CaptureReceiptContent(
                     receipt: receipt,
                     connected: store.connected,
+                    canOpenTask: !store.captureOverSheet,
                     onRetry: { if store.connected { store.retry() } else { store.connect() } },
-                    onEdit: store.editBlockedCapture,
+                    onEdit: { editRequest(id: receipt.id, source: receipt.source) },
                     onDone: { store.finishCapture() },
                     onAnother: { store.finishCapture(another: true) },
                     onSelect: { task in
@@ -486,7 +511,7 @@ struct CaptureCard: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("captureReceipt")
             } else {
-                TextField("What do you need to do?", text: $store.captureText,
+                TextField("What do you need to do?", text: input,
                       prompt: Text("Describe a task, or several, in a single prompt. Rambling and details encouraged.").foregroundStyle(.white.opacity(0.65)), axis: .vertical)
                 .font(.system(size: 16))
                 .lineLimit(3...6)
@@ -510,12 +535,31 @@ struct CaptureCard: View {
                     MacCaptureKeyboardHints()
                 }
                 #endif
+                if correctionID != nil {
+                    Button("Cancel") { endCorrection() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.followLinkOnNavy)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("cancelCaptureEdit")
+                }
                 Spacer()
                 Button(action: submit) { Label(submitLabel, systemImage: "arrow.up.right").fixedSize() }
                     .buttonStyle(FollowthroughActionButtonStyle(fill: .followActionFill, foreground: .followActionLabel, disabledForeground: .followNavy, disabledFill: .followMint.opacity(0.5)))
-                    .disabled(store.captureText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(input.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityIdentifier("captureSubmit")
+                }
+            }
+            if focusedPresentation, correctionID == nil, let request = store.rejectedCapture,
+               request.id != store.captureReceipt?.id {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("An earlier request needs editing", systemImage: "exclamationmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                    Text(request.title).font(.callout).lineLimit(2).foregroundStyle(.white.opacity(0.8))
+                    Button("Edit request") { editRequest(id: request.id, source: request.title) }
+                        .buttonStyle(.plain).foregroundStyle(Color.followLinkOnNavy)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("editEarlierCapture")
                 }
             }
             if store.weeklyCapturesUsedUp, let usage = store.workspace?.membership?.freeUsage?.aiCapturesThisWeek {
@@ -556,17 +600,30 @@ struct CaptureCard: View {
             }
         }
         .onChange(of: focusedPresentation, initial: true) { _, focused in
+            if !focused { endCorrection() }
             inputFocused = focused && store.captureReceipt == nil
         }
-        #if os(macOS)
         .onChange(of: store.captureFocusRequestID) {
             if focusedPresentation && store.captureReceipt == nil { inputFocused = true }
         }
-        #endif
         .onChange(of: store.captureReceipt?.id) { _, id in
-            inputFocused = focusedPresentation && id == nil
+            inputFocused = focusedPresentation && (id == nil || correctionID != nil)
         }
-        .onChange(of: store.captureText) { submissionError = nil }
+        .onChange(of: input.wrappedValue) { submissionError = nil }
+    }
+
+    private func editRequest(id: String, source: String) {
+        correctionText = source
+        correctionID = id
+        submissionError = nil
+        inputFocused = true
+    }
+
+    private func endCorrection() {
+        correctionID = nil
+        correctionText = ""
+        submissionError = nil
+        inputFocused = focusedPresentation && store.captureReceipt == nil
     }
 
     private var submitLabel: LocalizedStringKey {
@@ -575,6 +632,14 @@ struct CaptureCard: View {
     }
 
     private func submit() {
+        if let correctionID {
+            if store.correctCapture(id: correctionID, source: correctionText) {
+                endCorrection()
+            } else {
+                submissionError = store.error ?? "Could not update this request."
+            }
+            return
+        }
         guard store.captureReceipt == nil,
               !store.captureText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if store.capture(store.captureText) {
@@ -590,6 +655,7 @@ struct CaptureCard: View {
 private struct CaptureReceiptContent: View {
     let receipt: CaptureReceipt
     let connected: Bool
+    let canOpenTask: Bool
     let onRetry: () -> Void
     let onEdit: () -> Void
     let onDone: () -> Void
@@ -629,14 +695,16 @@ private struct CaptureReceiptContent: View {
             CaptureRequestPreview(source: receipt.source)
             switch receipt.phase {
             case .saved(let tasks):
-                Button(reviewing ? "Hide tasks" : (tasks.count == 1 ? "View task" : "Review all \(tasks.count) tasks")) {
-                    reviewing.toggle()
+                if canOpenTask {
+                    Button(reviewing ? "Hide tasks" : (tasks.count == 1 ? "View task" : "Review all \(tasks.count) tasks")) {
+                        reviewing.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.followLinkOnNavy)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("captureReview")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.followLinkOnNavy)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("captureReview")
-                if reviewing {
+                if canOpenTask && reviewing {
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(tasks) { task in
