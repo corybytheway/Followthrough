@@ -76,12 +76,12 @@ export async function verifyResendWebhook(
 export async function authenticateEmailCapture(
   request: Request,
   payload: string,
-  connection: { ownerId: string; webhookSecret: string },
+  connection: { ownerId?: string; webhookSecret: string },
   config: Record<string, string>,
 ) {
   if (request.headers.get('x-followthrough-email-relay') === '1') {
     const owner = await authenticateBackground(request, config);
-    if (owner !== connection.ownerId)
+    if (!connection.ownerId || owner !== connection.ownerId)
       throw Object.assign(new InputError('Email relay owner mismatch.'), {
         status: 401,
       });
@@ -107,7 +107,12 @@ export function resendEmailEvent(raw: unknown) {
         text(value, 'Email recipient', 500, true).toLowerCase(),
       )
     : [];
-  return { emailId, from, subject, to };
+  // Include the envelope recipient for forwarded/Bcc messages when available.
+  // Include visible recipients so conflicting workspace addresses fail closed.
+  const destinations = [...to, ...[data.cc, data.bcc, data.received_for].flatMap(
+    (values) => Array.isArray(values) ? values.map((value) => text(value, 'Email recipient', 500, true)) : [],
+  )];
+  return { emailId, from, subject, to: [...new Set(destinations.map(addressFromHeader))] };
 }
 
 export function addressFromHeader(value: string) {
@@ -208,6 +213,12 @@ export async function retrieveResendEmail(emailId: string, apiKey: string) {
     cc: Array.isArray(body.cc)
       ? body.cc.filter((value): value is string => typeof value === 'string')
       : [],
+    receivedAt: typeof body.created_at === 'string' && Number.isFinite(Date.parse(body.created_at)) ? Date.parse(body.created_at) : null,
+    authenticated: typeof body.authentication === 'object' && body.authentication !== null &&
+      (body.authentication as { dmarc?: string }).dmarc === 'pass',
+    deliveredTo: [body.to, body.cc, body.bcc, body.received_for].flatMap((values) =>
+      Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string').map(addressFromHeader) : [],
+    ),
     headers,
     messageId: typeof body.message_id === 'string' ? body.message_id : null,
   };

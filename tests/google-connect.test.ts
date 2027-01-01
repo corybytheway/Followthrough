@@ -50,8 +50,6 @@ async function connect(
     '@/lib/calendar-security': { hash: async (value: string) => value },
     '@/lib/validation': { InputError },
     '@/lib/calendar-model': calendarModel,
-    '@/lib/gmail-suggestions': { GMAIL_SCOPE: 'gmail.readonly' },
-    '@/lib/suggestion-store': { suggestionsAvailable: () => false },
   };
   const exports: { GET?: (request: Request) => Promise<Response> } = {};
   // eslint-disable-next-line no-implied-eval

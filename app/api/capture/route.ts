@@ -19,6 +19,8 @@ export async function POST(request: Request) {
       config.key,
       config.model,
       owner,
+      undefined,
+      crypto.randomUUID(),
     );
     return Response.json(
       { drafts },

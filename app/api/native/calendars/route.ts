@@ -1,2 +1,5 @@
 // Created by Cory McCabe
-export { GET, POST } from '../../calendars/route';
+import { nativeStoreRoute } from '@/lib/native-store';
+import { GET as handleGET, POST as handlePOST } from '../../calendars/route';
+export const GET = nativeStoreRoute(handleGET);
+export const POST = nativeStoreRoute(handlePOST);

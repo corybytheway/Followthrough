@@ -240,7 +240,7 @@ struct MacCaptureShortcutHost: View {
                         menuBar.showCapture()
                     }
                 }
-                shortcut.register()
+                if !store.isMembershipPreview { shortcut.register() }
             }
             .onChange(of: monochrome) { _, value in menuBar.updateIcon(monochrome: value) }
             .onChange(of: showInMenuBar) { _, value in menuBar.updateVisibility(value, showUpNext: showUpNext) }
@@ -279,7 +279,7 @@ struct MacCaptureShortcutLesson: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color.followBlue.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .background(Color.followSelectionSurface, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("captureShortcutLesson")
     }
@@ -478,7 +478,7 @@ struct CaptureCard: View {
                     onDone: { store.finishCapture() },
                     onAnother: { store.finishCapture(another: true) },
                     onSelect: { task in
-                        guard let latest = store.presentationWorkspace?.tasks.first(where: { $0.id == task.id && $0.deletedAt == nil }) else { return }
+                        guard let latest = store.workspace?.tasks.first(where: { $0.id == task.id && $0.deletedAt == nil }) else { return }
                         store.dismissCaptureFocus()
                         store.selectedTask = latest
                     }
@@ -491,6 +491,7 @@ struct CaptureCard: View {
                 .font(.system(size: 16))
                 .lineLimit(3...6)
                 .textFieldStyle(.plain)
+                .tint(.followLinkOnNavy)
                 .focused($inputFocused)
                 .onSubmit(submit)
                 .onKeyPress(keys: [.return], phases: .down) { key in
@@ -505,16 +506,32 @@ struct CaptureCard: View {
                 }
                 HStack {
                 #if os(macOS)
-                MacCaptureKeyboardHints()
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
+                if !store.isMembershipPreview {
+                    MacCaptureKeyboardHints()
+                }
                 #endif
                 Spacer()
-                Button(action: submit) { Label("Add to plan", systemImage: "arrow.up.right").fixedSize() }
-                    .buttonStyle(FollowthroughActionButtonStyle(fill: .followMint, foreground: .followNavy, disabledForeground: .followNavy, disabledFill: .followMint.opacity(0.5)))
+                Button(action: submit) { Label(submitLabel, systemImage: "arrow.up.right").fixedSize() }
+                    .buttonStyle(FollowthroughActionButtonStyle(fill: .followActionFill, foreground: .followActionLabel, disabledForeground: .followNavy, disabledFill: .followMint.opacity(0.5)))
                     .disabled(store.captureText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityIdentifier("captureSubmit")
                 }
+            }
+            if store.weeklyCapturesUsedUp, let usage = store.workspace?.membership?.freeUsage?.aiCapturesThisWeek {
+                #if os(macOS)
+                MacCaptureLimit(allowance: usage, onNavy: true) { store.presentProOffer(.capture) }
+                #else
+                HStack(spacing: 10) {
+                    Text("\(usage.used) of \(usage.limit) AI captures used. Resets Monday.")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("See Pro") { store.presentProOffer(.capture) }
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Color.followLinkOnNavy)
+                        .frame(minHeight: 44).accessibilityIdentifier("captureSeePro")
+                }
+                #endif
             }
         }
         .padding(24)
@@ -550,6 +567,11 @@ struct CaptureCard: View {
             inputFocused = focusedPresentation && id == nil
         }
         .onChange(of: store.captureText) { submissionError = nil }
+    }
+
+    private var submitLabel: LocalizedStringKey {
+        if store.weeklyCapturesUsedUp { return "Save basic task" }
+        return "Add to plan"
     }
 
     private func submit() {
@@ -598,7 +620,8 @@ private struct CaptureReceiptContent: View {
                 Label(tasks.count == 1 ? "1 task added" : "\(tasks.count) tasks added", systemImage: "checkmark.circle.fill")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Color.followMint)
-                Text("Saved to your workspace.").foregroundStyle(.white.opacity(0.75))
+                Text(receipt.basicTaskSaved ? "Saved as a basic task." : "Saved to your workspace.")
+                    .foregroundStyle(.white.opacity(0.75))
                 if tasks.contains(where: { $0.estimateProvisional == true }) {
                     Text("A temporary time estimate was used.").font(.callout).foregroundStyle(.white.opacity(0.75))
                 }
@@ -610,7 +633,7 @@ private struct CaptureReceiptContent: View {
                     reviewing.toggle()
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.followMint)
+                .foregroundStyle(Color.followLinkOnNavy)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("captureReview")
                 if reviewing {
@@ -636,23 +659,23 @@ private struct CaptureReceiptContent: View {
                 }
                 HStack {
                     Button("Add another", action: onAnother)
-                        .buttonStyle(.plain).frame(minHeight: 44)
+                        .buttonStyle(.plain).foregroundStyle(Color.followLinkOnNavy).frame(minHeight: 44)
                         .accessibilityIdentifier("captureAnother")
                     Spacer()
                     Button("Done", action: onDone)
-                        .buttonStyle(FollowthroughActionButtonStyle(fill: .followMint, foreground: .followNavy))
+                        .buttonStyle(FollowthroughActionButtonStyle())
                         .accessibilityIdentifier("captureDone")
                 }
             case .needsAttention:
                 Button("Edit request", action: onEdit)
-                    .buttonStyle(FollowthroughActionButtonStyle(fill: .followMint, foreground: .followNavy))
+                    .buttonStyle(FollowthroughActionButtonStyle())
                     .accessibilityIdentifier("captureEdit")
             case .queued:
                 HStack {
-                    Button("Keep working", action: onDone).buttonStyle(.plain).frame(minHeight: 44)
+                    Button("Keep working", action: onDone).buttonStyle(.plain).foregroundStyle(Color.followLinkOnNavy).frame(minHeight: 44)
                     Spacer()
                     Button(connected ? "Retry now" : "Reconnect", action: onRetry)
-                        .buttonStyle(FollowthroughActionButtonStyle(fill: .followMint, foreground: .followNavy))
+                        .buttonStyle(FollowthroughActionButtonStyle())
                         .accessibilityIdentifier("captureRetry")
                 }
             case .sending:

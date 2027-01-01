@@ -1,5 +1,6 @@
 CREATE TABLE `basecamp_connections` (
 	`owner_id` text PRIMARY KEY NOT NULL,
+	`registration` text,
 	`credentials` text,
 	`state_hash` text,
 	`state_expires` integer

@@ -1,7 +1,6 @@
 // Created by Cory McCabe
 'use client';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import Image from 'next/image';
 import { createSuggestionRequestQueue } from '@/lib/suggestion-request-queue';
 import Link from 'next/link';
 import {
@@ -25,7 +24,6 @@ import { minutesLabel } from '@/lib/model';
 import {
   SUGGESTION_LABELS,
   suggestionBasisLabel,
-  hasExistingSuggestionProjects,
   type SuggestionResponse,
   type TaskSuggestion,
 } from '@/lib/suggestion-model';
@@ -56,7 +54,7 @@ function subscribeOnline(update: () => void) {
 
 async function request(
   body?: Record<string, unknown>,
-): Promise<SuggestionResponse & { authorizationUrl?: string }> {
+): Promise<SuggestionResponse> {
   const response = await fetch(
     '/api/suggestions',
     body
@@ -68,7 +66,6 @@ async function request(
       : { cache: 'no-store' },
   );
   const data = (await response.json()) as SuggestionResponse & {
-    authorizationUrl?: string;
     error?: string;
   };
   if (!response.ok)
@@ -86,15 +83,6 @@ export function SuggestionBadge({
 }) {
   return (
     <span className="suggestion-source">
-      {item.kind === 'gmail' ? (
-        <Image
-          src="/gmail-logo.png"
-          alt=""
-          width={16}
-          height={16}
-          unoptimized
-        />
-      ) : null}
       {label ?? SUGGESTION_LABELS[item.kind]}
     </span>
   );
@@ -163,9 +151,7 @@ export default function TaskSuggestions({
   if (!data?.status.available) return null;
   const suggestions = data.suggestions.filter(
     (item) =>
-      item.drafts.length > 0 &&
-      (item.kind !== 'gmail' ||
-        hasExistingSuggestionProjects(item, state.projects)),
+      item.drafts.length > 0 && item.kind !== 'gmail',
   );
   if (!suggestions.length) return null;
   const visible = all ? suggestions : suggestions.slice(0, 3);
@@ -301,9 +287,7 @@ function SuggestionCard({
 }) {
   const linked = item.drafts.length > 1;
   const reference =
-    item.kind === 'gmail'
-      ? item.source.subject
-      : item.source.taskTitle ||
+    item.source.taskTitle ||
         state.tasks.find((task) => task.id === item.targetTaskId)?.title;
   return (
     <article
@@ -426,7 +410,6 @@ function SuggestionCard({
 }
 export function SuggestionSettings() {
   const [data, setData] = useState<SuggestionResponse | null>(null),
-    [consent, setConsent] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   useEffect(() => {
@@ -434,21 +417,11 @@ export function SuggestionSettings() {
       .then(setData)
       .catch(() => {});
   }, []);
-  const run = async (action: string, accountId?: string) => {
+  const resetFeedback = async () => {
     setBusy(true);
     setError('');
     try {
-      const next = await request({
-        action,
-        accountId,
-        confirmReadOnly: consent,
-        confirmAI: consent,
-      });
-      if (next.authorizationUrl) {
-        window.location.assign(next.authorizationUrl);
-        return;
-      }
-      setData(next);
+      setData(await request({ action: 'reset_feedback' }));
     } catch (error) {
       setError((error as Error).message);
     } finally {
@@ -464,41 +437,13 @@ export function SuggestionSettings() {
         with tasks that keep getting moved later. Each stays separate from your
         plan until you accept it.
       </p>
-      <h3>Gmail · read only</h3>
-      <p>
-        Optionally review the last seven days of Inbox conversations, excluding
-        Promotions, Social, Spam, and Trash. Recent sent replies in those
-        conversations help identify requests already handled. Selected email
-        text is sent to OpenAI to propose tasks. Attachments are excluded.
-        Checks run automatically every five minutes and when Today opens if a
-        check is due. Turning this off stops mailbox checks and clears pending
-        Gmail suggestions.
-      </p>
-      {(data.status.googleAccounts || []).some((account) => !account.gmailEnabled) && (
-        <label className="suggestion-consent">
-          <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
-          I agree to read-only Gmail review and sending selected email text to OpenAI for task suggestions from each account I connect.
-        </label>
-      )}
-      {(data.status.googleAccounts || []).map((account) => (
-        <div className="google-account-row" key={account.id}>
-          <div><span className="google-account-email">{account.email}</span><p className="small-note">{account.gmailEnabled ? 'Gmail suggestions on' : 'Gmail suggestions off'}</p></div>
-          <Button variant="outline" disabled={busy || (!account.gmailEnabled && !consent)} onClick={() => void run(account.gmailEnabled ? 'disable_gmail' : 'connect_gmail', account.id)}>
-            {account.gmailEnabled ? 'Turn off Gmail suggestions' : 'Connect Gmail'}
-          </Button>
-          {account.error && <p className="small-note">{account.error}</p>}
-        </div>
-      ))}
-      {!data.status.googleConnected && <p className="small-note">Add a Google account in Calendar connections to connect Gmail.</p>}
       <p className="small-note">
-        Email bodies are not saved in tasks or calendar descriptions. OpenAI’s
-        retention policies still apply.{' '}
         <Link href="/privacy">Privacy details</Link>
       </p>
       <Button
         variant="outline"
         disabled={busy || !data.status.feedbackCount}
-        onClick={() => void run('reset_feedback')}
+        onClick={() => void resetFeedback()}
       >
         Reset suggestion preferences
       </Button>

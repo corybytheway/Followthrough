@@ -136,19 +136,14 @@ body {
 :root {
   --ink: #15243b;
   --mint: #35eab1;
-  --primary-action-fill: #15243b;
-  --primary-action-text: #35eab1;
-  --primary-action-hover: #243b5a;
+  --primary-action-fill: var(--mint);
+  --primary-action-text: var(--ink);
+  --primary-action-hover: #62f0c5;
   --mint-ink: #006d49;
   --subtle: #617085;
   --blue: #245bdf;
   --line: #e3e8f0;
   --surface: #fff;
-}
-.dark {
-  --primary-action-fill: #35eab1;
-  --primary-action-text: #15243b;
-  --primary-action-hover: #62f0c5;
 }
 .brand-primary-button {
   background: var(--primary-action-fill);

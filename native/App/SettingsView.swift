@@ -3,6 +3,9 @@ import SwiftUI
 import EventKit
 #if os(iOS)
 import UserNotifications
+import UIKit
+#else
+import AppKit
 #endif
 
 struct SettingsView: View {
@@ -12,33 +15,77 @@ struct SettingsView: View {
     @State private var calendarStatus: NativeCalendarStatus?
     @State private var calendarError: String?
     @State private var confirmDisconnect = false
+    @State private var deletionTarget: DeletionTarget?
+    @State private var showForwarding = false
 
     var body: some View {
         Form {
+            if store.sandboxMembership {
+                Section {
+                    Button { store.showMembership = true } label: {
+                        HStack {
+                            Label("Membership", systemImage: "person.crop.circle")
+                            Spacer()
+                            Text("Sandbox").font(.callout)
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        .foregroundStyle(Color.primary)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("membershipSettings")
+                } header: { Text("Your plan").id("settingsTop") }
+            } else if let membership = store.workspace?.membership {
+                MembershipLink(store: store, membership: membership)
+            }
+            #if DEBUG && os(iOS) && !FT_STOREKIT_SANDBOX
+            Section {
+                Button { store.showProPreview = true } label: {
+                    Label("Preview Pro plans", systemImage: "rectangle.stack")
+                }
+                .accessibilityIdentifier("membershipPreviewSettings")
+            }
+            #endif
+            if let membership = store.workspace?.membership,
+               membership.features?.emailForwarding == true || store.workspace?.integrations?.email?.connected == true {
+                Section {
+                    Button { showForwarding = true } label: {
+                        HStack {
+                            Label("Email forwarding", systemImage: "envelope")
+                            Spacer()
+                            if membership.status == "free" {
+                                Text("Paused").font(.callout).foregroundStyle(.secondary)
+                            }
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("emailForwardingSettings")
+                } header: { Text("Capture") }
+            }
             WorkHoursSettings(store: store, settings: settings)
             AIAssistantSettings(store: store)
             BasecampSettingsSection(store: store)
             #if os(iOS)
-            ControlCaptureSettings()
+            if store.workspace?.membership?.widgetAccess.allowsQuickEntry(at: .now) != false {
+                ControlCaptureSettings()
+            }
             #endif
             if store.suggestions?.status.available == true {
                 Section("Task suggestions") {
                     Text("Suggestions recognize your routines, remember workflows, and help with tasks that keep moving later. Review each before changing your plan.").font(.callout).foregroundStyle(.secondary)
-                    if let status = store.suggestions?.status {
-                        if let accounts = status.googleAccounts, !accounts.isEmpty {
-                            ForEach(accounts) { account in
-                                LabeledContent(account.email, value: account.gmailEnabled ? String(localized: "Gmail on") : String(localized: "Gmail off"))
-                            }
-                        } else {
-                            LabeledContent("Gmail review", value: status.gmailEnabled ? status.googleAccount : "Off")
-                        }
-                        if let error = status.error { Text(error).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if let base = try? store.client.baseURL {
-                        Link("Manage Gmail suggestions", destination: base.appendingPathComponent("settings"))
-                    }
-                    Text("Optional read-only Gmail review sends selected email text to OpenAI. Read the notice and opt in before connecting.").font(.caption).foregroundStyle(.secondary)
                     Button("Reset suggestion preferences") { Task { await store.resetSuggestionFeedback() } }.disabled(store.suggestions?.status.feedbackCount == 0)
+                }
+            }
+            if store.workspace?.membership?.status == "free" {
+                Section("Pro features") {
+                    Button { store.presentProOffer(.forwarding) } label: {
+                        Label(store.workspace?.integrations?.email?.connected == true ? "Resume email forwarding" : "Email forwarding", systemImage: "envelope")
+                    }
+                    Button { store.presentProOffer(.suggestions) } label: {
+                        Label("Resume task suggestions", systemImage: "lightbulb")
+                    }
                 }
             }
             #if os(macOS)
@@ -68,7 +115,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("conflictCalendarPicker")
                     if let error = status.lastError, !error.isEmpty {
-                        Text(error).font(.callout).foregroundStyle(.orange)
+                        Text(error).font(.callout).foregroundStyle(Color.followError)
                     }
                 } else if calendarError == nil {
                     ProgressView("Loading calendars…")
@@ -76,7 +123,7 @@ struct SettingsView: View {
                 if let calendarError {
                     Text(calendarError).font(.callout).foregroundStyle(.secondary)
                     Button("Try again") { Task { await loadCalendars() } }
-                        .buttonStyle(.plain).foregroundStyle(Color.followSettingsAccent)
+                        .buttonStyle(.plain).foregroundStyle(Color.followLink)
                 }
                 if let base = try? store.client.baseURL {
                     Link(destination: base.appendingPathComponent("settings")) {
@@ -86,7 +133,7 @@ struct SettingsView: View {
                             Image(systemName: "arrow.up.right").font(.callout)
                         }
                     }
-                    .foregroundStyle(Color.followSettingsAccent)
+                    .foregroundStyle(Color.followLink)
                     .accessibilityIdentifier("manageCalendarConnections")
                 }
             }
@@ -110,25 +157,35 @@ struct SettingsView: View {
                     Text("Connect your account to see your existing projects and tasks.")
                         .font(.callout).foregroundStyle(.secondary)
                     Button(store.authorizing ? "Connecting…" : "Connect my Followthrough account") { store.connectLiveWorkspace() }
-                        .buttonStyle(.plain).foregroundStyle(Color.followSettingsAccent)
+                        .buttonStyle(.plain).foregroundStyle(Color.followLink)
                         .disabled(store.authorizing || store.syncing || !store.pending.isEmpty)
                 } else {
                     Button(store.authorizing ? "Connecting…" : "Switch account") { store.connect() }
-                        .buttonStyle(.plain).foregroundStyle(Color.followSettingsAccent)
+                        .buttonStyle(.plain).foregroundStyle(Color.followLink)
                         .disabled(store.authorizing || store.syncing || !store.pending.isEmpty)
                 }
                 Button("Disconnect this device", role: .destructive) { confirmDisconnect = true }
                     .buttonStyle(.plain).foregroundStyle(.red)
+                if let account = store.liveWorkspaceID {
+                    Button("Delete Account", role: .destructive) { deletionTarget = DeletionTarget(id: account) }
+                        .buttonStyle(.plain).foregroundStyle(.red)
+                        .disabled(store.authorizing || store.purchases.busy || store.closingAccount)
+                        .accessibilityIdentifier("deleteAccountSettings")
+                }
             }
+        }
+        .sheet(item: $deletionTarget) { target in
+            DeleteAccountScreen(store: store, account: target.id)
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
-        .tint(.primary)
+        .tint(.followLink)
         .confirmationDialog("Disconnect this device?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button(store.pending.isEmpty ? "Disconnect" : "Disconnect and remove \(store.pending.count) unsynced changes", role: .destructive) {
                 Task { await store.disconnect() }
             }
         }
+        .sheet(isPresented: $showForwarding) { ForwardingSettings(store: store).id(store.watchWorkspaceID) }
         .task { await loadCalendars() }
         // Form aligns section IDs to their first row. Aligning the first
         // section to the bottom clamps at the top, revealing its header too.
@@ -224,9 +281,9 @@ private struct AIAssistantSettings: View {
             }))
             .toggleStyle(.switch)
             .controlSize(.regular)
-            .tint(Color.followMint)
+            .tint(Color.followSwitchOn)
             .accessibilityIdentifier("askForAssistant")
-            if let saveError { Text(saveError).foregroundStyle(.orange) }
+            if let saveError { Text(saveError).foregroundStyle(Color.followError) }
         } header: {
             Text("Do this for me")
         } footer: {
@@ -256,13 +313,13 @@ private struct MenuBarAppearanceSettings: View {
             Toggle("Show in the menu bar", isOn: $showInMenuBar)
                 .toggleStyle(.switch)
                 .controlSize(.regular)
-                .tint(Color.followMint)
+                .tint(Color.followSwitchOn)
                 .help("macOS must also allow Followthrough in System Settings → Menu Bar.")
                 .accessibilityIdentifier("showInMenuBar")
             Toggle("Show up next task", isOn: $showUpNext)
                 .toggleStyle(.switch)
                 .controlSize(.regular)
-                .tint(Color.followMint)
+                .tint(Color.followSwitchOn)
                 .disabled(!showInMenuBar)
                 .help("Show the current task or the next task in your work hours. Outside work hours, the countdown starts 90 minutes before the next task.")
                 .accessibilityIdentifier("showUpNextTask")
@@ -281,7 +338,7 @@ private struct MenuBarAppearanceSettings: View {
                     Text("Task name length")
                 }
                 .labelsHidden()
-                .tint(Color.followMint)
+                .tint(Color.followSelection)
                 .accessibilityValue("\(characterLimit) characters")
                 .accessibilityIdentifier("menuBarCharacterLimit")
             }
@@ -290,7 +347,7 @@ private struct MenuBarAppearanceSettings: View {
             Toggle("Monochrome icon", isOn: $monochrome)
                 .toggleStyle(.switch)
                 .controlSize(.regular)
-                .tint(Color.followMint)
+                .tint(Color.followSwitchOn)
                 .accessibilityIdentifier("monochromeMenuBarIcon")
         }
     }
@@ -348,10 +405,10 @@ private struct WorkHoursSettings: View {
             }
             .accessibilityIdentifier("breakLengthPicker")
             if let message = validationMessage ?? saveError {
-                Text(message).font(.callout).foregroundStyle(.orange)
+                Text(message).font(.callout).foregroundStyle(Color.followError)
             }
         } header: {
-            Text("Work hours").id("settingsTop")
+            Text("Work hours").id(store.workspace?.membership == nil && !store.sandboxMembership ? "settingsTop" : "workHours")
         }
         .onChange(of: settings) { _, current in
             let queued = store.pending.contains { $0.body["action"] == .string("update_settings") }
@@ -532,15 +589,15 @@ private struct ConflictCalendarSettings: View {
             }
             if let error {
                 Section {
-                    Text(error).foregroundStyle(.orange)
+                    Text(error).foregroundStyle(Color.followError)
                     if requiresReload {
                         Button("Reload calendars") { Task { await reloadAfterConflict() } }
-                            .buttonStyle(.plain).foregroundStyle(Color.followSettingsAccent)
+                            .buttonStyle(.plain).foregroundStyle(Color.followLink)
                     }
                 }
             }
         }
-        .formStyle(.grouped).tint(Color.followMint)
+        .formStyle(.grouped).tint(Color.followSelection)
         .navigationTitle("Conflict calendars")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -671,7 +728,7 @@ private struct CalendarSelectionLabel: View {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 22, weight: .regular))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(selected ? Color.followNavy : Color.secondary.opacity(0.55), Color.followMint)
+                .foregroundStyle(selected ? Color.followCalendarCheckLabel : Color.followSupporting, Color.followCalendarCheckFill)
                 .frame(width: 26)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
@@ -763,9 +820,9 @@ private struct TaskCalendarPicker: View {
             if status.totalCalendars == 0 {
                 Text("Connect a calendar account to choose where tasks appear.").foregroundStyle(.secondary)
             }
-            if let error { Section { Text(error).foregroundStyle(.orange) } }
+            if let error { Section { Text(error).foregroundStyle(Color.followError) } }
         }
-        .formStyle(.grouped).tint(Color.followMint)
+        .formStyle(.grouped).tint(Color.followSelection)
         .navigationTitle("Task calendar")
         .disabled(saving)
     }
@@ -798,7 +855,7 @@ private struct TaskCalendarChoiceRow: View {
                     if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                if selected { Image(systemName: "checkmark").foregroundStyle(Color.followSettingsAccent) }
+                if selected { Image(systemName: "checkmark").foregroundStyle(Color.followCalendarCheck) }
             }
             .contentShape(Rectangle()).padding(.vertical, 4)
         }
@@ -848,10 +905,10 @@ private struct DeviceCalendarAccessView: View {
                 LabeledContent("Calendar access", value: access.statusTitle)
                 if access.authorization == .notDetermined || access.authorization == .writeOnly {
                     Button("Allow calendar access") { Task { await access.request() } }
-                        .buttonStyle(.plain).foregroundStyle(Color.followSettingsAccent)
+                        .buttonStyle(.plain).foregroundStyle(Color.followLink)
                 } else if access.authorization == .denied || access.authorization == .restricted {
                     Button("Open privacy settings", systemImage: "arrow.up.right") { openPrivacySettings() }
-                        .buttonStyle(.plain).foregroundStyle(Color.followSettingsAccent)
+                        .buttonStyle(.plain).foregroundStyle(Color.followLink)
                 }
                 if let message = access.message { Text(message).font(.callout).foregroundStyle(.secondary) }
             }
@@ -1033,5 +1090,187 @@ struct NativeCalendarStatus: Decodable, Sendable, Equatable {
          "ignoreAllDayGoogle": .array(ignoreAllDayGoogle.map(JSONValue.string)),
          "ignoreAllDayIcloud": .array(ignoreAllDayIcloud.map(JSONValue.string)),
          "ignoreAllDayZoho": .array(ignoreAllDayZoho.map(JSONValue.string))]
+    }
+}
+
+// MARK: - Email forwarding
+
+struct ForwardingState: Decodable, Sendable {
+    let active: Bool
+    let address: String
+    let allowedSenders: [String]
+    let verified: [String]
+    let maxSenders: Int
+}
+
+private struct ForwardingSettings: View {
+    let store: WorkspaceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var state: ForwardingState?
+    @State private var sender = ""
+    @State private var code = ""
+    @State private var verifying: String?
+    @State private var removing: String?
+    @State private var busy = false
+    @State private var copied = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let state {
+                    if !state.active {
+                        Section {
+                            Label("Forwarding is paused", systemImage: "pause.circle")
+                            Text("Your settings are saved. Emails sent while paused won’t become tasks, even after you upgrade.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !state.address.isEmpty {
+                        Section {
+                            ViewThatFits(in: .horizontal) {
+                                Text(verbatim: state.address).fixedSize()
+                                VStack(alignment: .leading, spacing: 2) {
+                                    let parts = state.address.split(separator: "@", maxSplits: 1)
+                                    Text(verbatim: String(parts[0]))
+                                    if parts.count == 2 { Text(verbatim: "@" + parts[1]) }
+                                }
+                            }
+                            .font(.callout.monospaced())
+                            .textSelection(.enabled)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(state.address)
+                            .accessibilityIdentifier("forwardingAddress")
+                            Button {
+                                #if os(iOS)
+                                UIPasteboard.general.string = state.address
+                                #else
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(state.address, forType: .string)
+                                #endif
+                                copied = true
+                            } label: {
+                                Label(copied ? "Address copied" : "Copy address", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            }
+                        } header: { Text("Forwarding address") }
+                        footer: {
+                            if state.active {
+                                Text(state.allowedSenders.isEmpty
+                                     ? "Choose the email you’ll forward from. Each sender can belong to one account."
+                                     : "Forward from an approved sender. That email address tells Followthrough which account gets the tasks.")
+                            }
+                        }
+                    }
+                    if !state.allowedSenders.isEmpty {
+                        Section("Approved senders") {
+                            ForEach(state.allowedSenders, id: \.self) { address in
+                                HStack {
+                                    Text(address)
+                                    Spacer()
+                                    Button("Remove", role: .destructive) { removing = address }
+                                        .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
+                    if state.active && state.allowedSenders.count < state.maxSenders {
+                        addSender(state)
+                    }
+                } else if error == nil {
+                    ProgressView("Checking email forwarding…")
+                }
+                if let error {
+                    Section {
+                        Text(error).foregroundStyle(Color.followError)
+                        if state == nil { Button("Try again") { request() } }
+                    }
+                }
+                if busy && state != nil { ProgressView() }
+            }
+            .formStyle(.grouped)
+            .disabled(busy)
+            .navigationTitle("Email forwarding")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .confirmationDialog("Remove this sender?", isPresented: Binding(
+                get: { removing != nil }, set: { if !$0 { removing = nil } }
+            ), presenting: removing) { address in
+                Button("Remove sender", role: .destructive) { request("remove", address) }
+            } message: { address in Text("Email from \(address) will stop creating tasks.") }
+        }
+        .tint(.followLink)
+        #if os(macOS)
+        .frame(minWidth: 480, idealWidth: 510, minHeight: 460, idealHeight: 540)
+        #endif
+        .task { await update() }
+    }
+
+    @ViewBuilder private func addSender(_ state: ForwardingState) -> some View {
+        if let verifying {
+            Section {
+                Text("Enter the six-digit code sent to \(verifying). It expires in 10 minutes.")
+                TextField("Verification code", text: $code)
+                    .textContentType(.oneTimeCode)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                Button("Verify sender") { request("verify", verifying) }
+                    .buttonStyle(FollowthroughActionButtonStyle())
+                    .disabled(code.count != 6)
+                Button("Resend code") { request("send-code", verifying) }
+                Button("Use a different email") { self.verifying = nil; code = ""; error = nil }
+            } header: { Text("Verify email") }
+        } else {
+            if !state.verified.isEmpty {
+                Section {
+                    ForEach(state.verified, id: \.self) { address in
+                        Button { request("enable", address) } label: {
+                            Label("Use \(address)", systemImage: "envelope.badge")
+                        }.accessibilityIdentifier("enableVerifiedSender")
+                    }
+                } header: { Text("Verified sign-in email") }
+                footer: { Text("Only approved senders can add tasks.") }
+            }
+            Section {
+                TextField("you@example.com", text: $sender)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .textContentType(.emailAddress)
+                    #endif
+                Button("Send verification code") { request("send-code", sender) }
+                    .buttonStyle(FollowthroughActionButtonStyle())
+                    .disabled(!sender.contains("@"))
+            } header: { Text(state.verified.isEmpty ? "Add a sender" : "Use another address") }
+            footer: { Text("Each sender can be linked to one Followthrough account.") }
+        }
+    }
+
+    private func request(_ action: String? = nil, _ address: String = "") {
+        Task { await update(action, address) }
+    }
+
+    @MainActor private func update(_ action: String? = nil, _ address: String = "") async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        let account = store.watchWorkspaceID
+        do {
+            let response = try await store.forwardingSettings(action, sender: address, code: code)
+            guard !Task.isCancelled, account == store.watchWorkspaceID else { return }
+            state = response
+            code = ""
+            verifying = action == "send-code" ? address : nil
+            if action != nil && action != "send-code" {
+                sender = ""
+                await store.sync(afterExternalChange: true)
+            }
+        } catch { self.error = error.localizedDescription }
     }
 }

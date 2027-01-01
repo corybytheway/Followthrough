@@ -1,13 +1,11 @@
 // Created by Cory McCabe
 import Link from 'next/link';
 import { BrandMark } from '@/components/brand-mark';
-import { requireChatGPTUser } from '../chatgpt-auth';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { alternates: { canonical: '/privacy' } };
 
 export default async function PrivacyPage() {
-  await requireChatGPTUser('/privacy');
   return (
     <main className="app-shell">
       <header className="app-header">
@@ -17,7 +15,15 @@ export default async function PrivacyPage() {
         </Link>
       </header>
       <article className="settings-card beta-data-notice">
-        <h1>Beta data & privacy</h1>
+        <h1>Data & privacy</h1>
+        <h2 id="ai">What we share with OpenAI</h2>
+        <p>
+          To draft tasks, steps, estimates and suggestions, Followthrough may
+          send OpenAI your request, task notes, related tasks and projects,
+          dates, time zone and scheduling details. This can include text
+          extracted from items you share and the subject and body of emails
+          you forward. See the <a href="/terms#ai">AI planning terms</a>.
+        </p>
         <p>
           Optional task suggestions use your task completion history, checklist
           progress, and user changes that move a start date later to recognize
@@ -27,23 +33,18 @@ export default async function PrivacyPage() {
           account and can be reset in Settings.
         </p>
         <p>
-          If you explicitly enable Gmail suggestions, Followthrough requests
-          read-only Gmail access for your connected Google account. It reviews
-          seven days of Inbox conversations, excluding Promotions, Social, Spam
-          and Trash, and recent sent replies in those conversations. Selected
-          plain-text email content is sent to OpenAI to identify clear actions.
-          Attachments and remote content are excluded. Full email bodies are not
-          stored in tasks or calendar descriptions. Minimal evidence and
-          proposed tasks are encrypted; unreviewed suggestions expire after
-          thirty days and content-free dismissal identifiers after ninety days.
-          Turning off Gmail suggestions stops reading and removes pending email
-          suggestions. Tasks you already accepted remain part of your workspace.
+          Email forwarding works without access to your mailbox. When enabled,
+          Resend receives messages sent to your capture address. For approved
+          senders, the subject and message become task input. Resend can deliver
+          a confirmation to the sender.
+          Followthrough no longer reviews inboxes. Tasks you previously accepted
+          stay in your workspace until you delete them.
         </p>
         <p>
           Followthrough’s use and transfer of information received from Google
-          APIs adheres to the Google API Services User Data Policy, including
-          its Limited Use requirements. OpenAI requests use store: false. This
-          disables response application-state storage; it does not establish
+          APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including
+          its Limited Use requirements. We do not sell Google data or use it for advertising or to train generalized AI models. OpenAI requests use <code>store: false</code>. This
+          disables response application-state storage. It does not establish
           Zero Data Retention. OpenAI may retain content in abuse-monitoring
           logs according to your organization’s applicable controls and
           policies.{' '}
@@ -64,21 +65,15 @@ export default async function PrivacyPage() {
           including your primary calendar. Optional
           iCloud and Zoho calendar credentials are also stored encrypted and
           used to read the calendars you select. Background planning can run
-          while the site is closed.
+          while the site is closed. You can disconnect in Settings or revoke
+          access in <a href="https://myaccount.google.com/connections">Google Account connections</a>.
         </p>
         <p>
-          When you connect Basecamp, Followthrough stores encrypted access and
-          refresh tokens. It reads your projects and the cards you select,
-          sends the details you review, and checks linked cards for completion
-          in the background. Original input is optional. Disconnecting removes
-          the credentials and links from Followthrough. Cards and their contents
-          remain in Basecamp.
-        </p>
-        <p>
-          When AI planning is available, Followthrough sends your original
-          request, relevant project names and descriptions, local date, and time
-          zone to OpenAI to draft task titles and steps. These requests use the
-          API setting <code>store: false</code>.
+          When you connect Basecamp, Followthrough stores your credentials
+          encrypted. It reads your projects and Card Tables, sends the task
+          details you review, and checks linked cards for completion in the
+          background. Original input is optional. Disconnecting removes your
+          credentials and links from Followthrough. Cards stay in Basecamp.
         </p>
         <p>
           You can export your workspace as JSON in Settings. Beta invitees can

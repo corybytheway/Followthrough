@@ -3,6 +3,7 @@ import { requireOwner, jsonBody, fail } from '@/lib/http';
 import { object, text, InputError } from '@/lib/validation';
 import {
   readCalendar,
+  retireMailGrants,
   saveCalendar,
   calendarStatus,
   withCalendarLock,
@@ -20,7 +21,7 @@ import { zohoCalendars, zohoServer } from '@/lib/zoho-calendar';
 import { randomToken, hash, pkceChallenge } from '@/lib/calendar-security';
 import { readWorkspace, saveCalendarAvailability } from '@/lib/store';
 import { syncCalendars } from '@/lib/calendar-sync';
-import { calendarSelectionMatches, connectedGoogleAccounts, normalizeGoogleAccounts, projectLegacyGoogleAccount, googleOutputAccount, MAX_GOOGLE_ACCOUNTS } from '@/lib/calendar-model';
+import { includesMailScope, calendarSelectionMatches, connectedGoogleAccounts, normalizeGoogleAccounts, projectLegacyGoogleAccount, googleOutputAccount, MAX_GOOGLE_ACCOUNTS } from '@/lib/calendar-model';
 import {
   readSuggestions,
   saveSuggestions,
@@ -54,6 +55,12 @@ export async function POST(request: Request) {
     const result = await withCalendarLock(owner, async () => {
       const { connection, credentials } = await readCalendar(owner);
       normalizeGoogleAccounts(connection, credentials);
+      if ((input.action === 'connect_google' || input.action === 'disconnect_google') &&
+          Object.values(credentials.googleAccounts || {}).some(secret => includesMailScope(secret.scopes))) {
+        await retireMailGrants(owner, connection, credentials);
+        if (connection.mailGrantsRetired === false)
+          throw new InputError('Google is still removing the previous authorization. Please try again shortly.');
+      }
       let authorizationUrl: string | undefined;
       switch (input.action) {
         case 'configure_google': {
@@ -61,7 +68,7 @@ export async function POST(request: Request) {
             throw new InputError(
               'Followthrough manages the Google application for this account.',
             );
-          if (connectedGoogleAccounts(connection, credentials).length)
+          if (connection.googleAccounts!.length)
             throw new InputError(
               'Disconnect Google before replacing its app configuration.',
             );
@@ -112,7 +119,6 @@ export async function POST(request: Request) {
             scope: GOOGLE_SCOPES.join(' '),
             access_type: 'offline',
             prompt: 'select_account consent',
-            include_granted_scopes: 'true',
             ...(target ? { login_hint: target.email } : {}),
             state,
             code_challenge: await pkceChallenge(verifier),
@@ -296,9 +302,9 @@ export async function POST(request: Request) {
             throw new InputError(
               'Finish syncing the previous calendar move before choosing another destination.',
             );
-          const googleAccount = provider === 'google' ? connection.googleAccounts!.find((account) => account.id === (input.accountId ?? connection.outputGoogleAccountId ?? connection.googleAccounts![0]?.id)) : undefined;
+          const googleAccount = provider === 'google' ? connectedGoogleAccounts(connection, credentials).find((account) => account.id === (input.accountId ?? connection.outputGoogleAccountId ?? connection.googleAccounts![0]?.id)) : undefined;
           const id = provider === 'google' ? googleAccount?.calendars.find((calendar) => calendar.primary)?.id : text(input.calendarId, 'Task calendar', 2000, true);
-          if (provider === 'google' && (!googleAccount || !credentials.googleAccounts?.[googleAccount.id]?.refreshToken || !id))
+          if (provider === 'google' && (!googleAccount || !id))
             throw new InputError('Choose a connected Google account.');
           if (
             provider === 'icloud' &&

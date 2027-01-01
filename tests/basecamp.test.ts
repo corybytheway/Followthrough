@@ -78,6 +78,7 @@ function fixture(t: TestContext) {
     './capture-status': captureStatus,
     './task-prerequisites': prerequisites,
     './bounded-workers': workers,
+    './membership-mode': { membershipMode: async () => null },
     './calendar-store': {
       calendarFlags: async () => ({}),
       calendarConfig: () => env,

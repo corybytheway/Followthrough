@@ -9,8 +9,10 @@ import ServiceManagement
 @main struct FollowthroughApp: App {
     @State private var store = WorkspaceStore.shared
     init() {
+        WorkspaceStore.shared.purchases.listen(WorkspaceStore.shared)
         #if os(iOS)
         _ = PhoneWatchCaptureRelay.shared
+        OpenStandardCaptureIntent.openCapture = { WorkspaceStore.shared.focusCapture() }
         #endif
     }
     #if os(iOS)
@@ -26,6 +28,15 @@ import ServiceManagement
             WorkspaceWindowContent(store: store)
                 .frame(minHeight: 480)
                 .environment(captureShortcut)
+                #if DEBUG
+                .toolbar {
+                    if store.isMembershipPreview {
+                        ToolbarItem(placement: .primaryAction) {
+                            MacMembershipPreviewBar(store: store, menuBar: menuBarCapture)
+                        }
+                    }
+                }
+                #endif
                 .background { MacCaptureShortcutHost(store: store, shortcut: captureShortcut, menuBar: menuBarCapture) }
         }
         .defaultSize(width: 1280, height: 700)
@@ -82,11 +93,24 @@ import ServiceManagement
 private struct WorkspaceWindowContent: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.scenePhase) private var phase
+    #if DEBUG && os(macOS)
+    @State private var openedPreview = false
+    #endif
 
     var body: some View {
         let watching = phase == .active ? store.liveWorkspaceID : nil
         RootView(store: store)
-            .tint(.followAccent)
+            .tint(.followLink)
+            .modifier(MembershipPresentation(store: store))
+            #if DEBUG && os(macOS)
+            // The sample workspace can load before the main window becomes active.
+            .onChange(of: store.isMembershipPreview && phase == .active && store.weeklyCapturesUsedUp,
+                      initial: true) { _, ready in
+                guard ready, !openedPreview else { return }
+                openedPreview = true
+                store.presentProOffer(.capture)
+            }
+            #endif
             .onOpenURL { store.open($0) }
             .task(id: watching) {
                 if let watching { await store.observeWorkspaceChanges(in: watching) }
@@ -206,7 +230,7 @@ struct ConnectionView: View {
                     Button("Connect to development server") { store.connect() }.disabled(store.authorizing)
                 }
                 #endif
-                if let error = store.error { Text(error).font(.callout).foregroundStyle(.red).accessibilityIdentifier("connectionError") }
+                if let error = store.error { Text(error).font(.callout).foregroundStyle(Color.followError).accessibilityIdentifier("connectionError") }
             }.padding(36).frame(maxWidth:500).frame(maxWidth:.infinity)
         }
         .defaultScrollAnchor(.center, for: .alignment)
@@ -217,42 +241,53 @@ struct ConnectionView: View {
 #if os(macOS)
 struct SidebarView: View {
     @Bindable var store: WorkspaceStore
+    @FocusState private var sidebarFocused: Bool
     private let sections = [
         ("today", "Today", Image(.followthroughMark)),
         ("tasks", "Tasks", Image(systemName: "checklist")),
         ("projects", "Projects", Image(systemName: "folder"))
     ]
 
-    // The list owns focus, keyboard navigation and selection drawing. Keep the
-    // buttons so clicking the current destination can still scroll it to the top.
-    private var selection: Binding<String?> {
-        Binding {
-            let section = store.selectedSection
-            if store.workspace?.project(section) != nil { return "projects" }
-            return sections.contains { $0.0 == section } ? section : nil
-        } set: { section in
-            if let section, store.selectedSection != section {
-                store.selectSection(section)
-            }
-        }
+    private var selectedSection: String {
+        let section = store.selectedSection
+        return store.workspace?.project(section) == nil ? section : "projects"
     }
 
     var body: some View {
-        List(selection: selection) {
+        // Draw the highlight here so keyboard focus preserves the navigation blue.
+        List {
             ForEach(sections, id: \.0) { section in
-                Button { store.selectSection(section.0) } label: {
+                let selected = selectedSection == section.0
+                Button {
+                    sidebarFocused = true
+                    store.selectSection(section.0)
+                } label: {
                     Label { Text(section.1) } icon: {
-                        section.2.foregroundStyle(Color.followAccent)
+                        section.2.foregroundStyle(selected ? Color.followSelection : Color.followSupporting)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .tag(section.0)
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.followSelection.opacity(selected ? 0.14 : 0))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 1)
+                )
+                .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("sidebar_\(section.0)")
             }
         }
         .listStyle(.sidebar)
+        .focused($sidebarFocused)
+        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            guard let index = sections.firstIndex(where: { $0.0 == selectedSection }) else { return .ignored }
+            let next = index + (key.key == .upArrow ? -1 : 1)
+            guard sections.indices.contains(next) else { return .handled }
+            store.selectSection(sections[next].0)
+            return .handled
+        }
         .safeAreaInset(edge: .bottom, alignment: .leading) {
             HStack {
                 SidebarSettingsButton(selected: store.selectedSection == "settings") { store.selectSection("settings") }
@@ -274,9 +309,9 @@ private struct MacFloatingTaskAction: View {
             Button { store.focusCapture() } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Color.followNavy)
+                    .foregroundStyle(Color.followActionLabel)
                     .frame(width: 44, height: 44)
-                    .background(Color.followMint, in: Circle())
+                    .background(Color.followActionFill, in: Circle())
                     .shadow(color: .black.opacity(0.30), radius: 16, x: 0, y: 4)
                     .contentShape(Circle())
             }
@@ -391,13 +426,13 @@ struct WorkspaceSaveStatus: View {
         ZStack {
             Color.clear.accessibilityHidden(true).allowsHitTesting(false)
             if saving {
-                ProgressView().controlSize(.small).tint(Color.followAccent)
+                ProgressView().controlSize(.small).tint(Color.followSupporting)
                     .accessibilityLabel("Saving changes")
                     .accessibilityIdentifier("workspaceSavingProgress")
             } else if needsAttention {
                 Button { showingDetails = true } label: {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.body).foregroundStyle(Color.orange)
+                        .font(.body).foregroundStyle(Color.followWarning)
                         .frame(width: statusSize, height: statusSize).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -475,7 +510,7 @@ private struct WorkspaceSaveDetails: View {
             }
         }
         .buttonStyle(.plain)
-        .tint(Color.followAccent)
+        .tint(Color.followLink)
         .padding(20)
         .frame(idealWidth: 300, maxWidth: 320, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -523,6 +558,7 @@ private struct TaskSyncConflictView: View {
                         Toggle("Use saved change", isOn: Binding(get: { selectedFields.contains(key) }, set: { enabled in
                             if enabled { selectedFields.insert(key) } else { selectedFields.remove(key) }
                         }))
+                        .tint(.followSwitchOn)
                         .accessibilityIdentifier("resolveField_" + key)
                         LabeledContent("Current", value: display(TaskEditReconciliation.fields(conflict.latest)[key] ?? .null, key: key))
                         LabeledContent("Saved", value: display(conflict.patch[key] ?? .null, key: key))
@@ -557,7 +593,7 @@ private struct TaskSyncConflictView: View {
             } message: { Text("Only this saved edit will be removed. Your other saved changes are kept.") }
         }
         .buttonStyle(.automatic)
-        .tint(.followAccent)
+        .tint(.followLink)
         #if os(macOS)
         .frame(width: 620, height: 620)
         #endif
@@ -570,9 +606,9 @@ private struct TaskSyncConflictView: View {
                 .renderingMode(.original)
                 .symbolRenderingMode(.palette)
                 .fontWeight(.semibold)
-                .foregroundStyle(Color.followPrimaryText)
+                .foregroundStyle(Color.followActionLabel)
         }
-        .tint(.followPrimaryFill)
+        .tint(.followActionFill)
         .disabled(selectedFields.isEmpty || store.syncing)
         .keyboardShortcut(.defaultAction)
         .accessibilityLabel("Apply selected changes")
@@ -833,6 +869,12 @@ struct TodayTasks: View {
     var body: some View {
         VStack(alignment:.leading,spacing:24) {
             InlineCaptureCard(store: store)
+            if let membership = workspace.membership, let owner = store.watchWorkspaceID, let end = membership.trialEnd {
+                MembershipNotice(store: store, membership: membership, owner: owner, end: end)
+                    .id(owner + (membership.trialEndsAt ?? ""))
+                    .blur(radius: store.captureFocused ? 8 : 0)
+                    .disabled(store.captureFocused).accessibilityHidden(store.captureFocused)
+            }
             TaskSuggestionsView(store: store)
                 .task(id: store.selectedSection == "today" ? workspace.revision : nil) {
                     guard store.selectedSection == "today" else { return }
@@ -862,7 +904,7 @@ struct TodayTaskList: View {
                 if !workspace.todayTasks.isEmpty { Text("\(workspace.todayTasks.count) tasks").font(.system(size:13)).foregroundStyle(.secondary).fixedSize() }
             }
             if workspace.todayTasks.isEmpty {
-                Button("View all tasks →") { store.selectedSection = "tasks" }.buttonStyle(.plain).foregroundStyle(Color.followAccent)
+                Button("View all tasks →") { store.selectedSection = "tasks" }.buttonStyle(.plain).foregroundStyle(Color.followLink)
             } else {
                 VStack(spacing:0) { ForEach(workspace.todayTasks) { task in
                     TaskRow(
@@ -903,7 +945,7 @@ struct TaskRow: View {
                 Image(systemName: completed ? "checkmark.circle.fill" : unavailable ? "circle.fill" : "circle")
                     .font(.system(size:22))
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(completed ? Color.followNavy : Color.secondary, Color.followMint)
+                    .foregroundStyle(completed ? Color.followActionLabel : Color.followSupporting, Color.followActionFill)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                     .frame(width:24,height:24)
                     .frame(width:44,height:44,alignment:.top)
@@ -934,7 +976,7 @@ struct TaskRow: View {
                             Label {
                                 Text(warning.message).foregroundStyle(unavailable ? Color.secondary : Color.primary)
                             } icon: {
-                                Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(unavailable ? Color.secondary : Color.orange)
+                                Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(unavailable ? Color.secondary : Color.followWarning)
                             }
                             .font(.system(size:12))
                             .multilineTextAlignment(.leading)
@@ -954,7 +996,7 @@ struct TaskRow: View {
                             #endif
                     }
                     .buttonStyle(.borderless)
-                    .tint(.followAccent)
+                    .tint(.followLink)
                     .accessibilityIdentifier("splitForDeadline_\(task.id)")
                 }
             }
@@ -1023,7 +1065,7 @@ private struct TaskRowStatus: View {
                 if unavailable { TaskMetadataSeparator() }
                 Text("\(priority.title) priority")
                     .fontWeight(.bold)
-                    .foregroundStyle(unavailable ? Color.secondary : priority == .top ? Color.red : Color(hex: "#ffae00"))
+                    .foregroundStyle(unavailable ? Color.secondary : priority == .top ? Color.followError : Color.followWarning)
             }
         }
     }
@@ -1050,7 +1092,7 @@ private struct TaskDeadlineText: View {
             else if deadline.dayOffset == 1 { Text("Due tomorrow") }
             else { Text("Due \(deadline.date, format: dateFormat)") }
         }
-        .foregroundStyle(overdue ? Color.red : Color.secondary)
+        .foregroundStyle(overdue ? Color.followError : Color.secondary)
     }
 }
 private struct SearchHighlightedText: View {
@@ -1065,7 +1107,7 @@ private struct SearchHighlightedText: View {
         var result = AttributedString(value)
         for match in TaskSearch.ranges(in: value, query: query) {
             if let range = Range(match, in: result) {
-                result[range].backgroundColor = Color.followAccent.opacity(0.24)
+                result[range].backgroundColor = Color.followSelection.opacity(0.19)
                 result[range].foregroundColor = muted ? Color.secondary : Color.primary
             }
         }
@@ -1120,7 +1162,7 @@ struct DaySchedule: View {
     }
     private func barColor(for row: ScheduleRow) -> Color {
         guard let task = row.task else { return Color.secondary.opacity(0.4) }
-        return workspace.project(task.projectId).map { Color(hex: $0.color) } ?? .followAccent
+        return workspace.project(task.projectId).map { Color(hex: $0.color) } ?? .followSupporting
     }
     private func scheduleRows() -> [ScheduleRow] {
         let today = workspace.day(.now)
@@ -1161,9 +1203,9 @@ private struct TaskFilterIcon: View {
     var body: some View {
         Image(systemName: "line.3.horizontal.decrease")
             .font(.system(size: symbolSize, weight: .medium))
-            .foregroundStyle(active ? Color.followNavy : Color.primary)
+            .foregroundStyle(active ? Color.followSelection : Color.primary)
             .frame(width: circleSize, height: circleSize)
-            .background(active ? Color.followMint : .clear, in: Circle())
+            .background(active ? Color.followSelectionSurface : .clear, in: Circle())
     }
 }
 
@@ -1301,7 +1343,7 @@ private struct ProjectTaskSettingsMenu: View {
             Label("Project settings", systemImage: "slider.horizontal.3")
         }
         .menuIndicator(.hidden)
-        .tint(.primary)
+        .tint(.followSupporting)
         .help("Project settings")
         .accessibilityIdentifier("projectSettings")
     }
@@ -1330,7 +1372,7 @@ private struct TaskListFilterMenu: View {
             TaskFilterIcon(active: projectIsFiltered)
         }
         .menuIndicator(.hidden)
-        .tint(projectIsFiltered ? .followNavy : .primary)
+        .tint(projectIsFiltered ? .followSelection : .followSupporting)
         .accessibilityLabel(projectIsFiltered ? "Filter tasks, project filter active" : "Filter tasks")
         .accessibilityIdentifier("tasksFilter")
     }
@@ -1409,6 +1451,7 @@ struct ProjectsView: View {
             if toolbarActive {
                 ToolbarItem(placement: .primaryAction) {
                     Button("New project", systemImage: "plus") { adding = true }
+                        .tint(.followLink)
                         .help("New project")
                         .accessibilityIdentifier("newProject")
                 }
@@ -1423,7 +1466,7 @@ struct ProjectsView: View {
                         }
                     }
                     .labelStyle(.iconOnly)
-                    .tint(.primary)
+                    .tint(.followSupporting)
                     .help(layout == .grid ? Text("Switch to list view") : Text("Switch to grid view"))
                     .accessibilityValue(layout == .grid ? Text("Grid") : Text("List"))
                     .accessibilityHint(layout == .grid ? Text("Switches to list view") : Text("Switches to grid view"))
@@ -1641,10 +1684,10 @@ private struct ProjectColorPalette: View {
                     HStack {
                         Spacer()
                         Button { showingCustomColor = false } label: {
-                            Text("Done").foregroundStyle(Color.followPrimaryText)
+                            Text("Done").foregroundStyle(Color.followActionLabel)
                         }
                             .buttonStyle(.borderedProminent)
-                            .tint(.followPrimaryFill)
+                            .tint(.followActionFill)
                             .controlSize(.large)
                             .accessibilityIdentifier("doneProjectColorPicker")
                     }
@@ -1946,11 +1989,11 @@ private struct ProjectKeywordsEditor: View {
                     Button(action: onAdd) {
                         Image(systemName: "plus.circle").frame(minWidth: 44, minHeight: 44)
                     }
-                    .buttonStyle(.plain).tint(.primary).disabled(!canAdd)
+                    .buttonStyle(.plain).foregroundStyle(canAdd ? Color.followLink : Color.secondary).disabled(!canAdd)
                     .accessibilityLabel("Add keyword")
                     .accessibilityIdentifier("projectKeywordAdd")
                 }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error { Text(error).foregroundStyle(Color.followError) }
             } header: {
                 Text("Keywords")
             } footer: {
@@ -1962,7 +2005,7 @@ private struct ProjectKeywordsEditor: View {
                         Button { onSuggestion(suggestion) } label: {
                             Label(suggestion, systemImage: "plus.circle").frame(minHeight: 44)
                         }
-                        .buttonStyle(.plain).tint(.primary)
+                        .buttonStyle(.plain).tint(.followLink)
                         .disabled(ProjectKeywords.unique(keywords.map(\.text) + [input]).count >= 20)
                         .accessibilityLabel("Add suggested keyword \(suggestion)")
                     }
@@ -2013,6 +2056,7 @@ enum MenuBarIconAppearance {
 
 struct MenuBarContent: View {
     @Bindable var store: WorkspaceStore
+    @State private var limitedTaskID: String?
     let menuBar: MacMenuBarCapture
     let openMainWindow: () -> Void
     @Environment(\.openURL) private var openURL
@@ -2057,17 +2101,23 @@ struct MenuBarContent: View {
                     .font(.headline)
                     .accessibilityIdentifier("menuBarEmptyState")
             }
-            if let handoffError { Text(handoffError).font(.callout).foregroundStyle(.red) }
+            if let nextTask, limitedTaskID == nextTask.id, store.workspace?.membership?.status == "free" {
+                HandoffLimit { openOffer(.handoff) }
+            } else if let handoffError { Text(handoffError).font(.callout).foregroundStyle(Color.followError) }
             if let handoffNotice { Text(handoffNotice).font(.callout).foregroundStyle(.secondary) }
             Divider()
-            if store.selectedTask != nil, let receipt = store.captureReceipt {
+            if store.selectedTask != nil || store.captureReceipt?.basicTaskSaved == true && store.weeklyCapturesUsedUp,
+               let receipt = store.captureReceipt {
                 MenuBarCaptureReceipt(receipt: receipt, connected: store.connected,
                                       onDone: { store.finishCapture() },
                                       onRetry: { if store.connected { store.retry() } else { store.connect() } },
                                       onEdit: store.editBlockedCapture)
             } else {
-                MenuBarCaptureComposer(text: $store.captureText, submitting: submitting,
+                MenuBarCaptureComposer(text: $store.captureText, submitting: submitting, basic: store.weeklyCapturesUsedUp,
                                        error: captureError, focusRequestID: menuBar.focusRequestID, onSubmit: submitCapture)
+            }
+            if store.weeklyCapturesUsedUp, let usage = store.workspace?.membership?.freeUsage?.aiCapturesThisWeek {
+                MacCaptureLimit(allowance: usage) { openOffer(.capture) }
             }
         }
         .padding(12)
@@ -2077,12 +2127,19 @@ struct MenuBarContent: View {
             assistantChoiceTask = nil
             preparedHandoff = nil
             handoffError = nil
+            limitedTaskID = nil
             handoffNotice = nil
         }
+        .onChange(of: store.workspace?.membership?.freeUsage?.handoffsToday.used) { limitedTaskID = nil }
         .onChange(of: store.captureReceipt?.phase) { _, _ in followCaptureProgress() }
         .onChange(of: store.captureText) { captureError = nil }
         .onAppear(perform: followCaptureProgress)
         .task { await store.refreshWorkspaceIfDue() }
+    }
+
+    private func openOffer(_ reason: ProOfferReason) {
+        showMainWindow()
+        store.presentProOffer(reason)
     }
 
     private func followCaptureProgress() {
@@ -2092,6 +2149,7 @@ struct MenuBarContent: View {
             return
         }
         switch receipt.phase {
+        case .saved where store.weeklyCapturesUsedUp && receipt.basicTaskSaved: submittedCaptureID = nil
         case .saved, .needsAttention: showCaptureResult()
         case .queued(let message): if message != nil || !store.connected { showCaptureResult() }
         case .sending: break
@@ -2138,6 +2196,7 @@ struct MenuBarContent: View {
         // The next task can change while the server or the chooser is open.
         guard !openingHandoff, task.isSameVersion(as: nextTask) else { return }
         handoffError = nil
+        limitedTaskID = nil
         handoffNotice = nil
         if assistant == nil && store.askForAssistant {
             assistantChoiceTask = task
@@ -2159,7 +2218,9 @@ struct MenuBarContent: View {
                 } else { openPreparedHandoff(handoff) }
             } catch {
                 openingHandoff = false
-                if task.isSameVersion(as: nextTask) { handoffError = error.localizedDescription }
+                guard task.isSameVersion(as: nextTask) else { return }
+                if store.isDailyHandoffLimit(error) { limitedTaskID = task.id }
+                else { handoffError = error.localizedDescription }
             }
         }
     }
@@ -2205,8 +2266,13 @@ private struct MenuBarCaptureReceipt: View {
                     Text("Adding to your plan…")
                 }
             case .saved(let tasks):
-                Label(tasks.count == 1 ? "1 task added" : "\(tasks.count) tasks added", systemImage: "checkmark.circle.fill")
-                    .fontWeight(.semibold)
+                if receipt.basicTaskSaved {
+                    Text("Saved as a basic task").fontWeight(.semibold)
+                    Text(receipt.source).lineLimit(3).foregroundStyle(.secondary)
+                } else {
+                    Label(tasks.count == 1 ? "1 task added" : "\(tasks.count) tasks added", systemImage: "checkmark.circle.fill")
+                        .fontWeight(.semibold)
+                }
                 Button("Add another", action: onDone)
                     .accessibilityIdentifier("menuBarCaptureAnother")
             case .queued(let message):
@@ -2238,6 +2304,7 @@ private struct MenuBarCaptureReceipt: View {
 private struct MenuBarCaptureComposer: View {
     @Binding var text: String
     let submitting: Bool
+    let basic: Bool
     let error: String?
     let focusRequestID: Int
     let onSubmit: () -> Void
@@ -2275,25 +2342,30 @@ private struct MenuBarCaptureComposer: View {
                     .accessibilityLabel("New task")
                     .accessibilityHint("Describe a task, or several, in a single prompt. Rambling and details encouraged. Press Return to add; Shift-Return starts a new line.")
                     .accessibilityIdentifier("menuBarCaptureInput")
-                Button(action: onSubmit) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 20, height: 20)
+                Group {
+                    if basic {
+                        Button("Save basic task", action: onSubmit)
+                            .buttonStyle(.borderedProminent).tint(.followActionFill).foregroundStyle(Color.followActionLabel)
+                    } else {
+                        Button(action: onSubmit) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.borderedProminent).tint(.followActionFill)
+                        .foregroundStyle(Color.followActionLabel).buttonBorderShape(.circle)
+                        .accessibilityLabel("Add to plan")
+                    }
                 }
-                .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .tint(.followMint)
-                .foregroundStyle(Color.followNavy)
-                .buttonBorderShape(.circle)
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .keyboardShortcut(.return, modifiers: .command)
-                .help("Add to plan (Return)")
-                .accessibilityLabel("Add to plan")
+                .help(basic ? "Save basic task (Return)" : "Add to plan (Return)")
                 .accessibilityIdentifier("menuBarCaptureSubmit")
             }
             .padding(8)
             .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            if let error { Text(error).font(.callout).foregroundStyle(.red) }
+            if let error { Text(error).font(.callout).foregroundStyle(Color.followError) }
         }
     }
 }
@@ -2371,7 +2443,7 @@ private struct MenuBarTaskActions: View {
                 }.frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .tint(.followViolet)
+            .tint(.followActionFill).foregroundStyle(Color.followActionLabel)
             .disabled(openingHandoff || completed)
             .accessibilityIdentifier("menuBarHandoff")
         }

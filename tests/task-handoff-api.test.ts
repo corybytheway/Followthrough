@@ -1,4 +1,6 @@
 // Created by Cory McCabe
+import * as nativeStore from '../lib/native-store';
+import * as membershipMode from '../lib/membership-mode';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -93,6 +95,7 @@ function fixture() {
     './model': model,
     './calendar-store': calendar,
     './openai-connection': { hasOpenAIConnection: async () => false },
+    './membership-mode': membershipMode,
     './capture-status': captureStatus,
     './email-connection': { emailCaptureStatus: async () => false },
     './scheduler': scheduler,
@@ -145,6 +148,7 @@ function fixture() {
   );
   type Route = { POST(request: Request): Promise<Response> };
   const dependencies = {
+    '@/lib/native-store': nativeStore,
     '@/lib/http': {
       requireOwner: async (request: Request) => {
         if (request.headers.get('authorization') === 'Bearer other-owner')

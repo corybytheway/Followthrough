@@ -1,9 +1,12 @@
 // Created by Cory McCabe
+import { nativeStoreRoute } from '@/lib/native-store';
 import { requireOwner, jsonBody, fail } from '@/lib/http';
 import { object, text, InputError } from '@/lib/validation';
 import { readWorkspace } from '@/lib/store';
 import { createTaskHandoff, resolveHandoffAssistant } from '@/lib/task-handoff';
-export async function POST(request: Request) {
+export const POST = nativeStoreRoute(handlePOST);
+
+async function handlePOST(request: Request) {
   try {
     const owner = await requireOwner(request, true),
       input = object(await jsonBody(request));

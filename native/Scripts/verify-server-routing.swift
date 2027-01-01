@@ -18,7 +18,7 @@ import Foundation
             try expect("Canonical website for \(server)", api.baseURL.absoluteString == live)
             try expect("Sign-in uses current website", api.url(for: "native/connect").absoluteString == live + "/native/connect")
             try expect("Settings uses current website", api.url(for: "settings").absoluteString == live + "/settings")
-            for path in ["api/native/session", "api/native/workspace", "api/native/inbox", "api/native/calendars", "api/native/suggestions"] {
+            for path in ["api/native/session", "api/native/workspace", "api/native/inbox", "api/native/calendars", "api/native/email-forwarding", "api/native/suggestions"] {
                 try expect("Native route retains authenticated relay: \(path)", api.url(for: path).absoluteString == relay + "/" + path)
             }
         }

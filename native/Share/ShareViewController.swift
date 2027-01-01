@@ -297,6 +297,14 @@ private struct PhotoSuggestionWorkspace: Decodable {
     }
 }
 
+private extension View {
+    func followShareConfirmation() -> some View {
+        buttonStyle(.borderedProminent)
+            .tint(.followActionFill)
+            .foregroundStyle(Color.followActionLabel)
+    }
+}
+
 struct ShareCaptureView: View {
     let items: [NSExtensionItem]
     let finish: () -> Void
@@ -304,7 +312,7 @@ struct ShareCaptureView: View {
 
     var body: some View {
         PlatformShareCaptureView(model: model, finish: finish)
-            .tint(.followBlue)
+            .tint(.followLink)
             .task { await model.load(items) }
             .task(id: model.analysisContext) { await model.refreshSuggestions() }
     }
@@ -346,7 +354,7 @@ private struct PlatformShareCaptureView: View {
                     Text("Save on this device, then open Followthrough to add it to your plan.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                if let error = model.error { Text(error).foregroundStyle(.red).accessibilityIdentifier("shareError") }
+                if let error = model.error { Text(error).foregroundStyle(Color.followError).accessibilityIdentifier("shareError") }
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Followthrough")
@@ -366,16 +374,15 @@ private struct PlatformShareCaptureView: View {
                             if model.save() { finish() }
                         } label: {
                             Text(model.drafts.count == 1 ? "Add" : "Add all")
-                                .foregroundStyle(Color.followPrimaryText)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.followPrimaryFill)
+                        .followShareConfirmation()
                         .disabled(!model.canSave)
                         .accessibilityIdentifier("shareSave")
                     } else if model.imageCount == 0 {
                         Button("Save") {
                             if model.save() { finish() }
                         }
+                        .followShareConfirmation()
                         .disabled(!model.canSave)
                         .accessibilityIdentifier("shareSave")
                     }
@@ -403,7 +410,7 @@ private struct PlatformShareCaptureView: View {
             .opacity(isClosing ? 0 : 1)
             if let error = model.error {
                 Text(error)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.followError)
                     .padding([.horizontal, .bottom], 16)
                     .accessibilityIdentifier("shareError")
             }
@@ -416,6 +423,7 @@ private struct PlatformShareCaptureView: View {
                     Button(model.drafts.count == 1 ? "Add" : "Add all") {
                         if model.save() { finish() }
                     }
+                    .followShareConfirmation()
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canSave)
                     .accessibilityIdentifier("shareSave")
@@ -423,6 +431,7 @@ private struct PlatformShareCaptureView: View {
                     Button("Save for Review") {
                         if model.save(forReview: true) { finish() }
                     }
+                    .followShareConfirmation()
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("shareSaveForReview")
                 }
@@ -607,9 +616,9 @@ private struct SharePhotoSuggestionRow: View {
             Button(action: onAdd) {
                 Image(systemName: "plus")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.followNavy)
+                    .foregroundStyle(Color.followActionLabel)
                     .frame(width: 28, height: 28)
-                    .background(Color.followMint, in: Circle())
+                    .background(Color.followActionFill, in: Circle())
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel(Text("Add \(draft.title)"))

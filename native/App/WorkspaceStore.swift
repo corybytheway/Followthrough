@@ -10,7 +10,10 @@ import Security
     var workspace: Workspace?
     var suggestions: SuggestionResponse?
     var suggestionsError: String?
-    var suggestionSyncError: String? { suggestionsError ?? suggestions?.status.error }
+    var suggestionSyncError: String? {
+        // Older servers included Gmail review failures in the suggestion status.
+        suggestionsError ?? (suggestions?.status.gmailEnabled == true ? nil : suggestions?.status.error)
+    }
     var suggestionsConnected = false
     var updatingSuggestions = false
     private(set) var suggestionAcceptanceFeedback: [String: SuggestionAcceptanceFeedback] = [:]
@@ -35,6 +38,12 @@ import Security
     var selectedTask: FTTask?
     var taskConflict: TaskSyncConflict?
     var selectedSection = "today"
+    var showMembership = false
+    let purchases = StorePurchases()
+    var proOfferReason: ProOfferReason?
+    #if DEBUG && os(iOS)
+    var showProPreview = ProcessInfo.processInfo.arguments.contains("--preview-pro-offer")
+    #endif
     private(set) var sectionReselectionIDs: [String: UUID] = [:]
     var lastSynced: Date?
     private var blockingMutationID: String?
@@ -66,7 +75,13 @@ import Security
 
     var cacheURL: URL { SharedStorage.directory.appendingPathComponent("workspace.json") }
     var queueURL: URL { SharedStorage.directory.appendingPathComponent("outbox.json") }
-    var client: APIClient { get throws { try APIClient(server: server) } }
+    var client: APIClient {
+        get throws {
+            var api = try APIClient(server: server)
+            api.verifiedStore = purchases.environment?.rawValue
+            return api
+        }
+    }
     var isLocalWorkspace: Bool { ["localhost", "127.0.0.1", "::1"].contains(URL(string: server)?.host ?? "") }
     private var blockedOperation: PendingMutation? { pending.first { $0.id == blockingMutationID } }
     var savedChangeNeedingReview: PendingMutation? {
@@ -189,11 +204,13 @@ import Security
               let plain = try? AES.GCM.open(box, using: key, authenticating: Data(identity.utf8)),
               let cache = try? JSONDecoder().decode(CachedSuggestions.self, from: plain), cache.identity == identity else { return nil }
         var response = cache.response
-        response.suggestions.removeAll { $0.expired() }
+        response.suggestions.removeAll { $0.kind == "gmail" || $0.expired() }
         if response.suggestions.count != cache.response.suggestions.count { saveSuggestionCache(response) }
         return response
     }
     private func saveSuggestionCache(_ response: SuggestionResponse) {
+        var response = response
+        response.suggestions.removeAll { $0.kind == "gmail" }
         guard let key = suggestionCacheKey,
               let data = try? JSONEncoder().encode(CachedSuggestions(identity: identity, response: response)),
               let sealed = try? AES.GCM.seal(data, using: key, authenticating: Data(identity.utf8)).combined else { return }
@@ -331,11 +348,41 @@ import Security
     }
     private func accept(_ value: NativeSession) throws {
         if let existing = session, existing.ownerId != value.ownerId { clearLocalData() }
+        if session?.sessionId != value.sessionId { purchases.reset() }
         try Keychain.save(JSONEncoder().encode(value), account: server)
         session = value; connected = true
         try SharedStorage.bind(identity)
         publishWatchWorkspace()
     }
+    var purchaseWorkspace: String? {
+        guard connected, !authorizing, session != nil,
+              (try? client.baseURL.absoluteString) == APIClient.liveServer,
+              Bundle.main.bundleIdentifier == "com.ethos.followthrough" else { return nil }
+        return watchWorkspaceID
+    }
+    // Show a retry screen only while the verified sandbox app is waiting for
+    // its own projection. Once present, both stores use the same membership UI.
+    var sandboxMembership: Bool {
+        purchases.sandbox && purchaseWorkspace != nil && workspace?.membership?.sandbox != true
+    }
+
+    func purchaseRequest(_ action: String, workspaceID: String, attemptID: UUID? = nil,
+                         signedTransaction: String? = nil, signedAppTransaction: String? = nil,
+                         verifiedStore: PurchaseEnvironment? = nil) async throws -> PurchaseReply {
+        guard purchaseWorkspace == workspaceID else { throw StorePurchaseError.accountChanged }
+        guard let target = verifiedStore ?? purchases.environment else { throw StorePurchaseError.wrongStore }
+        var body: [String: JSONValue] = [
+            "action": .string(action), "expectedEnvironment": .string(target.rawValue)
+        ]
+        if let attemptID { body["attemptId"] = .string(attemptID.uuidString) }
+        if let signedTransaction { body["signedTransaction"] = .string(signedTransaction) }
+        if let signedAppTransaction { body["signedAppTransaction"] = .string(signedAppTransaction) }
+        let reply: PurchaseReply = try await authorized("api/native/purchases", method: "POST", body: body)
+        guard purchaseWorkspace == workspaceID else { throw StorePurchaseError.accountChanged }
+        guard reply.environment == target.rawValue else { throw StorePurchaseError.wrongStore }
+        return reply
+    }
+
     private func access(forceRefresh: Bool = false) async throws -> String {
         guard var value = session else { throw APIError.response(401, "Connect your workspace first.") }
         if forceRefresh || value.expiresAt < Date().timeIntervalSince1970 * 1000 + 60_000 {
@@ -347,19 +394,35 @@ import Security
             }
             defer { refreshTask = nil }
             value = try await refreshTask!.value
+            guard session?.sessionId == value.sessionId else { throw StorePurchaseError.accountChanged }
             try accept(value)
         }
         return value.accessToken
     }
     private func authorized<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: [String: JSONValue]? = nil) async throws -> T {
-        let token = try await access()
-        do { return try await client.send(path, method: method, body: body, token: token) }
-        catch let failure as APIError where failure.status == 401 {
-            // A long capture or overlapping settings request can outlive an
-            // access token. Refresh once without losing its durable request ID.
-            NativeSyncLog.record("authorization_retry")
-            let renewed = try await access(forceRefresh: session?.accessToken == token)
-            return try await client.send(path, method: method, body: body, token: renewed)
+        let originalSession = session?.sessionId
+        var token = try await access()
+        var refreshedToken = false
+        var refreshedStore = false
+        while true {
+            guard originalSession == session?.sessionId else { throw StorePurchaseError.accountChanged }
+            do { return try await client.send(path, method: method, body: body, token: token) }
+            catch let failure as APIError where failure.status == 401 && !refreshedToken {
+                guard originalSession == session?.sessionId else { throw StorePurchaseError.accountChanged }
+                refreshedToken = true
+                NativeSyncLog.record("authorization_retry")
+                token = try await access(forceRefresh: session?.accessToken == token)
+            } catch is InstallationVerificationRequired where !refreshedStore && path != "api/native/purchases" {
+                // Only retry a request that the server rejected before execution.
+                // Keep its original mutation ID, and never retry across accounts.
+                guard originalSession == session?.sessionId, let workspace = purchaseWorkspace else {
+                    throw InstallationVerificationRequired()
+                }
+                refreshedStore = true
+                try await purchases.renewInstallation(self, workspace: workspace)
+                guard originalSession == session?.sessionId else { throw StorePurchaseError.accountChanged }
+                token = try await access()
+            }
         }
     }
 
@@ -476,7 +539,7 @@ import Security
     }
 
     func sync(afterExternalChange: Bool = false) async {
-        guard connected, !authorizing else { return }
+        guard connected, !authorizing, !closingAccount else { return }
         if let syncTask {
             if afterExternalChange { workspaceRefreshRequested = true }
             await syncTask.value
@@ -877,6 +940,7 @@ import Security
 
     private func controlCapturePreview() -> ControlCapturePreview? {
         guard let workspace, let workspaceID = watchWorkspaceID,
+              workspace.membership?.widgetAccess.allowsQuickEntry(at: .now) != false,
               let task = upNextWorkspace?.nextScheduledTask(), task.active,
               !pending.contains(where: { $0.body["id"] == .string(task.id) }) else { return nil }
 
@@ -887,7 +951,8 @@ import Security
 
         return ControlCapturePreview(
             target: ControlCaptureTarget(workspaceID: workspaceID, taskID: task.id, updatedAt: task.updatedAt),
-            title: task.title, projectLabel: workspace.project(task.projectId)?.label, actions: actions
+            title: task.title, projectLabel: workspace.project(task.projectId)?.label, actions: actions,
+            accessEndsAt: workspace.membership?.accessEnd
         )
     }
     #endif
@@ -1032,6 +1097,42 @@ import Security
         blockingMutationID = nil
         Task { await sync() }
     }
+    private(set) var closingAccount = false
+
+    func deleteAccount(for account: String, confirmation: String) async throws -> Bool {
+        guard account == liveWorkspaceID, let login = session, confirmation == "DELETE",
+              !closingAccount, !authorizing, !purchases.busy else { throw StorePurchaseError.accountChanged }
+        closingAccount = true
+        defer { closingAccount = false }
+        struct Receipt: Decodable, Sendable { let ok: Bool; let calendarCleanupPending: Bool }
+        let receipt: Receipt = try await authorized("api/native/delete-account", method: "POST", body: [
+            "expectedOwner": .string(login.ownerId), "confirm": .string(confirmation)
+        ])
+        guard receipt.ok, account == identity, login.sessionId == session?.sessionId else {
+            throw APIError.response(409, "Couldn’t confirm deletion for this account. Check your sign-in before trying again.")
+        }
+        // Remove local drafts only after server confirmation, only for this owner.
+        let folder = SharedStorage.directory.appendingPathComponent("Inbox")
+        for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            guard let data = try? Data(contentsOf: file),
+                  let item = try? JSONDecoder().decode(SharedCapture.self, from: data),
+                  item.identity == account else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+        for photo in (try? PhotoCaptureInbox.load(identity: account)) ?? [] {
+            try? PhotoCaptureInbox.remove(photo.id)
+        }
+        Keychain.remove(server)
+        session = nil
+        connected = false
+        clearLocalData()
+        updateWidget()
+        if receipt.calendarCleanupPending {
+            error = "Account deleted. Some task blocks may need to be removed from your calendar."
+        }
+        return receipt.calendarCleanupPending
+    }
+
     func disconnect() async {
         do {
             let _: [String: Bool] = try await client.send("api/native/session",method:"DELETE",token:try await access())
@@ -1043,12 +1144,15 @@ import Security
         Keychain.remove(server); session = nil; connected = false; clearLocalData(); updateWidget()
     }
     private func clearLocalData() {
+        purchases.reset()
         suggestions = nil; suggestionsError = nil; suggestionsConnected = false
         suggestionAcceptanceFeedback = [:]
         lastSuggestionRevision = nil
         try? FileManager.default.removeItem(at: suggestionCacheURL)
         workspace = nil; pending = []; error = nil; blockingMutationID = nil; completionFeedback = [:]
         acceptedWatchActions = []
+        showMembership = false
+        proOfferReason = nil
         selectedSection = "today"; selectedTask = nil; taskConflict = nil; captureFocused = false; captureText = ""; captureReceipt = nil
         pendingTaskID = nil
         photoCaptures = []; photoReviewPresented = false; reviewingPhotoID = nil; photoSaveReceipt = nil; photoReviewError = nil
@@ -1245,6 +1349,13 @@ import Security
         WidgetCenter.shared.reloadAllTimelines()
         publishWatchWorkspace()
     }
+    func forwardingSettings(_ action: String?, sender: String, code: String) async throws -> ForwardingState {
+        guard let action else { return try await authorized("api/native/email-forwarding") }
+        var fields: [String: JSONValue] = ["action": .string(action), "sender": .string(sender)]
+        if action == "verify" { fields["code"] = .string(code) }
+        return try await authorized("api/native/email-forwarding", method: "POST", body: fields)
+    }
+
     func calendars() async throws -> NativeCalendarStatus { try await authorized("api/native/calendars") }
     func saveCalendars(_ fields: [String: JSONValue]) async throws -> NativeCalendarStatus {
         struct Response: Decodable, Sendable { var status: NativeCalendarStatus }
@@ -1335,6 +1446,7 @@ import Security
     }
     func open(_ url: URL) {
         if url.host == "auth" { Task { await completeSignIn(url) }; return }
+        if url.host == "membership", workspace?.membership != nil || sandboxMembership { showMembership = true; return }
         if url.host == "capture" { focusCapture() }
         let id = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name == "task"})?.value ?? (url.host == "task" ? url.lastPathComponent : nil)
         if url.host == "next-up" {
@@ -1348,7 +1460,8 @@ import Security
         guard selectedTask == nil, !photoReviewPresented else { return }
         pendingTaskID = nil
         dismissCaptureFocus()
-        if let taskID, let task = presentationWorkspace?.tasks.first(where: { $0.id == taskID && $0.active }) {
+        if workspace?.membership?.widgetAccess.allowsDetails(at: .now) != false,
+           let taskID, let task = presentationWorkspace?.tasks.first(where: { $0.id == taskID && $0.active }) {
             selectedTask = task
         } else {
             showToday()

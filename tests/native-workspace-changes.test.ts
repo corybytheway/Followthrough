@@ -1,4 +1,5 @@
 // Created by Cory McCabe
+import * as nativeStore from '../lib/native-store';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -45,6 +46,7 @@ function fixture() {
         },
       },
     },
+    '@/lib/native-store': nativeStore,
     '@/lib/http': {
       requireOwner: async (request: Request) => {
         if (!request.headers.has('Authorization'))

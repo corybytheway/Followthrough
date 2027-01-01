@@ -136,6 +136,9 @@ export type Workspace = {
   settings: Settings;
   plannedAt: string | null;
   recentRequests: string[];
+  // Server-only receipt committed atomically with the first captured task.
+  firstTrialCaptureAt?: string;
+  firstSandboxCaptureAt?: string;
 };
 export type PlanWarning = {
   taskId: string;
@@ -144,6 +147,8 @@ export type PlanWarning = {
   splitActionLabel?: string;
 };
 export type Snapshot = Workspace & {
+  // Missing during rollout, null when the service cannot resolve this owner.
+  membership?: import('./membership').Membership | null;
   currentDate: string;
   revision: number;
   warnings: PlanWarning[];

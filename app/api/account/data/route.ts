@@ -29,6 +29,10 @@ export async function DELETE(request: Request) {
         { status: 403 },
       );
     const input = object(await jsonBody(request));
+    if (new URL(request.url).pathname.startsWith('/api/native/') && input.expectedOwner !== owner)
+      throw Object.assign(
+        new InputError('The signed-in account changed. Reopen Settings and try again.'), { status: 409 },
+      );
     if (input.confirm !== 'DELETE')
       throw new InputError('Type DELETE to erase your Followthrough data.');
     let calendarCleanupPending = false;
@@ -101,6 +105,8 @@ export async function DELETE(request: Request) {
         env.DB.prepare(
           'DELETE FROM openai_connections WHERE owner_id = ?',
         ).bind(owner),
+        env.DB.prepare('DELETE FROM email_forwarding_senders WHERE owner_id = ?').bind(owner),
+        env.DB.prepare('DELETE FROM email_sender_verifications WHERE owner_id = ?').bind(owner),
         env.DB.prepare('DELETE FROM email_connections WHERE owner_id = ?').bind(
           owner,
         ),
@@ -108,6 +114,7 @@ export async function DELETE(request: Request) {
           owner,
         ),
         env.DB.prepare('DELETE FROM ai_usage WHERE owner_id = ?').bind(owner),
+        env.DB.prepare('DELETE FROM testflight_memberships WHERE owner_id = ?').bind(owner),
         env.DB.prepare('DELETE FROM codex_jobs WHERE owner_id = ?').bind(owner),
         env.DB.prepare('DELETE FROM codex_devices WHERE owner_id = ?').bind(
           owner,

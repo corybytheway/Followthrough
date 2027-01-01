@@ -1,4 +1,6 @@
 // Created by Cory McCabe
+import * as nativeStore from '../lib/native-store';
+import * as membershipMode from '../lib/membership-mode';
 import test from 'node:test';
 import * as calendarModel from '../lib/calendar-model';
 import assert from 'node:assert/strict';
@@ -53,6 +55,7 @@ function fixture() {
   const workspaceStore = load<typeof WorkspaceStore>('../lib/store.ts', {
     'cloudflare:workers': { env }, './model': model, './calendar-store': calendar, './calendar-model': calendarModel,
     './openai-connection': { hasOpenAIConnection: async () => false },
+    './membership-mode': membershipMode,
     './capture-status': captureStatus, './email-connection': { emailCaptureStatus: async () => false },
     './scheduler': scheduler, './actions': actions, './validation': validation,
   });
@@ -72,10 +75,10 @@ function fixture() {
       },
     },
     '@/lib/validation': validation, '@/lib/suggestion-store': suggestions,
-    '@/lib/gmail-suggestions': {}, '@/lib/calendar-store': calendar,
+    '@/lib/calendar-store': calendar,
     '@/lib/google-calendar': {}, '@/lib/calendar-security': security,
   });
-  const nativeRoute = load<typeof route>('../app/api/native/suggestions/route.ts', { '../../suggestions/route': route });
+  const nativeRoute = load<typeof route>('../app/api/native/suggestions/route.ts', { '@/lib/native-store': nativeStore, '../../suggestions/route': route });
   return { database, owner, workspaceStore, suggestions, route, nativeRoute };
 }
 

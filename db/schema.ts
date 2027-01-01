@@ -46,6 +46,8 @@ export const nativeSessions = sqliteTable(
     accessExpires: integer('access_expires').notNull(),
     refreshExpires: integer('refresh_expires').notNull(),
     createdAt: integer('created_at').notNull(),
+    verifiedStore: text('verified_store'),
+    storeExpires: integer('store_expires'),
     revokedAt: integer('revoked_at'),
   },
   (table) => [index('native_sessions_owner').on(table.ownerId)],
@@ -100,11 +102,41 @@ export const aiUsage = sqliteTable(
     ownerId: text('owner_id').notNull(),
     day: text('day').notNull(),
     requests: integer('requests').notNull().default(0),
+    proCaptureRequests: integer('pro_capture_requests').notNull().default(0),
   },
   (table) => [primaryKey({ columns: [table.ownerId, table.day] })],
 );
 
 // Inbound email credentials are encrypted and resolved by recipient address.
+export const emailSenderVerifications = sqliteTable(
+  'email_sender_verifications',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    senderHash: text('sender_hash').notNull(),
+    codeHash: text('code_hash').notNull(),
+    issuedAt: integer('issued_at').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+  },
+  (row) => [
+    index('verification_by_owner').on(row.ownerId, row.issuedAt),
+    index('verification_by_sender').on(row.senderHash, row.issuedAt),
+    index('verification_expiry').on(row.issuedAt),
+  ],
+);
+
+// A verified mailbox selects exactly one workspace for the shared inbox.
+// Keep legacy recipient records intact for already configured addresses.
+export const emailForwardingSenders = sqliteTable(
+  'email_forwarding_senders',
+  {
+    sender: text('sender').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    approvedAt: integer('approved_at').notNull(),
+  },
+  (table) => [index('forwarding_sender_owner').on(table.ownerId)],
+);
+
 export const emailConnections = sqliteTable('email_connections', {
   ownerId: text('owner_id').primaryKey(),
   inboundAddress: text('inbound_address').notNull().unique(),
@@ -177,6 +209,17 @@ export const codexJobs = sqliteTable(
       table.createdAt,
     ),
   ],
+);
+
+// Store only a hash of each server-verified sandbox app transaction.
+export const testflightMemberships = sqliteTable(
+  'testflight_memberships',
+  {
+    proofHash: text('proof_hash').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (table) => [index('testflight_memberships_owner').on(table.ownerId, table.expiresAt)],
 );
 
 // Basecamp credentials never travel with the planning document or task exports.

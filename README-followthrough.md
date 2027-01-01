@@ -9,7 +9,7 @@ The locally runnable SwiftUI iPhone and Mac apps are in [`native/`](native/READM
 ## Working in this version
 
 - Persistent projects, tasks, estimates, dates, priorities, notes, and checklist completion.
-- [Send to Basecamp](docs/basecamp.md) creates or fills a Card Table card and completes its linked Followthrough task when the card reaches Done.
+- [Send to Basecamp](docs/basecamp.md) creates a new card in Triage and completes the linked Followthrough task when the card reaches Done.
 - One outcome per task; calendar sessions are separate from checklist steps and task identity.
 - Task blockers (`Blocked by`), completion, reopening, holding, archiving, search, and project filtering.
 - Capture separates distinct deliverable handoffs, such as edit/export → upload → send link, and saves their `Blocked by` prerequisites together. Closely coupled actions for one outcome remain checklist steps; independent tasks are not chained just because they appear in order.

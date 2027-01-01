@@ -1,0 +1,7 @@
+# Created by Cory McCabe
+project_id = "followthrough"
+
+[functions.app-store]
+# Apple authenticates using signed V2 notifications. The device ingestion
+# route additionally requires the planner's server-only Supabase secret.
+verify_jwt = false

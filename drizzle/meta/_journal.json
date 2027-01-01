@@ -82,15 +82,43 @@
     {
       "idx": 11,
       "version": "6",
-      "when": 1798580523496,
-      "tag": "0011_basecamp",
+      "when": 1798602854185,
+      "tag": "0011_pro_ai_captures",
       "breakpoints": true
     },
     {
       "idx": 12,
       "version": "6",
-      "when": 1798583084331,
-      "tag": "0012_basecamp_owner_registration",
+      "when": 1798611499372,
+      "tag": "0012_testflight_memberships",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798616220243,
+      "tag": "0013_email_forwarding",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798617171809,
+      "tag": "0014_shared_inbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1798623885216,
+      "tag": "0015_release_controls",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798761860459,
+      "tag": "0016_basecamp",
       "breakpoints": true
     }
   ]
