@@ -83,8 +83,18 @@ export function BasecampSettings() {
       {info?.connected ? (
         <>
           <div className="grid gap-3 rounded-xl bg-muted p-4">
-            <div className="flex items-center gap-2 font-medium">
-              <CheckCircle2 className="size-4" /> Connected
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="size-4" /> Connected
+              </div>
+              <button
+                type="button"
+                className="basecamp-link"
+                disabled={busy}
+                onClick={() => run('connect')}
+              >
+                Reconnect Basecamp
+              </button>
             </div>
             {info.destination && (
               <div>
@@ -94,7 +104,7 @@ export function BasecampSettings() {
                 </p>
               </div>
             )}
-            {info.iosTriage && !info.destination && (
+            {info.iosTriage && (
               <Button
                 disabled={busy}
                 variant="outline"

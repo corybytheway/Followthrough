@@ -156,7 +156,8 @@ def main():
                         source='Show what the colors mean on iPhone by Jan 8. Check dark mode too.',
                         steps=[{'id': 'color', 'title': 'Confirm the color labels', 'done': True},
                                {'id': 'map', 'title': 'Add a collapsible legend', 'done': False},
-                               {'id': 'test', 'title': 'Check the route in light and dark mode', 'done': False}])
+                               {'id': 'test', 'title': 'Check the route in light and dark mode', 'done': False},
+                               {'id': 'again', 'title': 'Confirm the color labels', 'done': False}])
                     workspace['revision'] += 1
                     persist()
                     lock.notify_all()
@@ -196,6 +197,10 @@ def main():
                     action = request['action']
                     if action == 'connection':
                         self.respond(200, {'configured': True, 'connected': True})
+                        return
+                    if action == 'connect':
+                        # Keep this in the test workspace. Never launch real OAuth.
+                        self.respond(409, {'error': 'Simulated Basecamp sign-in unavailable.'})
                         return
                     if request.get('taskId') != item['id'] or request.get('expectedUpdatedAt') != item['updatedAt']:
                         self.respond(409, {'error': 'Stale Basecamp task.'})

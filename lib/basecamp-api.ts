@@ -313,13 +313,16 @@ export class Basecamp {
     );
   }
 
-  private async write(path: string, fields: object) {
+  private async write(path: string, fields: object, createKey?: string) {
     const create = !path.endsWith('/completion.json');
     const headers = new Headers({
       'Content-Type': 'application/json; charset=utf-8',
     });
     if (create)
-      headers.set('Idempotency-Key', JSON.stringify(crypto.randomUUID()));
+      headers.set(
+        'Idempotency-Key',
+        JSON.stringify(createKey ?? crypto.randomUUID()),
+      );
     const send = () =>
       request(
         this.base + path,
@@ -355,11 +358,13 @@ export class Basecamp {
     );
     return id(card.id);
   }
-  async addStep(cardId: string, title: string) {
+  async addStep(cardId: string, title: string, key: string) {
     const step = await json<{ id: number }>(
-      await this.write('recordings/' + id(cardId) + '/subtasks.json', {
-        title,
-      }),
+      await this.write(
+        'recordings/' + id(cardId) + '/subtasks.json',
+        { title },
+        key,
+      ),
     );
     return id(step.id);
   }

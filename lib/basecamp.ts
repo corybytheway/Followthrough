@@ -16,6 +16,7 @@ import {
   storedCredentials,
   usesIOSTriage,
   withBasecampLock,
+  type BasecampLease,
 } from './basecamp-store';
 import { checkCard } from './basecamp-sync';
 import { readWorkspace } from './store';
@@ -69,6 +70,7 @@ async function dispatch(
   owner: string,
   input: Record<string, unknown>,
   web: boolean,
+  lease?: BasecampLease,
 ) {
   const action = input.action;
   if (action === 'connection') {
@@ -131,10 +133,14 @@ async function dispatch(
       .run();
     return latest();
   }
-  if (action === 'check' && link?.phase === 'linked') {
+  if (
+    action === 'check' &&
+    (link?.phase === 'linked' || link?.phase === 'sending')
+  ) {
     await checkCard(owner, link, await access(owner));
     return latest();
   }
+  if (!lease) throw conflict('Retry the Basecamp action.');
   if (action === 'resume') {
     if (
       link?.phase !== 'sending' ||
@@ -144,9 +150,14 @@ async function dispatch(
     ) {
       throw conflict('No interrupted card creation to resume.');
     }
-    const current = await activeTask(owner, taskId, input.expectedUpdatedAt);
-    const provider = new Basecamp(await access(owner), link.account_id);
-    await resumeSteps(owner, current, provider, link);
+    await activeTask(owner, taskId, input.expectedUpdatedAt);
+    const credentials = await access(owner);
+    const provider = new Basecamp(credentials, link.account_id);
+    const result = await provider.card(linkTarget(link));
+    if (!result) throw conflict('Could not read the Basecamp card.');
+    if (result.card.completed)
+      await checkCard(owner, link, credentials, result);
+    else await resumeSteps(owner, provider, link, result.card, lease);
     return latest();
   }
   if (action !== 'preview' && action !== 'send')
@@ -167,7 +178,7 @@ async function dispatch(
       'The destination or task changed. Reload the card before sending.',
     );
   await activeTask(owner, taskId, input.expectedUpdatedAt);
-  await sendCard(owner, current, plan);
+  await sendCard(owner, current, plan, lease);
   return latest();
 }
 
@@ -182,7 +193,12 @@ export async function basecampResponse(
   const result =
     input.action === 'status' || input.action === 'connection'
       ? await dispatch(owner, input, web)
-      : await withBasecampLock(owner, () => dispatch(owner, input, web));
+      : await withBasecampLock(
+          owner,
+          (lease) => dispatch(owner, input, web, lease),
+          // A retry must never queue behind an in-flight transfer.
+          input.action === 'resume' ? 0 : undefined,
+        );
   return Response.json(result, {
     headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
   });

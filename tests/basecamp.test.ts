@@ -24,6 +24,14 @@ const owner = 'alice';
 const read = (file: string) =>
   readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 
+function requestUrl(input: Parameters<typeof fetch>[0]) {
+  return typeof input === 'string'
+    ? input
+    : 'url' in input
+      ? input.url
+      : input.href;
+}
+
 function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
@@ -167,6 +175,7 @@ function fixture(t: TestContext) {
     payload: Record<string, string>;
   }[] = [];
   const controls = {
+    identity: 900,
     fail: '',
     httpCode: 500,
     unchanged: false,
@@ -182,8 +191,7 @@ function fixture(t: TestContext) {
     globalThis.fetch = original;
   });
   globalThis.fetch = async (raw, options = {}) => {
-    const url =
-      typeof raw === 'string' ? raw : 'url' in raw ? raw.url : raw.href;
+    const url = requestUrl(raw);
     assert.equal(options.redirect, 'error');
     const headers = new Headers(options.headers);
     assert.match(headers.get('User-Agent') ?? '', /Followthrough/);
@@ -205,7 +213,7 @@ function fixture(t: TestContext) {
     assert.equal(headers.get('Authorization'), 'Bearer secret-access');
     if (url === 'https://launchpad.37signals.com/authorization.json')
       return Response.json({
-        identity: { id: 900 },
+        identity: { id: controls.identity },
         accounts: [
           { id: 12, product: 'bc3', name: 'Team', href: base.slice(0, -1) },
           { id: 25, product: 'hey', name: 'Mail' },
@@ -283,8 +291,11 @@ function fixture(t: TestContext) {
       card.subtasks_count++;
       return Response.json(step, { status: 201 });
     }
-    if (path === 'subtasks/30/completion.json' && method === 'POST') {
-      card.steps[0].completed = true;
+    const completion = path.match(/^subtasks\/(\d+)\/completion\.json$/);
+    if (completion && method === 'POST') {
+      const step = card.steps.find((s) => s.id === Number(completion[1]));
+      assert.ok(step);
+      step.completed = true;
       return new Response(null, { status: 204 });
     }
     throw new Error('Unexpected ' + path);
@@ -728,4 +739,324 @@ void test('a stale task cannot be sent before or during creation', async (t) => 
     /task changed/,
   );
   assert.ok(f.attempts.every((a) => a.method === 'GET'));
+});
+
+function configureTriageWorkspace(f: ReturnType<typeof fixture>) {
+  f.env.CALENDAR_BACKGROUND_OWNER_ID = owner;
+  f.board.title = 'iOS App';
+}
+
+async function assertTransferCleared(f: ReturnType<typeof fixture>) {
+  const link = await f.connection.readLink(owner, f.task.id);
+  assert.ok(link);
+  assert.equal(link.step_plan, null);
+  assert.equal(link.step_ids, null);
+  assert.equal(link.pending_completion, null);
+}
+
+void test('moving a created card to Done still completes the task after a subtask transfer fails', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  f.controls.fail = 'subtasks/30/completion.json';
+  await assert.rejects(f.send(), /Couldn’t reach/);
+  f.controls.fail = '';
+  f.card.completed = true;
+  await f.sync.checkBasecampLinks();
+  await assertTransferCleared(f);
+  assert.equal(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].status,
+    'done',
+  );
+});
+
+void test('retry never posts a subtask added after the user approved the card', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  const original = (await f.call('preview')).preview.steps;
+  f.controls.fail = 'subtasks/30/completion.json';
+  await assert.rejects(f.send());
+  f.controls.fail = '';
+  await f.sync.checkBasecampLinks();
+  const link = await f.connection.readLink(owner, f.task.id);
+  assert.equal(link?.phase, 'sending');
+  assert.equal(link.pending_completion, '30');
+  assert.equal(link.step_ids, '["30"]');
+  assert.match(link.step_plan ?? '', /^v1\./);
+  assert.ok(!link.step_plan?.includes(original[0].title));
+  const newer = actions.applyAction(
+    f.workspace,
+    {
+      action: 'update_task',
+      id: f.task.id,
+      task: {
+        steps: [
+          { ...f.task.steps[0], done: false },
+          { ...f.task.steps[1], title: 'Private edit', done: true },
+          { title: 'New private item', done: false },
+        ],
+      },
+    },
+    Date.now() + 1500,
+  ).workspace;
+  assert.notEqual(f.task.updatedAt, newer.tasks[0].updatedAt);
+  f.save(newer);
+  const resumed = await f.call('resume', {
+    cardUrl,
+    expectedUpdatedAt: newer.tasks[0].updatedAt,
+  });
+  assert.equal(resumed.link?.phase, 'linked');
+  assert.deepEqual(
+    f.card.steps.map((s) => [s.title, s.completed]),
+    original.map((s) => [s.title, s.done]),
+  );
+  await assertTransferCleared(f);
+});
+
+void test('successful access revalidation makes paused links eligible to sync again', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  await f.send();
+  f.controls.fail = 'card_tables/cards/5.json';
+  f.controls.httpCode = 403;
+  await f.sync.checkBasecampLinks();
+  f.controls.fail = '';
+  f.card.completed = true;
+
+  f.db
+    .prepare(
+      "INSERT INTO basecamp_links (owner_id,task_id,account_id,project_id,board_id,card_id,phase,linked_at,next_check) VALUES (?,?,?,?,?,?,'linked',0,?)",
+    )
+    .run(owner, 'other-board', '12', '10', '6', '7', f.connection.pausedCheck);
+  await f.backend.basecampResponse(owner, { action: 'verifyBoard' }, true);
+  assert.equal(
+    (await f.connection.readLink(owner, 'other-board'))?.next_check,
+    f.connection.pausedCheck,
+  );
+
+  await f.sync.checkBasecampLinks();
+  assert.equal(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].status,
+    'done',
+  );
+});
+
+void test('reconnecting with the same identity restores paused transfers and preserves the card', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.controls.fail = 'subtasks/30/completion.json';
+  await assert.rejects(f.send(), /Couldn’t reach/);
+  f.controls.fail = 'card_tables/cards/5.json';
+  f.controls.httpCode = 401;
+  await f.sync.checkBasecampLinks();
+  const before = await f.connection.readLink(owner, f.task.id);
+  assert.equal(before?.next_check, f.connection.pausedCheck);
+  assert.match(before.problem ?? '', /Reconnect Basecamp/);
+
+  f.controls.fail = '';
+  f.controls.identity++;
+  await assert.rejects(f.connect(), /switching identities/);
+  assert.deepEqual(await f.connection.readLink(owner, f.task.id), before);
+  f.controls.identity--;
+  await f.connect();
+  const after = await f.connection.readLink(owner, f.task.id);
+  assert.equal(after?.next_check, 0);
+  assert.equal(after.problem, null);
+  assert.equal(after.step_plan, before.step_plan);
+  assert.equal((await f.call('status')).link?.url, cardUrl);
+  f.card.completed = true;
+  await f.sync.checkBasecampLinks();
+  assert.equal((await f.call('status')).link?.phase, 'finished');
+  assert.equal(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].status,
+    'done',
+  );
+});
+
+void test('retrying an old transfer without its original checklist never writes to Basecamp', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.controls.fail = 'recordings/5/subtasks.json';
+  await assert.rejects(f.send(), /Couldn’t reach/);
+  f.controls.fail = '';
+  f.db
+    .prepare('UPDATE basecamp_links SET step_plan=NULL WHERE owner_id=?')
+    .run(owner);
+  f.attempts.length = 0;
+  await assert.rejects(
+    f.call('resume', { cardUrl }),
+    /original checklist is unavailable/,
+  );
+  f.card.completed = true;
+  const result = await f.call('resume', { cardUrl });
+  assert.equal(result.link?.phase, 'finished');
+  assert.ok(f.attempts.every((attempt) => attempt.method === 'GET'));
+  await assertTransferCleared(f);
+});
+
+void test('retry restores a checked subtask after its create response is lost, even with a repeated title', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  const saved = actions.applyAction(f.workspace, {
+    action: 'update_task',
+    id: f.task.id,
+    task: {
+      steps: [
+        { title: 'Run tests', done: false },
+        { title: 'Run tests', done: true },
+      ],
+    },
+  }).workspace;
+  f.save(saved);
+  const expectedUpdatedAt = saved.tasks[0].updatedAt;
+  let drop = true;
+  const stub = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const r = await stub(input, init);
+    if (
+      drop &&
+      f.card.steps.length === 2 &&
+      requestUrl(input).endsWith('recordings/5/subtasks.json') &&
+      init?.method === 'POST'
+    ) {
+      drop = false;
+      throw new Error('lost response');
+    }
+    return r;
+  };
+  await assert.rejects(f.send({ expectedUpdatedAt }), /Couldn’t reach/);
+  const recovered = await f.call('resume', { cardUrl, expectedUpdatedAt });
+  assert.equal(recovered.link?.phase, 'linked');
+  assert.deepEqual(
+    f.card.steps.map((s) => s.completed),
+    [false, true],
+  );
+});
+
+void test('subtask retries reuse the reviewed create key and the original payload', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  f.controls.fail = 'recordings/5/subtasks.json';
+  await assert.rejects(f.send(), /Couldn’t reach/);
+  f.controls.fail = '';
+  await f.call('resume', { cardUrl });
+  const posts = f.attempts.filter(
+    (a) => a.method === 'POST' && a.path.endsWith('/subtasks.json'),
+  );
+  assert.equal(posts.length, 3);
+  assert.ok(posts[0].key);
+  assert.deepEqual(posts[0], posts[1]);
+  assert.notEqual(posts[1].key, posts[2].key);
+});
+
+void test('repeated subtask titles retain their separate positions and completion states', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  const saved = actions.applyAction(f.workspace, {
+    action: 'update_task',
+    id: f.task.id,
+    task: {
+      steps: [
+        { title: 'Run tests', done: true },
+        { title: 'Apply change', done: false },
+        { title: 'Run tests', done: false },
+      ],
+    },
+  }).workspace;
+  f.save(saved);
+  const stamp = saved.tasks[0].updatedAt;
+  const { preview } = await f.call('preview', { expectedUpdatedAt: stamp });
+  assert.equal(new Set(preview.steps.map((s) => s.id)).size, 3);
+  await f.call('send', {
+    fingerprint: preview.fingerprint,
+    expectedUpdatedAt: stamp,
+  });
+  assert.deepEqual(
+    f.card.steps.map((s) => [s.title, s.completed]),
+    saved.tasks[0].steps.map((s) => [s.title, s.done]),
+  );
+});
+
+void test('a second client retry cannot duplicate steps during a send lasting over two minutes', async (t) => {
+  const f = fixture(t);
+  configureTriageWorkspace(f);
+  await f.connect();
+  const edited = actions.applyAction(
+    f.workspace,
+    {
+      action: 'update_task',
+      id: f.task.id,
+      task: {
+        steps: Array.from({ length: 23 }, (_, n) => ({
+          title: 'Step ' + (n + 1),
+          done: false,
+        })),
+      },
+    },
+    Date.now() + 1000,
+  ).workspace;
+  f.save(edited);
+  const expectedUpdatedAt = edited.tasks[0].updatedAt;
+  const stamp = Date.now;
+  const start = stamp();
+  let clock = start;
+  Date.now = () => clock;
+  t.after(() => {
+    Date.now = stamp;
+  });
+  const stub = globalThis.fetch;
+  let isRetry = false;
+  globalThis.fetch = async (input, init) => {
+    if (
+      !isRetry &&
+      requestUrl(input).endsWith('/subtasks.json') &&
+      init?.method === 'POST'
+    ) {
+      if (f.card.steps.length === 20) {
+        // Elapse 124 seconds across 20 requests, each below the per-request timeout.
+        assert.equal(clock - start, 124_000);
+        isRetry = true;
+        await assert.rejects(
+          f.call('resume', { cardUrl, expectedUpdatedAt }),
+          /Basecamp is still syncing/,
+        );
+      } else {
+        clock += 6200;
+      }
+    }
+    return stub(input, init);
+  };
+  const sent = await f.send({ expectedUpdatedAt });
+  assert.equal(sent.link?.phase, 'linked');
+  assert.equal(isRetry, true);
+  assert.equal(f.card.steps.length, edited.tasks[0].steps.length);
+});
+
+void test('a replaced lease stops the old writer before it can record or send another step', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  const stub = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const response = await stub(input, init);
+    if (requestUrl(input).endsWith('/subtasks.json') && init?.method === 'POST')
+      f.db
+        .prepare(
+          "UPDATE basecamp_locks SET token='replacement' WHERE owner_id=?",
+        )
+        .run(owner);
+    return response;
+  };
+  await assert.rejects(f.send(), /link changed/);
+  assert.equal(f.card.steps.length, 1);
+  assert.equal(f.card.steps[0].completed, false);
+  assert.equal((await f.connection.readLink(owner, f.task.id))?.step_ids, null);
+  assert.equal(
+    f.db.prepare('SELECT token FROM basecamp_locks WHERE owner_id=?').get(owner)
+      ?.token,
+    'replacement',
+  );
 });

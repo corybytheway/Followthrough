@@ -37,6 +37,19 @@ final class FollowthroughUITests: XCTestCase {
         return server
     }
 
+    func testBasecampReconnectKeepsExistingConnection() async throws {
+        _ = try await launchAssistantFixture(basecamp: true)
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 15))
+        tapTab("Settings")
+        let reconnect = app.buttons["basecampReconnect"].firstMatch
+        scrollTo(reconnect)
+        reconnect.tap()
+        XCTAssertTrue(app.staticTexts["Simulated Basecamp sign-in unavailable."].waitForExistence(timeout: 8))
+        XCTAssertTrue(reconnect.exists)
+        XCTAssertTrue(app.buttons["Disconnect Basecamp"].firstMatch.exists)
+    }
+
     func testBasecampCardReviewAndCompletion() async throws {
         let server = try await launchAssistantFixture(basecamp: true)
         defer { app.terminate() }
@@ -55,6 +68,9 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Existing card"].exists)
         XCTAssertFalse(app.buttons["basecampReview"].exists)
         XCTAssertTrue(app.staticTexts["New cards go to Triage."].exists)
+        for stepID in ["color", "again"] {
+            XCTAssertEqual(app.staticTexts["basecampStep-" + stepID].label, "Confirm the color labels")
+        }
         record("Basecamp new card")
         confirm.tap()
         XCTAssertTrue(app.buttons["openInBasecamp"].waitForExistence(timeout: 8))

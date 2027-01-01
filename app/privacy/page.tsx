@@ -72,8 +72,10 @@ export default async function PrivacyPage() {
           When you connect Basecamp, Followthrough stores your credentials
           encrypted. It reads your projects and Card Tables, sends the task
           details you review, and checks linked cards for completion in the
-          background. Original input is optional. Disconnecting removes your
-          credentials and links from Followthrough. Cards stay in Basecamp.
+          background. Original input is optional. Until the transfer or task
+          finishes, Followthrough keeps an encrypted copy of the approved checklist
+          to retry interrupted sends. Disconnecting removes your credentials,
+          pending checklists and links. Cards stay in Basecamp.
         </p>
         <p>
           You can export your workspace as JSON in Settings. Beta invitees can

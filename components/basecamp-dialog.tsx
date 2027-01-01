@@ -532,7 +532,7 @@ function BasecampDialog({
                   {preview.steps.map((step) => {
                     const Icon = step.done ? CheckSquare : Square;
                     return (
-                      <div className="flex items-start gap-2" key={step.title}>
+                      <div className="flex items-start gap-2" key={step.id}>
                         <Icon
                           className="mt-0.5 size-4 shrink-0 text-muted-foreground"
                           aria-label={step.done ? 'Completed' : 'Open'}

@@ -4,11 +4,19 @@ import {
   Basecamp,
   id,
   ProviderError,
+  type Card,
   type CardFields,
   type Credentials,
   type Destination,
 } from './basecamp-api';
-import { conflict, type Link } from './basecamp-store';
+import {
+  approvedSteps,
+  conflict,
+  sealSteps,
+  type ApprovedStep,
+  type BasecampLease,
+  type Link,
+} from './basecamp-store';
 import { hash } from './calendar-security';
 import type { Task } from './model';
 
@@ -29,17 +37,6 @@ export function linkTarget(link: Link): Destination {
     projectId: link.project_id,
     cardId: id(link.card_id),
   };
-}
-
-function newSteps(task: Task, titles = new Set<string>()) {
-  return task.steps
-    .filter((step) => {
-      const key = normalized(step.title);
-      if (titles.has(key)) return false;
-      titles.add(key);
-      return true;
-    })
-    .map(({ title, done }) => ({ title, done }));
 }
 
 // Only the saved task can supply card content. The server rechecks the same
@@ -86,7 +83,7 @@ export async function planCard(
     notes,
     source,
     dueDate: task.dueDate,
-    steps: newSteps(task),
+    steps: task.steps.map(({ id, title, done }) => ({ id, title, done })),
     // Earlier native builds decode these fields even for a new card.
     existing: false,
     keepsDate: false,
@@ -119,9 +116,20 @@ export async function sendCard(
   owner: string,
   task: Task,
   plan: Awaited<ReturnType<typeof planCard>>,
+  lease: BasecampLease,
 ) {
   const { provider, accountId, projectId, boardId, fields, columnId, preview } =
     plan;
+  // Distinct positions get distinct keys even when their titles are identical.
+  const steps = preview.steps.map(({ title, done }) => ({
+    title,
+    done,
+    key: crypto.randomUUID(),
+  }));
+  const encrypted = steps.length
+    ? await sealSteps(owner, task.id, steps)
+    : null;
+  await lease.renew();
   // Reserve before the first write. A timeout must never trigger a duplicate.
   const reserved = await env.DB.prepare(
     "INSERT INTO basecamp_links (owner_id,task_id,local_project,account_id,project_id,board_id,phase,linked_at,next_check) VALUES (?,?,?,?,?,?,'creating',?,0) ON CONFLICT DO NOTHING",
@@ -150,81 +158,138 @@ export async function sendCard(
       error.httpCode !== 409
     ) {
       await env.DB.prepare(
-        "DELETE FROM basecamp_links WHERE owner_id=? AND task_id=? AND phase='creating'",
+        `DELETE FROM basecamp_links WHERE owner_id=? AND task_id=? AND phase='creating'
+          AND EXISTS (SELECT 1 FROM basecamp_locks WHERE owner_id=? AND token=?)`,
       )
-        .bind(owner, task.id)
+        .bind(owner, task.id, owner, lease.token)
         .run();
     }
     throw error;
   }
-  await env.DB.prepare(
-    "UPDATE basecamp_links SET card_id=?,phase='sending' WHERE owner_id=? AND task_id=?",
+  await lease.renew();
+  const saved = await env.DB.prepare(
+    `UPDATE basecamp_links SET card_id=?,phase=?,step_plan=?
+     WHERE owner_id=? AND task_id=? AND phase='creating'
+       AND EXISTS (SELECT 1 FROM basecamp_locks WHERE owner_id=? AND token=?)`,
   )
-    .bind(cardId, owner, task.id)
+    .bind(
+      cardId,
+      steps.length ? 'sending' : 'linked',
+      encrypted,
+      owner,
+      task.id,
+      owner,
+      lease.token,
+    )
     .run();
-  await sendSteps(owner, task, provider, cardId, preview.steps);
+  if (!saved.meta.changes)
+    throw conflict('The Basecamp link changed. Refresh the task.');
+  if (steps.length)
+    await sendSteps(owner, task.id, provider, cardId, lease, steps, []);
 }
 
-// Recovery is limited to a creation interrupted between subtask writes.
-// Never take a destination from the caller or change the card's own fields.
+// A retry can address only the confirmed card. Never rebuild the checklist
+// from the current task, since its contents may have changed since review.
 export async function resumeSteps(
   owner: string,
-  task: Task,
   provider: Basecamp,
   link: Link,
+  card: Card,
+  lease: BasecampLease,
 ) {
-  const target = linkTarget(link);
-  const result = await provider.card(target);
-  if (!result || result.card.completed)
-    throw conflict('The card is no longer open.');
-  const steps = await provider.steps(result.card);
-  const missing = newSteps(
-    task,
-    new Set(steps.map((s) => normalized(s.title))),
-  );
-  const pending = steps.find(
-    (s) => String(s.id) === link.pending_completion && !s.completed,
-  );
+  const steps = await approvedSteps(owner, link);
+  const sent: string[] = JSON.parse(link.step_ids ?? '[]');
+  const remote = await provider.steps(card);
+  let recovered: Card['steps'][number] | undefined;
+  if (link.pending_completion) {
+    // Basecamp may have completed the step before the response was lost.
+    recovered = remote.find(
+      (step) => String(step.id) === link.pending_completion,
+    );
+    if (!recovered || sent.pop() !== link.pending_completion)
+      throw conflict(
+        'The pending subtask changed. Check the card in Basecamp.',
+      );
+  } else {
+    // Only the next unacknowledged create could have landed without an ID.
+    // Do not reuse earlier occurrences, or match later steps by title.
+    const next = steps[sent.length];
+    if (!next) throw conflict('Check the subtasks in Basecamp.');
+    const candidates = remote.filter(
+      (step) =>
+        !sent.includes(String(step.id)) &&
+        normalized(step.title) === normalized(next.title),
+    );
+    if (candidates.length > 1)
+      throw conflict(
+        'Several subtasks match the interrupted step. Check the card in Basecamp.',
+      );
+    recovered = candidates[0];
+  }
   await sendSteps(
     owner,
-    task,
+    link.task_id,
     provider,
-    target.cardId,
-    missing,
-    pending ? link.pending_completion : null,
+    id(card.id),
+    lease,
+    steps,
+    sent,
+    recovered,
   );
 }
 
 async function sendSteps(
   owner: string,
-  task: Task,
+  taskId: string,
   provider: Basecamp,
   cardId: string,
-  steps: ReturnType<typeof newSteps>,
-  pendingCompletion?: string | null,
+  lease: BasecampLease,
+  steps: ApprovedStep[],
+  sent: string[],
+  recovered?: Card['steps'][number],
 ) {
-  const pending = async (stepId: string | null) => {
-    await env.DB.prepare(
-      "UPDATE basecamp_links SET pending_completion=?,phase='sending' WHERE owner_id=? AND task_id=?",
+  // Keep the pending ID until its checkmark is confirmed. The lease token
+  // prevents a late response from overwriting a subsequent writer's progress.
+  async function checkpoint(pending: string | null) {
+    await lease.renew();
+    const finished = sent.length === steps.length && !pending;
+    const result = await env.DB.prepare(
+      `UPDATE basecamp_links SET step_ids=?,pending_completion=?,
+         step_plan=CASE WHEN ? THEN NULL ELSE step_plan END,
+         phase=?,next_check=0,etag=NULL,problem=NULL
+       WHERE owner_id=? AND task_id=? AND card_id=? AND phase='sending'
+         AND EXISTS (SELECT 1 FROM basecamp_locks WHERE owner_id=? AND token=?)`,
     )
-      .bind(stepId, owner, task.id)
+      .bind(
+        finished ? null : JSON.stringify(sent),
+        pending,
+        Number(finished),
+        finished ? 'linked' : 'sending',
+        owner,
+        taskId,
+        cardId,
+        owner,
+        lease.token,
+      )
       .run();
-  };
-  if (pendingCompletion) {
-    await provider.completeStep(pendingCompletion);
-    await pending(null);
+    if (!result.meta.changes)
+      throw conflict('The Basecamp link changed. Refresh the task.');
   }
-  for (const step of steps) {
-    const stepId = await provider.addStep(cardId, step.title);
-    if (step.done) {
-      await pending(stepId);
+
+  while (sent.length < steps.length) {
+    const step = steps[sent.length];
+    await lease.renew();
+    const stepId = recovered
+      ? id(recovered.id)
+      : await provider.addStep(cardId, step.title, step.key);
+    const check = step.done && !recovered?.completed;
+    recovered = undefined;
+    sent.push(stepId);
+    await checkpoint(check ? stepId : null);
+    if (check) {
+      await lease.renew();
       await provider.completeStep(stepId);
-      await pending(null);
+      await checkpoint(null);
     }
   }
-  await env.DB.prepare(
-    "UPDATE basecamp_links SET phase='linked',pending_completion=NULL,next_check=0,etag=NULL,problem=NULL WHERE owner_id=? AND task_id=?",
-  )
-    .bind(owner, task.id)
-    .run();
 }

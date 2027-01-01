@@ -9,6 +9,7 @@ import {
   isIOSApp,
   type App,
   type Credentials,
+  type PreferredBoard,
 } from './basecamp-api';
 import { hash, randomToken, seal, unseal } from './calendar-security';
 import { InputError, text } from './validation';
@@ -92,22 +93,30 @@ export function conflict(message: string) {
   return Object.assign(new InputError(message), { status: 409 });
 }
 
+const leaseDuration = 120_000;
+export type BasecampLease = {
+  token: string;
+  renew: () => Promise<void>;
+};
+
 // Serialize token rotation, link creation, disconnect and completion per owner.
 // Keep cleanup alive if a native sheet or browser tab closes during a write.
 export function withBasecampLock<T>(
   owner: string,
-  work: () => Promise<T>,
+  work: (lease: BasecampLease) => Promise<T>,
   waitMs = 2500,
 ) {
   const operation = (async () => {
     const token = crypto.randomUUID();
     const deadline = Date.now() + waitMs;
+    let expiresAt: number;
     for (;;) {
       const now = Date.now();
+      expiresAt = now + leaseDuration;
       const result = await env.DB.prepare(
         'INSERT INTO basecamp_locks (owner_id,token,expires_at) VALUES (?,?,?) ON CONFLICT(owner_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE basecamp_locks.expires_at < ?',
       )
-        .bind(owner, token, now + 120000, now)
+        .bind(owner, token, expiresAt, now)
         .run();
       if (result.meta.changes) break;
       if (now >= deadline)
@@ -115,7 +124,23 @@ export function withBasecampLock<T>(
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     try {
-      return await work();
+      return await work({
+        token,
+        // Renew between requests so a long checklist still has one writer.
+        // An expired lease or a replacement token must stop this writer.
+        async renew() {
+          const now = Date.now();
+          if (now < expiresAt - leaseDuration / 2) return;
+          const renewed = await env.DB.prepare(
+            'UPDATE basecamp_locks SET expires_at=? WHERE owner_id=? AND token=? AND expires_at>?',
+          )
+            .bind(now + leaseDuration, owner, token, now)
+            .run();
+          if (!renewed.meta.changes)
+            throw conflict('Basecamp sync was interrupted. Refresh the task.');
+          expiresAt = now + leaseDuration;
+        },
+      });
     } finally {
       await env.DB.prepare(
         'DELETE FROM basecamp_locks WHERE owner_id=? AND token=?',
@@ -187,11 +212,7 @@ export async function finishBasecamp(owner: string, query: URLSearchParams) {
         'Disconnect the current Basecamp account before switching identities.',
       );
     await saveCredentials(owner, credentials);
-    await env.DB.prepare(
-      "UPDATE basecamp_links SET next_check=0,problem=NULL WHERE owner_id=? AND phase='linked'",
-    )
-      .bind(owner)
-      .run();
+    await restartPausedChecks(owner);
     if (usesIOSTriage(owner)) {
       // Keep the authorized connection even when the board is temporarily
       // unavailable. The signed-in setup screen can repeat this read-only check.
@@ -202,6 +223,22 @@ export async function finishBasecamp(owner: string, query: URLSearchParams) {
       }
     }
   });
+}
+
+export const pausedCheck = Number.MAX_SAFE_INTEGER;
+
+// Resume only access failures. Preserve rate limits and finished links.
+async function restartPausedChecks(owner: string, board?: PreferredBoard) {
+  await env.DB.prepare(
+    "UPDATE basecamp_links SET next_check=0,problem=NULL,etag=NULL WHERE owner_id=? AND phase IN ('linked','sending') AND next_check=?" +
+      (board ? ' AND account_id=? AND project_id=? AND board_id=?' : ''),
+  )
+    .bind(
+      owner,
+      pausedCheck,
+      ...(board ? [board.accountId, board.projectId, board.boardId] : []),
+    )
+    .run();
 }
 
 export async function findPreferredBoard(
@@ -238,6 +275,7 @@ export async function findPreferredBoard(
     column: destination.column,
   };
   await saveCredentials(owner, credentials);
+  await restartPausedChecks(owner, credentials.preferred);
   return credentials.preferred;
 }
 
@@ -257,6 +295,34 @@ export async function access(owner: string) {
   return credentials;
 }
 
+export type ApprovedStep = { title: string; done: boolean; key: string };
+
+// Only the originally reviewed checklist is eligible for retries. Credentials,
+// notes and original input are never part of the temporary transfer record.
+export function sealSteps(
+  owner: string,
+  taskId: string,
+  steps: ApprovedStep[],
+) {
+  return seal(
+    steps,
+    secret(),
+    JSON.stringify(['basecamp-steps', owner, taskId]),
+  );
+}
+
+export function approvedSteps(owner: string, link: Link) {
+  if (!link.step_plan)
+    throw conflict(
+      'The original checklist is unavailable. Finish the subtasks in Basecamp.',
+    );
+  return unseal<ApprovedStep[]>(
+    link.step_plan,
+    secret(),
+    JSON.stringify(['basecamp-steps', owner, link.task_id]),
+  );
+}
+
 export type Link = {
   task_id: string;
   account_id: string;
@@ -265,6 +331,9 @@ export type Link = {
   card_id: string | null;
   phase: 'creating' | 'sending' | 'linked' | 'finished';
   pending_completion: string | null;
+  step_plan: string | null;
+  step_ids: string | null;
+  next_check: number;
   etag: string | null;
   problem: string | null;
 };

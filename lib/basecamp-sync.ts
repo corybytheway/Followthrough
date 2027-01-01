@@ -1,9 +1,15 @@
 // Created by Cory McCabe
 import { env } from 'cloudflare:workers';
-import { Basecamp, ProviderError, type Credentials } from './basecamp-api';
+import {
+  Basecamp,
+  ProviderError,
+  type Card,
+  type Credentials,
+} from './basecamp-api';
 import { linkTarget } from './basecamp-send';
 import {
   access,
+  pausedCheck,
   readLink,
   withBasecampLock,
   type Link,
@@ -24,16 +30,19 @@ async function checked(
   },
 ) {
   await env.DB.prepare(
-    'UPDATE basecamp_links SET phase=?,etag=?,problem=?,next_check=? WHERE owner_id=? AND task_id=? AND phase=?',
+    `UPDATE basecamp_links SET phase=?,etag=?,problem=?,next_check=?
+     ${options.finished ? ',step_plan=NULL,step_ids=NULL,pending_completion=NULL' : ''}
+     WHERE owner_id=? AND task_id=? AND phase=? AND card_id=?`,
   )
     .bind(
-      options.finished ? 'finished' : 'linked',
+      options.finished ? 'finished' : link.phase,
       options.etag ?? null,
       options.problem ?? null,
       options.next ?? Date.now() + (options.problem ? 300000 : 45000),
       owner,
       link.task_id,
-      'linked',
+      link.phase,
+      link.card_id,
     )
     .run();
 }
@@ -44,8 +53,10 @@ export async function checkCard(
   owner: string,
   link: Link,
   credentials: Credentials,
+  fetched?: { card: Card; etag: string | null },
 ) {
-  if (link.phase !== 'linked' || !link.card_id) return;
+  if ((link.phase !== 'linked' && link.phase !== 'sending') || !link.card_id)
+    return;
   const current = await readWorkspace(owner);
   const task = current.workspace.tasks.find((t) => t.id === link.task_id);
   if (
@@ -57,8 +68,12 @@ export async function checkCard(
     await checked(owner, link, { finished: true });
     return;
   }
-  const client = new Basecamp(credentials, link.account_id);
-  const result = await client.card(linkTarget(link), link.etag);
+  const result =
+    fetched ??
+    (await new Basecamp(credentials, link.account_id).card(
+      linkTarget(link),
+      link.etag,
+    ));
   // A column label, subtask count or archived recording is never proof of completion.
   if (!result || !result.card.completed) {
     await checked(owner, link, { etag: result ? result.etag : link.etag });
@@ -85,7 +100,7 @@ export async function checkCard(
 // calendar. Bound provider requests and rotate by the oldest due check.
 export async function checkBasecampLinks() {
   const { results } = await env.DB.prepare(
-    "SELECT owner_id,task_id FROM basecamp_links WHERE phase='linked' AND next_check<=? ORDER BY next_check,linked_at LIMIT 12",
+    "SELECT owner_id,task_id FROM basecamp_links WHERE phase IN ('linked','sending') AND card_id IS NOT NULL AND next_check<=? ORDER BY next_check,linked_at LIMIT 12",
   )
     .bind(Date.now())
     .all<{ owner_id: string; task_id: string }>();
@@ -105,7 +120,11 @@ export async function checkBasecampLinks() {
           for (const task of tasks) {
             if (Date.now() - started > 17500) break;
             const link = await readLink(owner, task);
-            if (link?.phase !== 'linked') continue;
+            if (
+              (link?.phase !== 'linked' && link?.phase !== 'sending') ||
+              link.next_check > Date.now()
+            )
+              continue;
             try {
               credentials ??= await access(owner);
               await checkCard(owner, link, credentials);
@@ -115,19 +134,19 @@ export async function checkBasecampLinks() {
                   ? error.message
                   : 'Couldn’t check this card. Followthrough will try again.';
               // Stop automatic checks for an inaccessible item until a manual
-              // check or reconnect. Never interpret lost access as Done.
+              // board verification or reconnect. Never interpret lost access as Done.
               const paused =
                 error instanceof ProviderError &&
                 [401, 403, 404].includes(error.httpCode);
               await checked(owner, link, {
                 problem,
-                next: paused ? Number.MAX_SAFE_INTEGER : undefined,
+                next: paused ? pausedCheck : undefined,
               });
               if (error instanceof ProviderError && error.httpCode === 429) {
                 const next =
                   Date.now() + 1000 * Math.max(60, error.retryAfterSeconds);
                 await env.DB.prepare(
-                  "UPDATE basecamp_links SET next_check=MAX(next_check,?) WHERE owner_id=? AND phase='linked'",
+                  "UPDATE basecamp_links SET next_check=MAX(next_check,?) WHERE owner_id=? AND phase IN ('linked','sending')",
                 )
                   .bind(next, owner)
                   .run();

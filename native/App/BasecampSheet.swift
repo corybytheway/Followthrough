@@ -30,14 +30,9 @@ struct BasecampReply: Decodable, Sendable {
     }
 
     struct Preview: Decodable, Sendable {
-        struct Step: Decodable, Sendable {
-            let title: String
-            let done: Bool
-        }
-
         let column, title, notes, source, fingerprint: String
         let dueDate: String?
-        let steps: [Step]
+        let steps: [FTStep]
     }
 
     let configured, connected, canSetUp, iosTriage: Bool?
@@ -86,6 +81,10 @@ struct BasecampSettingsSection: View {
                         Label("Connected", systemImage: "checkmark.circle")
                     }
                     BasecampSettingsLink(store: store, title: "Basecamp settings")
+                    Button("Reconnect Basecamp") { Task { await run("connect") } }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.followBlue)
+                        .accessibilityIdentifier("basecampReconnect")
                     Button("Disconnect Basecamp", role: .destructive) { disconnecting = true }
                         .buttonStyle(.plain)
                         .foregroundStyle(.red)
@@ -526,12 +525,14 @@ private struct BasecampContents: View {
         if !preview.steps.isEmpty {
             BasecampField(title: "Subtasks") {
                 VStack(alignment: .leading, spacing: 7) {
-                    ForEach(preview.steps, id: \.title) { step in
+                    ForEach(preview.steps) { step in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: step.done ? "checkmark.square.fill" : "square")
                                 .foregroundStyle(.secondary)
                                 .accessibilityLabel(step.done ? "Completed" : "Open")
-                            Text(step.title).strikethrough(step.done)
+                            Text(step.title)
+                                .strikethrough(step.done)
+                                .accessibilityIdentifier("basecampStep-" + step.id)
                         }
                     }
                 }
