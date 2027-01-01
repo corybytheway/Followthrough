@@ -176,6 +176,7 @@ struct SettingsView: View {
         }
         .sheet(item: $deletionTarget) { target in
             DeleteAccountScreen(store: store, account: target.id)
+                .captureSheet(store)
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
@@ -185,7 +186,11 @@ struct SettingsView: View {
                 Task { await store.disconnect() }
             }
         }
-        .sheet(isPresented: $showForwarding) { ForwardingSettings(store: store).id(store.watchWorkspaceID) }
+        .sheet(isPresented: $showForwarding) {
+            ForwardingSettings(store: store)
+                .id(store.watchWorkspaceID)
+                .captureSheet(store)
+        }
         .task { await loadCalendars() }
         // Form aligns section IDs to their first row. Aligning the first
         // section to the bottom clamps at the top, revealing its header too.

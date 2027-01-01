@@ -167,21 +167,15 @@ struct RootView: View {
         .modifier(CapturePresentation(store: store))
         .sheet(item: $store.selectedTask, onDismiss: store.openPendingTask) { task in
             TaskEditor(store: store, task: task)
-                #if os(iOS)
-                .modifier(CapturePresentation(store: store, inSheet: true))
-                #endif
+                .captureSheet(store)
         }
         .sheet(item: $store.projectEditor, onDismiss: store.openPendingTask) { destination in
             ProjectEditor(store: store, project: destination.project)
-                #if os(iOS)
-                .modifier(CapturePresentation(store: store, inSheet: true))
-                #endif
+                .captureSheet(store)
         }
         .sheet(isPresented: $store.photoReviewPresented, onDismiss: store.openPendingTask) {
             PhotoCaptureReviewView(store: store)
-                #if os(iOS)
-                .modifier(CapturePresentation(store: store, inSheet: true))
-                #endif
+                .captureSheet(store)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.hasRejectedPhotoDrafts || !store.photoCaptures.isEmpty {
@@ -469,7 +463,7 @@ struct WorkspaceSaveStatus: View {
         // moving the search field or page. A successful save has no control.
         .frame(width: statusSize, height: statusSize)
         .popover(isPresented: $showingDetails, arrowEdge: .top) {
-            WorkspaceSaveDetails(store: store)
+            WorkspaceSaveDetails(store: store, showingDetails: $showingDetails)
                 .presentationCompactAdaptation(.popover)
         }
     }
@@ -477,6 +471,7 @@ struct WorkspaceSaveStatus: View {
 
 private struct WorkspaceSaveDetails: View {
     @Bindable var store: WorkspaceStore
+    @Binding var showingDetails: Bool
     @State private var confirmingDiscard = false
     @State private var discardID: String?
 
@@ -486,6 +481,10 @@ private struct WorkspaceSaveDetails: View {
                 Label(store.blockedMutation ? "Review saved changes" : "Could not sync", systemImage: "exclamationmark.icloud")
                     .font(.headline)
                 Text(error).font(.callout).foregroundStyle(Color.secondary)
+            } else if let request = store.rejectedCapture {
+                Label("A request needs editing", systemImage: "exclamationmark.circle")
+                    .font(.headline)
+                Text(request.captureRejection ?? "").font(.callout).foregroundStyle(.secondary)
             } else if store.savedChangeNeedingReview != nil {
                 Label("Review saved changes", systemImage: "exclamationmark.icloud")
                     .font(.headline)
@@ -506,19 +505,27 @@ private struct WorkspaceSaveDetails: View {
                 Label("All changes saved", systemImage: "checkmark.icloud")
                     .font(.headline)
             }
-            if !store.pending.isEmpty {
-                Text(store.pending.count == 1 ? "1 change is saved on this device and waiting to sync." : "\(store.pending.count) changes are saved on this device and waiting to sync.")
+            let waiting = store.pending.count { $0.captureRejection == nil }
+            if waiting > 0 {
+                Text(waiting == 1 ? "1 change is saved on this device and waiting to sync." : "\(waiting) changes are saved on this device and waiting to sync.")
                     .font(.callout).foregroundStyle(Color.secondary)
             }
             if !store.connected {
                 Button("Reconnect") { store.connect() }
                     .disabled(store.authorizing)
-            } else if store.error != nil || !store.pending.isEmpty || store.blockedMutation {
+            } else if store.error != nil || waiting > 0 || store.blockedMutation {
                 Button("Retry") { store.retry() }
                     .disabled(store.syncing)
             } else if store.suggestionSyncError != nil {
                 Button("Retry suggestions") { Task { await store.refreshSuggestions(check: true, force: true) } }
                     .disabled(store.syncing || store.updatingSuggestions)
+            }
+            if store.rejectedCapture != nil {
+                Button("Review capture") {
+                    showingDetails = false
+                    store.focusCapture()
+                }
+                .accessibilityIdentifier("reviewRejectedCapture")
             }
             if store.reviewableTaskConflict != nil {
                 Button("Review saved task") { store.reviewSavedTask() }
@@ -539,6 +546,7 @@ private struct WorkspaceSaveDetails: View {
         .fixedSize(horizontal: false, vertical: true)
         .sheet(item: $store.taskConflict) { conflict in
             TaskSyncConflictView(store: store, conflict: conflict)
+                .captureSheet(store)
         }
         .confirmationDialog("Discard this saved edit?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Discard saved edit", role: .destructive) {
@@ -1652,6 +1660,7 @@ private struct ProjectColorSelection {
     func matches(_ other: String) -> Bool { hex.caseInsensitiveCompare(other) == .orderedSame }
 }
 private struct ProjectColorPalette: View {
+    let store: WorkspaceStore
     @Binding var selection: ProjectColorSelection
     #if os(macOS)
     @State private var colorPanel = ProjectColorPanelPresenter()
@@ -1712,6 +1721,7 @@ private struct ProjectColorPalette: View {
                     .padding(.vertical,12)
                     .background(.bar)
                 }
+                .captureSheet(store)
         }
         #endif
     }
@@ -1872,7 +1882,7 @@ struct ProjectEditor: View {
                     TextField("Description",text:$detail,axis:.vertical).lineLimit(3...6)
                 }
                 Section("Color") {
-                    ProjectColorPalette(selection:$projectColor)
+                    ProjectColorPalette(store: store, selection:$projectColor)
                 }
                 ProjectKeywordsEditor(
                     keywords: $keywords, input: $keywordInput,
@@ -2112,7 +2122,7 @@ struct MenuBarContent: View {
                         assistantChoiceTask = nil
                     }
                 }
-                .taskHandoffInstructions(handoff: $preparedHandoff, onOpen: openPreparedHandoff)
+                .taskHandoffInstructions(store: store, handoff: $preparedHandoff, onOpen: openPreparedHandoff)
             } else {
                 Text(store.workspace == nil ? "Connect your workspace to get started." : "That’s it for today!")
                     .font(.headline)

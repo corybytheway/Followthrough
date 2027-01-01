@@ -452,6 +452,8 @@ struct PendingMutation: Codable, Identifiable, Sendable {
     var sendsCaptureReceipt: Bool? = nil
     // Optional so an outbox written before conflict review was supported still loads.
     var needsTaskReview: Bool? = nil
+    // A rejected capture can be corrected independently of later requests.
+    var captureRejection: String? = nil
 
     var taskIDNeedingReview: String? {
         guard needsTaskReview == true, case .string(let id) = body["id"] else { return nil }
@@ -465,6 +467,7 @@ extension Array where Element == PendingMutation {
     var nextSendableMutation: PendingMutation? {
         let pausedTasks = taskIDsNeedingReview
         return first { operation in
+            guard operation.captureRejection == nil else { return false }
             guard case .string(let id) = operation.body["id"] else { return true }
             return !pausedTasks.contains(id)
         }

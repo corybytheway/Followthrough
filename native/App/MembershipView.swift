@@ -56,10 +56,12 @@ struct MembershipPresentation: ViewModifier {
             #else
             .sheet(isPresented: $store.showMembership, onDismiss: { store.proOfferReason = nil }) {
                 PhoneMembershipScreen(store: store, reason: store.proOfferReason)
+                    .captureSheet(store)
             }
             #if DEBUG
             .sheet(isPresented: $store.showProPreview) {
                 PhoneMembershipScreen()
+                    .captureSheet(store)
             }
             #endif
             #endif

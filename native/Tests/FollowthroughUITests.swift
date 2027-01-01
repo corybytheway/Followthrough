@@ -828,6 +828,137 @@ final class FollowthroughUITests: XCTestCase {
             .withOffset(CGVector(dx: -12, dy: 0)).tap()
     }
 
+    private func invokeCaptureOverSheet() async throws -> XCUIElement {
+        switchAwayFromCapture()
+        #if FT_TEST_IOS_27 && canImport(AppIntentsTesting)
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
+        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
+        try await definitions.intents["ControlCaptureIntent"].makeIntent().run()
+        #else
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "followthrough://capture")))
+        #endif
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let input = app.descendants(matching: .any)["captureInput"].firstMatch
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        assertCaptureFocused()
+        return input
+    }
+
+    func testDirectCaptureAboveSettingsSheets() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        let state = try await captureFixtureState()
+        guard (state["workspace"] as? [String: Any])?["membership"] != nil else {
+            throw XCTSkip("Start the capture fixture with --membership")
+        }
+        tapTab("Settings")
+        var draft = ""
+        for (id, title) in [("membershipSettings", "Membership"), ("emailForwardingSettings", "Email forwarding")] {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            button.tap()
+            let done = app.buttons["Done"].firstMatch
+            XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            let input = try await invokeCaptureOverSheet()
+            if !draft.isEmpty { XCTAssertEqual(input.value as? String, draft) }
+            input.typeText("Task")
+            draft += "Task"
+            XCTAssertEqual(input.value as? String, draft)
+            record("Capture over " + title)
+            try dismissCaptureOverEditor()
+            XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            done.tap()
+        }
+    }
+
+    func testDirectCaptureAboveProjectColorPicker() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        tapTab("Projects")
+        let add = app.buttons["newProject"].firstMatch
+        if !add.waitForExistence(timeout: 2), app.buttons["projectOptions"].exists {
+            app.buttons["projectOptions"].tap()
+        }
+        add.tap()
+        let name = app.textFields["projectName"].firstMatch
+        name.tap()
+        name.typeText("Studio draft")
+        let color = app.buttons["projectCustomColor"].firstMatch
+        scrollTo(color)
+        color.tap()
+        let done = app.buttons["doneProjectColorPicker"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        let input = try await invokeCaptureOverSheet()
+        input.typeText("Order paint")
+        XCTAssertEqual(input.value as? String, "Order paint")
+        record("Capture over custom color")
+        try dismissCaptureOverEditor()
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        record("Color picker restored")
+        done.tap()
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(name.value as? String, "Studio draft")
+    }
+
+    func testRejectedCaptureDoesNotBlockLaterDraft() async throws {
+        try await prepareCaptureLaunch()
+        defer { app.terminate() }
+        addTeardownBlock { try await FollowthroughUITests.setCaptureFixtureMode("online") }
+        let id = UUID().uuidString.prefix(8)
+        let first = "Rejected \(id)"
+        let second = "Later draft \(id)"
+        let url = try XCTUnwrap(URL(string: "followthrough://capture"))
+        let input = app.descendants(matching: .any)["captureInput"].firstMatch
+        let submit = app.buttons["captureSubmit"].firstMatch
+        let edit = app.buttons["editEarlierCapture"].firstMatch
+        tapTab("Tasks")
+        try await Self.setCaptureFixtureMode("hold-rejection")
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        input.typeText(first)
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["captureProgress"].waitForExistence(timeout: 6))
+        try await assertCaptureCount(1, for: first)
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        input.typeText(second)
+        try await Self.setCaptureFixtureMode("online")
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(input.value as? String, second)
+        record("Recover previous request beside a new draft")
+        edit.tap()
+        XCTAssertEqual(input.value as? String, first)
+        app.buttons["cancelCaptureEdit"].tap()
+        XCTAssertEqual(input.value as? String, second)
+        submit.tap()
+        XCTAssertTrue(app.buttons["captureDone"].waitForExistence(timeout: 12))
+        try await assertCaptureCount(1, for: second)
+        record("Second request saved independently")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        edit.tap()
+        XCTAssertEqual(input.value as? String, first)
+        input.typeText(" corrected")
+        let corrected = try XCTUnwrap(input.value as? String)
+        XCTAssertTrue(corrected.contains("corrected"))
+        submit.tap()
+        XCTAssertTrue(edit.waitForNonExistence(timeout: 5))
+        for _ in 0..<40 {
+            if try await savedCaptureTasks().contains(where: { $0["source"] as? String == corrected }) { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        let tasks = try await savedCaptureTasks()
+        XCTAssertFalse(tasks.contains { $0["source"] as? String == first })
+        for marker in [second, corrected] {
+            XCTAssertEqual(tasks.filter { $0["source"] as? String == marker }.count, 1)
+        }
+        try await assertCaptureCount(1, for: first)
+        try await assertCaptureCount(1, for: corrected)
+    }
+
     func testDirectCaptureKeepsProjectDraft() async throws {
         try await prepareCaptureLaunch()
         defer { app.terminate() }
@@ -841,18 +972,7 @@ final class FollowthroughUITests: XCTestCase {
         name.typeText(" draft")
         let draft = try XCTUnwrap(name.value as? String)
         XCTAssertTrue(draft.contains("draft"))
-        switchAwayFromCapture()
-        #if FT_TEST_IOS_27 && canImport(AppIntentsTesting)
-        guard #available(iOS 27.0, *) else { throw XCTSkip("Requires AppIntentsTesting.") }
-        let definitions = IntentDefinitions(bundleIdentifier: "dev.ethosapps.followthrough.local")
-        try await definitions.intents["ControlCaptureIntent"].makeIntent().run()
-        #else
-        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "followthrough://capture")))
-        #endif
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        let input = app.descendants(matching: .any)["captureInput"].firstMatch
-        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        assertCaptureFocused()
+        let input = try await invokeCaptureOverSheet()
         // Tap the onscreen keys without explicitly focusing the field. Injected
         // text alone can reach a first responder hidden behind the project.
         for letter in ["T", "a", "s", "k"] {

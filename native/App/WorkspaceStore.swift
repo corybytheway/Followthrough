@@ -92,7 +92,13 @@ import Security
     var isLocalWorkspace: Bool { ["localhost", "127.0.0.1", "::1"].contains(URL(string: server)?.host ?? "") }
     private var blockedOperation: PendingMutation? { pending.first { $0.id == blockingMutationID } }
     var savedChangeNeedingReview: PendingMutation? {
-        blockedOperation ?? pending.first { $0.taskIDNeedingReview != nil }
+        blockedOperation ?? pending.first { $0.taskIDNeedingReview != nil } ?? rejectedCapture
+    }
+    var rejectedCapture: PendingMutation? {
+        pending.first { $0.captureRejection != nil }
+    }
+    private func captureRejection(for id: String) -> String? {
+        pending.first { $0.id == id }?.captureRejection
     }
     var hasChangesToSend: Bool { !blockedMutation && pending.nextSendableMutation != nil }
     func isTaskPaused(_ id: String) -> Bool {
@@ -575,9 +581,9 @@ import Security
             guard identity == workspaceIdentity else { return }
             NativeSyncLog.record("sync_failed", status: (error as? APIError)?.status, count: pending.count)
             self.error = error.localizedDescription
-            if let receipt = captureReceipt, pending.contains(where: { $0.id == receipt.id }) {
-                captureReceipt?.phase = blockingMutationID == receipt.id
-                    ? .needsAttention(error.localizedDescription) : .queued(error.localizedDescription)
+            if let receipt = captureReceipt, pending.contains(where: { $0.id == receipt.id }),
+               captureRejection(for: receipt.id) == nil {
+                captureReceipt?.phase = .queued(error.localizedDescription)
             }
             if let receipt = photoSaveReceipt, pending.contains(where: { $0.id == receipt.id }) {
                 photoSaveReceipt?.phase = blockingMutationID == receipt.id
@@ -674,6 +680,20 @@ import Security
                 NativeSyncLog.record("edit_needs_review", count: pending.count)
             } catch let failure as APIError {
                 guard identity == workspaceIdentity else { throw CancellationError() }
+                // Only a definitive inbox rejection can be edited with a new
+                // request ID. Ambiguous failures still retry the original ID.
+                if operation.endpoint == "api/native/inbox", failure.status == 400 || failure.status == 409 {
+                    guard let index = pending.firstIndex(where: { $0.id == operation.id }) else { throw CancellationError() }
+                    pending[index].captureRejection = failure.localizedDescription
+                    guard persist() else {
+                        pending[index].captureRejection = nil
+                        throw APIError.response(0, storageError ?? "Could not save the rejected request on this device.")
+                    }
+                    if captureReceipt?.id == operation.id {
+                        captureReceipt?.phase = .needsAttention(failure.localizedDescription)
+                    }
+                    continue
+                }
                 if failure.status == 409 || failure.status == 400 || (failure.status == 413 && operation.body["action"] == .string("capture_tasks")) {
                     blockingMutationID = operation.id
                 }
@@ -733,9 +753,25 @@ import Security
         }
     }
 
+    // A sheet can present another sheet. Only the frontmost one may accept a
+    // new capture. Opening a sheet from the card (e.g. See Pro) leaves it below.
+    private var captureSheets: [UUID] = []
+    private var captureTarget: UUID?
+
+    func captureSheetAppeared(_ id: UUID) {
+        guard !captureSheets.contains(id) else { return }
+        captureSheets.append(id)
+    }
+
+    func captureSheetDisappeared(_ id: UUID) {
+        captureSheets.removeAll { $0 == id }
+        if captureTarget == id { captureTarget = captureSheets.last }
+        if captureSheets.isEmpty { openPendingTask() }
+    }
+
     var captureOverSheet: Bool {
         #if os(iOS)
-        selectedTask != nil || photoReviewPresented || projectEditor != nil
+        !captureSheets.isEmpty || selectedTask != nil || photoReviewPresented || projectEditor != nil
         #else
         false
         #endif
@@ -760,8 +796,14 @@ import Security
         #if os(macOS)
         guard selectedTask == nil else { return }
         #endif
+        captureTarget = captureSheets.last
         captureFocused = true
         captureFocusRequestID = UUID()
+    }
+    func presentsCapture(on sheet: UUID?) -> Bool {
+        guard captureFocused else { return false }
+        if let sheet { return captureSheets.last == sheet && captureTarget == sheet }
+        return !captureOverSheet
     }
     func dismissCaptureFocus() {
         captureFocused = false
@@ -776,16 +818,35 @@ import Security
         captureReceipt = nil
         if !another { captureFocused = false }
     }
+    #if os(macOS)
     func editBlockedCapture() {
-        guard !syncing, let receipt = captureReceipt, blockingMutationID == receipt.id,
-              let index = pending.firstIndex(where: { $0.id == receipt.id }) else { return }
-        // Only a rejected (400/409) request can be edited. Transport failures
-        // retain the same request ID until its committed result is confirmed.
-        let removed = pending.remove(at: index)
-        guard persist() else { pending.insert(removed, at: index); return }
-        captureText = receipt.source; captureReceipt = nil
-        blockingMutationID = nil; error = storageError
-        Task { await sync() }
+        guard let receipt = captureReceipt, captureRejection(for: receipt.id) != nil else { return }
+        discardSavedChange(id: receipt.id)
+    }
+    #endif
+
+    func correctCapture(id: String, source: String) -> Bool {
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf16.count <= 8000 else {
+            error = "Enter a task with up to 8,000 characters."
+            return false
+        }
+        guard !authorizing, let index = pending.firstIndex(where: { $0.id == id && $0.captureRejection != nil }) else {
+            error = "This request is no longer available to edit."
+            return false
+        }
+        // Replace the paused request atomically. Neither opening the editor
+        // nor cancelling it removes the original from durable storage.
+        let previous = pending[index]
+        let replacement = PendingMutation(endpoint: "api/native/inbox", body: ["source": .string(text)], title: text)
+        pending[index] = replacement
+        guard persist() else { pending[index] = previous; return false }
+        if captureReceipt?.id == id {
+            captureText = text
+            captureReceipt = CaptureReceipt(id: replacement.id, source: text, phase: .queued(nil))
+        }
+        Task { await sync(afterExternalChange: true) }
+        return true
     }
     func synchronizeDeviceTimeZone() {
         guard connected, let workspace else { return }
@@ -821,12 +882,13 @@ import Security
         // unrelated workspace refreshes or altering the user's open draft.
         for _ in 0..<200 {
             if let ids = shortcutCaptureIDs[operation.id], !ids.isEmpty { return ids }
+            if captureRejection(for: operation.id) != nil { break }
             try await Task.sleep(for: .milliseconds(100))
             if !syncing { break }
         }
         if let ids = shortcutCaptureIDs[operation.id], !ids.isEmpty { return ids }
-        if blockingMutationID == operation.id {
-            throw APIError.response(400, error ?? "This request needs review. It is saved on this device.")
+        if let rejection = captureRejection(for: operation.id) {
+            throw APIError.response(400, rejection)
         }
         return nil
     }
@@ -916,6 +978,7 @@ import Security
     }
 
     func watchCaptureFailure(for request: WatchCaptureRequest) -> String? {
+        if let rejection = captureRejection(for: request.id) { return rejection }
         guard blockingMutationID == request.id else { return nil }
         return error ?? "This capture needs attention in Followthrough on your iPhone. Your request is saved."
     }
@@ -1088,7 +1151,7 @@ import Security
     }
     func discardSavedChange(id: String) {
         guard !syncing, let index = pending.firstIndex(where: { $0.id == id }),
-              blockingMutationID == id || pending[index].taskIDNeedingReview != nil else { return }
+              blockingMutationID == id || pending[index].taskIDNeedingReview != nil || pending[index].captureRejection != nil else { return }
         let removed = pending.remove(at: index)
         guard persist() else { pending.insert(removed, at: index); return }
         #if os(iOS)
