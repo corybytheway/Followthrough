@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { TaskHandoffButton } from '@/components/task-handoff-button';
+import { BasecampButton } from '@/components/basecamp-dialog';
 import { AIAssistantSettings } from '@/components/ai-assistant-settings';
 import { reviewedHandoffTarget } from '@/lib/assistant-launch';
 import { googleConnectionResult } from '@/lib/google-connection-result';
@@ -22,6 +23,7 @@ import { BrandMark } from '@/components/brand-mark';
 import {
   ArrowUpRight,
   CalendarDays,
+  Columns3,
   ListTodo,
   FolderOpen,
   Settings2,
@@ -1689,6 +1691,13 @@ function TaskEditor({
           onConflict={onHandoffConflict}
         />
       )}
+      {initial.id && state.integrations.basecampAvailable && (
+        <BasecampButton
+          key={`${initial.id}:${initial.updatedAt}`}
+          task={initial}
+          disabled={!handoffTarget || saving || dirty}
+        />
+      )}
       {initial.captureMode === 'basic' && initial.estimateProvisional && (
         <div className="draft-note">
           <strong>Basic capture</strong>
@@ -2291,6 +2300,15 @@ function SettingsPanel({
         <CalendarSettings />
         <SuggestionSettings />
         <OpenAISettings />
+        {state.integrations.basecampAvailable && (
+          <div className="settings-card">
+            <Columns3 />
+            <h2>Basecamp</h2>
+            <Link href="/settings/basecamp" className="basecamp-link">
+              Basecamp settings <ArrowRight className="inline size-4" />
+            </Link>
+          </div>
+        )}
         {(state.membership?.features.emailForwarding ||
           state.integrations.email.connected) && (
           <EmailForwarding membership={state.membership} />

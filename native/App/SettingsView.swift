@@ -66,6 +66,7 @@ struct SettingsView: View {
             }
             WorkHoursSettings(store: store, settings: settings)
             AIAssistantSettings(store: store)
+            BasecampSettingsSection(store: store)
             #if os(iOS)
             QuickCaptureSettings()
             // if store.workspace?.membership?.widgetAccess.allowsQuickEntry(at: .now) != false {

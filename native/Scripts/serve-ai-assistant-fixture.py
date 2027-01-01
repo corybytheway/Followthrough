@@ -149,7 +149,25 @@ def main():
                     persist()
                     lock.notify_all()
                     self.respond(200, {'state': workspace, 'result': {}})
+                elif self.path == '/__fixture/basecamp':
+                    workspace['tasks'][0].update(
+                        title='Add a legend to the turbulence map', dueDate='2027-01-08',
+                        notes='Label each color on the iPhone map. Keep the flight path visible when the legend is open.',
+                        source='Show what the colors mean on iPhone by Jan 8. Check dark mode too.',
+                        steps=[{'id': 'color', 'title': 'Confirm the color labels', 'done': True},
+                               {'id': 'map', 'title': 'Add a collapsible legend', 'done': False},
+                               {'id': 'test', 'title': 'Check the route in light and dark mode', 'done': False},
+                               {'id': 'again', 'title': 'Confirm the color labels', 'done': False}])
+                    workspace['revision'] += 1
+                    persist()
+                    lock.notify_all()
+                    self.respond(204)
+                elif self.path == '/__fixture/basecamp-move':
+                    state['basecampMove'] = 'pending'
+                    self.respond(204)
                 elif self.path == '/__fixture/reset-chooser':
+                    state.pop('basecampLink', None)
+                    state.pop('basecampMove', None)
                     # The delayed response test replaces the task and enables the chooser.
                     workspace.update(copy.deepcopy(initial_workspace))
                     state['holdChooser'] = False
@@ -169,6 +187,52 @@ def main():
                     persist()
                     lock.notify_all()
                     self.respond(204)
+                elif self.path == '/__fixture/basecamp-done' and state.get('basecampLink'):
+                    state['basecampLink']['phase'] = 'finished'
+                    workspace['tasks'][0].update(status='done', completedAt=datetime.now(now.tzinfo).isoformat(), remainingMinutes=0)
+                    workspace['revision'] += 1
+                    workspace['blocks'] = []
+                    persist()
+                    lock.notify_all()
+                    self.respond(204)
+                elif self.path == '/api/native/handoff' and 'basecamp' in body:
+                    request = body['basecamp']
+                    item = workspace['tasks'][0]
+                    action = request['action']
+                    if action == 'connection':
+                        self.respond(200, {'configured': True, 'connected': True})
+                        return
+                    if action == 'connect':
+                        # Keep this in the test workspace. Never launch real OAuth.
+                        self.respond(409, {'error': 'Simulated Basecamp sign-in unavailable.'})
+                        return
+                    if request.get('taskId') != item['id'] or request.get('expectedUpdatedAt') != item['updatedAt']:
+                        self.respond(409, {'error': 'Stale Basecamp task.'})
+                        return
+                    if action == 'preview' and state.get('basecampMove') == 'pending':
+                        state['basecampMove'] = 'moved'
+                    project_id, project = ('22', 'Design') if state.get('basecampMove') == 'moved' else ('10', 'Demo')
+                    if action == 'boards':
+                        self.respond(200, {'boards': [{'id': '4', 'projectId': project_id, 'name': project + ' · iOS App'}]})
+                        return
+                    if action in ('preview', 'send') and (request.get('projectId'), request.get('boardId')) != (project_id, '4'):
+                        self.respond(409, {'error': 'The Card Table moved to another project. Reload and review the destination.'})
+                        return
+                    if action == 'preview':
+                        self.respond(200, {'preview': {
+                            'account': 'Test account', 'project': project, 'board': 'iOS App',
+                            'column': 'Triage', 'title': item['title'], 'dueDate': item.get('dueDate'),
+                            'notes': item['notes'], 'source': item['source'] if request.get('includeSource') else '',
+                            'steps': item['steps'], 'fingerprint': 'reviewed-demo'
+                        }})
+                        return
+                    if action == 'send':
+                        if request.get('fingerprint') != 'reviewed-demo' or request.get('includeSource') or request.get('cardUrl'):
+                            self.respond(400, {'error': 'Review this draft without source text.'})
+                            return
+                        state['basecampLink'] = {'phase': 'linked', 'url': f'https://3.basecamp.com/12/buckets/{project_id}/card_tables/cards/5'}
+                    self.respond(200, {'configured': True, 'iosTriage': True, 'accounts': [{'id': '12', 'name': 'Test account'}],
+                                       'link': state.get('basecampLink')})
                 elif self.path == '/api/native/handoff':
                     if body.get('expectedUpdatedAt') != workspace['tasks'][0]['updatedAt']:
                         self.respond(409, {'error': 'Stale handoff version.'})

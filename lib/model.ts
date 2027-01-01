@@ -183,6 +183,7 @@ export type Snapshot = Workspace & {
       allowedSenders: string[];
     };
     emailSetupAvailable: boolean;
+    basecampAvailable?: boolean;
   };
 };
 export const COLORS = [

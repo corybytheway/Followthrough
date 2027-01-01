@@ -19,6 +19,8 @@ type Row = { document: string; revision: number };
 const flags = async (ownerId: string) => ({
   ai: await hasOpenAIConnection(ownerId),
   email: await emailCaptureStatus(ownerId),
+  basecampAvailable: calendarConfig().CALENDAR_BACKGROUND_OWNER_ID === ownerId ||
+    Boolean(calendarConfig().BASECAMP_CLIENT_ID && calendarConfig().BASECAMP_CLIENT_SECRET),
   emailSetupAvailable:
     calendarConfig().CALENDAR_BACKGROUND_OWNER_ID === ownerId,
   ...(await calendarFlags(ownerId)),

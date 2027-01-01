@@ -80,6 +80,8 @@ struct TaskEditor: View {
                         onNextWeek: { performAction { store.postpone($0, nextWeek: true) } }
                     )
                     .disabled(validationError != nil || store.isTaskPaused(task.id))
+                    BasecampTaskAction(store: store, task: currentTask,
+                                       canSend: draft.active && canHandoff && !openingHandoff)
                     TaskPlanningFields(draft: $draft, time: $time, minuteFocus: $minuteFocus, sessionMinutes: sessionMinutes,
                                        canLog: draft.active, canFinish: workspace?.hasUnfinishedPrerequisites(for: draft) != true)
                     if !draft.steps.isEmpty { SuggestedStepsSection(steps: $draft.steps) }

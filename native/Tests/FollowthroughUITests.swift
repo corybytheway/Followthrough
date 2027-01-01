@@ -10,7 +10,7 @@ final class FollowthroughUITests: XCTestCase {
 
     // Run serve-ai-assistant-fixture.py --default-assistant perplexity on the
     // platform's loopback port. All destinations stop at paste instructions.
-    private func launchAssistantFixture() async throws -> String {
+    private func launchAssistantFixture(basecamp: Bool = false) async throws -> String {
         let server = "http://127.0.0.1:4547"
         guard let (data, _) = try? await URLSession.shared.data(from: URL(string: server + "/__fixture/state")!),
               let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -22,6 +22,11 @@ final class FollowthroughUITests: XCTestCase {
         reset.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: reset)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        if basecamp {
+            reset.url = URL(string: server + "/__fixture/basecamp")
+            let (_, loaded) = try await URLSession.shared.data(for: reset)
+            XCTAssertEqual((loaded as? HTTPURLResponse)?.statusCode, 204)
+        }
         var request = URLRequest(url: URL(string: server + "/api/native/session")!)
         request.httpMethod = "POST"
         let (session, _) = try await URLSession.shared.data(for: request)
@@ -30,6 +35,78 @@ final class FollowthroughUITests: XCTestCase {
         app.launchEnvironment["FOLLOWTHROUGH_LOCAL_STORAGE"] = "assistant-\(UUID().uuidString)"
         app.launch()
         return server
+    }
+
+    func testBasecampReconnectKeepsExistingConnection() async throws {
+        _ = try await launchAssistantFixture(basecamp: true)
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 15))
+        tapTab("Settings")
+        let reconnect = app.buttons["basecampReconnect"].firstMatch
+        scrollTo(reconnect)
+        reconnect.tap()
+        XCTAssertTrue(app.staticTexts["Simulated Basecamp sign-in unavailable."].waitForExistence(timeout: 8))
+        XCTAssertTrue(reconnect.exists)
+        XCTAssertTrue(app.buttons["Disconnect Basecamp"].firstMatch.exists)
+    }
+
+    private func openBasecampReview() {
+        let row = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND NOT identifier BEGINSWITH 'completeTask_'", "Add a legend to the turbulence map"
+        )).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        let open = app.buttons["sendToBasecamp"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+    }
+
+    func testBasecampMovedTableRequiresNewReview() async throws {
+        let server = try await launchAssistantFixture(basecamp: true)
+        defer { app.terminate() }
+        var move = URLRequest(url: URL(string: server + "/__fixture/basecamp-move")!)
+        move.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: move)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        openBasecampReview()
+        let retry = app.buttons["Try again"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        let confirm = app.buttons["basecampConfirm"]
+        XCTAssertTrue(confirm.exists)
+        XCTAssertFalse(confirm.isEnabled)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["Design · iOS App"].waitForExistence(timeout: 8))
+        XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.buttons["openInBasecamp"].exists)
+    }
+
+    func testBasecampCardReviewAndCompletion() async throws {
+        let server = try await launchAssistantFixture(basecamp: true)
+        defer { app.terminate() }
+        openBasecampReview()
+        let confirm = app.buttons["basecampConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(confirm.label, "Create")
+        XCTAssertFalse(app.buttons["Existing card"].exists)
+        XCTAssertFalse(app.buttons["basecampReview"].exists)
+        XCTAssertTrue(app.staticTexts["New cards go to Triage."].exists)
+        for stepID in ["color", "again"] {
+            XCTAssertEqual(app.staticTexts["basecampStep-" + stepID].label, "Confirm the color labels")
+        }
+        record("Basecamp new card")
+        confirm.tap()
+        XCTAssertTrue(app.buttons["openInBasecamp"].waitForExistence(timeout: 8))
+        XCTAssertFalse(confirm.exists)
+        XCTAssertFalse(app.buttons["Check completion"].exists)
+        record("Basecamp linked task")
+        var done = URLRequest(url: URL(string: server + "/__fixture/basecamp-done")!)
+        done.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: done)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        XCTAssertTrue(app.buttons["Reopen task"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["sendToBasecamp"].exists)
+        record("Basecamp completed task")
     }
 
     func testPhoneProPaywall() {

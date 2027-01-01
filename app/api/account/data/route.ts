@@ -11,6 +11,7 @@ import { reconcileIcloud } from '@/lib/icloud-calendar';
 import { googleAccess, reconcileGoogle } from '@/lib/google-calendar';
 import { InputError, object } from '@/lib/validation';
 import { withSuggestionLock } from '@/lib/suggestion-store';
+import { withBasecampLock } from '@/lib/basecamp-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,7 +77,9 @@ export async function DELETE(request: Request) {
           }
         }
       }
-      await env.DB.batch([
+      await withBasecampLock(owner, () => env.DB.batch([
+        env.DB.prepare('DELETE FROM basecamp_links WHERE owner_id = ?').bind(owner),
+        env.DB.prepare('DELETE FROM basecamp_connections WHERE owner_id = ?').bind(owner),
         env.DB.prepare(
           'DELETE FROM task_suggestion_states WHERE owner_id = ?',
         ).bind(owner),
@@ -116,7 +119,7 @@ export async function DELETE(request: Request) {
         env.DB.prepare('DELETE FROM codex_devices WHERE owner_id = ?').bind(
           owner,
         ),
-      ]);
+      ]), 30_000);
     }, { waitMs: 30_000 }));
     return Response.json(
       { ok: true, calendarCleanupPending },

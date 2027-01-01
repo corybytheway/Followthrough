@@ -69,6 +69,15 @@ export default async function PrivacyPage() {
           access in <a href="https://myaccount.google.com/connections">Google Account connections</a>.
         </p>
         <p>
+          When you connect Basecamp, Followthrough stores your credentials
+          encrypted. It reads your projects and Card Tables, sends the task
+          details you review, and checks linked cards for completion in the
+          background. Original input is optional. Until the transfer or task
+          finishes, Followthrough keeps an encrypted copy of the approved checklist
+          to retry interrupted sends. Disconnecting removes your credentials,
+          pending checklists and links. Cards stay in Basecamp.
+        </p>
+        <p>
           You can export your workspace as JSON in Settings. Beta invitees can
           erase their Followthrough data there; the app also attempts to remove
           its Google task blocks. The site owner must separately remove your
