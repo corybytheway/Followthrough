@@ -543,6 +543,10 @@ private struct BasecampContents: View {
                                 .accessibilityIdentifier("basecampStep-" + step.id)
                         }
                     }
+                    Text("Checkmarks sync both ways with Basecamp.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

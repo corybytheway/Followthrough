@@ -567,6 +567,10 @@ function BasecampDialog({
                       </div>
                     );
                   })}
+                  <p className="text-sm text-muted-foreground">
+                    Check or uncheck a step in either app. Your team will see
+                    the change in Basecamp.
+                  </p>
                 </div>
               )}
               {task.source && (

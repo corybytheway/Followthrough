@@ -139,7 +139,8 @@ export async function sendCard(
   const { provider, accountId, projectId, boardId, fields, columnId, preview } =
     plan;
   // Distinct positions get distinct keys even when their titles are identical.
-  const steps = preview.steps.map(({ title, done }) => ({
+  const steps = preview.steps.map(({ id, title, done }) => ({
+    id,
     title,
     done,
     key: crypto.randomUUID(),
@@ -266,8 +267,15 @@ async function sendSteps(
   ) {
     await lease.renew();
     const finished = ids.length === steps.length && !pendingId;
+    // Save the reviewed checkmarks, including on retries after local edits.
+    const stepMap =
+      finished && steps.every((step) => step.id)
+        ? Object.fromEntries(
+            ids.map((id, i) => [steps[i].id, { id, done: steps[i].done }]),
+          )
+        : null;
     const result = await env.DB.prepare(
-      `UPDATE basecamp_links SET step_ids=?,pending_completion=?,
+      `UPDATE basecamp_links SET step_ids=?,step_map=?,pending_completion=?,
          step_plan=CASE WHEN ? THEN NULL ELSE step_plan END,
          phase=?,next_check=0,etag=NULL,problem=NULL
        WHERE owner_id=? AND task_id=? AND card_id=? AND phase='sending'
@@ -275,6 +283,7 @@ async function sendSteps(
     )
       .bind(
         finished ? null : JSON.stringify(next),
+        stepMap && JSON.stringify(stepMap),
         pendingId,
         Number(finished),
         finished ? 'linked' : 'sending',
@@ -292,7 +301,7 @@ async function sendSteps(
   let replay = resuming && !pending && progress.replayUntil !== undefined;
   if (pending && !pending.completed) {
     await lease.renew();
-    await provider.completeStep(id(pending.id));
+    await provider.setStepCompletion(id(pending.id), true);
   }
   if (resuming && !replay) {
     // A confirmed checkmark or definite rejection leaves no create in flight.
@@ -315,7 +324,7 @@ async function sendSteps(
     if (step.done && !created.completed) {
       await checkpoint({ ids }, created.id);
       await lease.renew();
-      await provider.completeStep(created.id);
+      await provider.setStepCompletion(created.id, true);
     }
     await checkpoint(startingStep(provider, ids));
   }

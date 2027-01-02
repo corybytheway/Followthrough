@@ -1,0 +1,1 @@
+ALTER TABLE `basecamp_links` ADD `step_map` text;

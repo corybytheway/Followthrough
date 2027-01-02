@@ -295,7 +295,13 @@ export async function access(owner: string) {
   return credentials;
 }
 
-export type ApprovedStep = { title: string; done: boolean; key: string };
+// Transfers started before step sync have no local step ID.
+export type ApprovedStep = {
+  id?: string;
+  title: string;
+  done: boolean;
+  key: string;
+};
 
 // Only the originally reviewed checklist is eligible for retries. Credentials,
 // notes and original input are never part of the temporary transfer record.
@@ -323,6 +329,11 @@ export function approvedSteps(owner: string, link: Link) {
   );
 }
 
+// Earlier links saved only the remote ID. New ones also remember the last
+// checkmark both apps agreed on, so a later change can flow either way.
+export type StepPair = { id: string; done: boolean };
+export type StepMap = Record<string, StepPair | string>;
+
 export type Link = {
   task_id: string;
   account_id: string;
@@ -331,6 +342,7 @@ export type Link = {
   card_id: string | null;
   phase: 'creating' | 'sending' | 'linked' | 'finished';
   pending_completion: string | null;
+  step_map: string | null;
   step_plan: string | null;
   step_ids: string | null;
   next_check: number;

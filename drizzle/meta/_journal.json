@@ -127,6 +127,13 @@
       "when": 1798797162907,
       "tag": "0017_basecamp_step_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798852580223,
+      "tag": "0018_basecamp_step_map",
+      "breakpoints": true
     }
   ]
 }

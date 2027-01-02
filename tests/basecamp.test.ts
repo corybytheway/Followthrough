@@ -304,10 +304,10 @@ function fixture(t: TestContext) {
       return Response.json(step, { status: 201, headers: responseHeaders });
     }
     const completion = path.match(/^subtasks\/(\d+)\/completion\.json$/);
-    if (completion && method === 'POST') {
+    if (completion && (method === 'POST' || method === 'DELETE')) {
       const step = card.steps.find((s) => s.id === Number(completion[1]));
       assert.ok(step);
-      step.completed = true;
+      step.completed = method === 'POST';
       return new Response(null, { status: 204, headers: responseHeaders });
     }
     throw new Error('Unexpected ' + path);
@@ -599,6 +599,11 @@ void test('incomplete sends resume on the same card and restore checks without d
     1,
   );
   assert.equal((await f.call('status')).link?.phase, 'linked');
+  const link = await f.connection.readLink(owner, f.task.id);
+  assert.deepEqual(JSON.parse(link!.step_map!), {
+    [f.task.steps[0].id]: { id: '30', done: true },
+    [f.task.steps[1].id]: { id: '31', done: false },
+  });
 });
 
 void test('a lost create response blocks a second POST, explicit unlink leaves the card alone', async (t) => {
@@ -613,17 +618,298 @@ void test('a lost create response blocks a second POST, explicit unlink leaves t
   assert.ok(!f.attempts.some((a) => a.method === 'DELETE'));
 });
 
-void test('Done from a teammate completes exactly one linked task without calendars. Checks, renamed columns and manual reopening stay independent', async (t) => {
+void test('Basecamp checks only the sent step by ID, even after renames, reordering and a duplicate title', async (t) => {
+  const f = fixture(t);
+  f.task.steps[0].done = false;
+  f.save(f.workspace);
+  await f.connect();
+  await f.send();
+  f.attempts.length = 0;
+  await f.sync.checkBasecampLinks();
+  assert.deepEqual(
+    f.attempts.map((a) => a.path),
+    ['card_tables/cards/5.json'],
+  );
+  const first = await f.store.readWorkspace(owner);
+  assert.equal(first.revision, 2);
+  const [a, b] = first.workspace.tasks[0].steps;
+  const edited = { ...b, title: 'Edited locally' };
+  first.workspace.tasks[0].steps = [edited, a];
+  f.save(first.workspace);
+  f.card.steps[1].title = 'Renamed on the board';
+  f.card.steps[1].completed = true;
+  f.card.steps.unshift({ id: 99, title: a.title, completed: true });
+  f.card.subtasks_count++;
+  f.controls.unchanged = true;
+  await f.call('check');
+  const synced = await f.store.readWorkspace(owner);
+  assert.deepEqual(synced.workspace.tasks[0].steps, [
+    { ...edited, done: true },
+    a,
+  ]);
+  assert.equal(synced.workspace.tasks[0].status, 'ready');
+  f.card.steps[2].completed = false;
+  await f.call('check');
+  const reopened = await f.store.readWorkspace(owner);
+  assert.deepEqual(reopened.workspace.tasks[0].steps, [edited, a]);
+  assert.equal(reopened.revision, synced.revision + 1);
+  await f.call('check');
+  assert.equal(
+    (await f.store.readWorkspace(owner)).revision,
+    reopened.revision,
+  );
+  assert.ok(f.attempts.every((x) => x.method === 'GET'));
+});
+
+void test('local checks and unchecks change only the matching subtask completions, once', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.attempts.length = 0;
+  f.task.steps[0].done = false;
+  f.task.steps[1].done = true;
+  f.save(f.workspace);
+  f.card.steps.reverse();
+  await f.sync.checkBasecampLinks();
+  assert.deepEqual(
+    f.card.steps.map((s) => s.completed),
+    [true, false],
+  );
+  assert.equal(f.card.completed, false);
+  await f.call('check');
+  assert.deepEqual(
+    f.attempts.filter((a) => a.method !== 'GET').map((a) => [a.method, a.path]),
+    [
+      ['DELETE', 'subtasks/30/completion.json'],
+      ['POST', 'subtasks/31/completion.json'],
+    ],
+  );
+  assert.equal((await f.store.readWorkspace(owner)).revision, 2);
+
+  f.card.steps[0].completed = false;
+  f.task.steps[0].done = true;
+  f.save(f.workspace);
+  await f.call('check');
+  const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+  assert.deepEqual(
+    task.steps.map((s) => s.done),
+    [true, false],
+  );
+  assert.deepEqual(
+    f.card.steps.map((s) => s.completed),
+    [false, true],
+  );
+});
+
+void test('matching changes on both sides are remembered without echoing or losing a later undo', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.attempts.length = 0;
+  f.task.steps[1].done = f.card.steps[1].completed = true;
+  f.save(f.workspace);
+  await f.call('check');
+  assert.equal((await f.store.readWorkspace(owner)).revision, 2);
+  f.controls.unchanged = true;
+  f.card.steps[1].completed = false;
+  await f.call('check');
+  assert.equal(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].steps[1].done,
+    false,
+  );
+  assert.ok(f.attempts.every((a) => a.method === 'GET'));
+});
+
+void test('completing a task locally never changes Basecamp or reopens its checks', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.attempts.length = 0;
+  await f.store.mutate(owner, {
+    action: 'complete_task',
+    id: f.task.id,
+    requestId: crypto.randomUUID(),
+  });
+  await f.sync.checkBasecampLinks();
+  assert.equal(
+    (await f.connection.readLink(owner, f.task.id))?.phase,
+    'finished',
+  );
+  assert.equal(f.card.completed, false);
+  f.save(f.workspace);
+  f.card.completed = true;
+  await f.sync.checkBasecampLinks();
+  assert.equal(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].status,
+    'ready',
+  );
+  assert.deepEqual(f.attempts, []);
+});
+
+void test('a rate limit preserves earlier writes and retries only the outstanding check', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.attempts.length = 0;
+  f.task.steps[0].done = false;
+  f.task.steps[1].done = true;
+  f.save(f.workspace);
+  f.controls.fail = 'subtasks/31/completion.json';
+  f.controls.httpCode = 429;
+  const now = Date.now();
+  await f.sync.checkBasecampLinks();
+  const time = f.db.prepare('SELECT next_check FROM basecamp_links').get()!;
+  assert.ok(Number(time.next_check) >= now + 600000);
+  assert.deepEqual(
+    f.card.steps.map((s) => s.completed),
+    [false, false],
+  );
+  // A teammate rechecks the first step while the second is waiting.
+  f.card.steps[0].completed = true;
+  f.controls.fail = '';
+  f.db.exec('UPDATE basecamp_links SET next_check=0');
+  await f.sync.checkBasecampLinks();
+  assert.ok(f.card.steps.every((s) => s.completed));
+  assert.ok(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].steps.every(
+      (s) => s.done,
+    ),
+  );
+  assert.equal(f.attempts.filter((a) => a.method === 'DELETE').length, 1);
+});
+
+void test('a denied subtask write cannot pause card completion or undo a local edit', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.task.steps[0].done = false;
+  f.save(f.workspace);
+  f.controls.fail = 'subtasks/30/completion.json';
+  f.controls.httpCode = 403;
+  await f.sync.checkBasecampLinks();
+  assert.match((await f.call('status')).link?.problem ?? '', /subtask/);
+  const time = f.db.prepare('SELECT next_check FROM basecamp_links').get()!;
+  assert.ok(Number(time.next_check) < Number.MAX_SAFE_INTEGER);
+  f.attempts.length = 0;
+  f.card.completed = true;
+  f.db.exec('UPDATE basecamp_links SET next_check=0');
+  await f.sync.checkBasecampLinks();
+  const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+  assert.equal(task.status, 'done');
+  assert.equal(task.steps[0].done, false);
+  assert.ok(f.attempts.every((a) => a.method === 'GET'));
+});
+
+void test('a local edit during a card read cancels stale outgoing checks', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.attempts.length = 0;
+  f.task.steps[1].done = true;
+  f.save(f.workspace);
+  f.controls.onRead = () => {
+    f.task.steps[1].done = false;
+    f.save(f.workspace);
+  };
+  await f.call('check');
+  assert.ok(f.attempts.every((a) => a.method === 'GET'));
+  assert.equal(f.card.steps[1].completed, false);
+});
+
+void test('ID-only pairs first read Basecamp, then sync without guessing by name', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.db
+    .prepare('UPDATE basecamp_links SET step_map=?')
+    .run(JSON.stringify({ [f.task.steps[0].id]: '30' }));
+  f.card.steps[0].completed = false;
+  f.attempts.length = 0;
+  await f.call('check');
+  const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+  assert.equal(task.steps[0].done, false);
+  assert.ok(f.attempts.every((a) => a.method === 'GET'));
+  f.task.steps[1].done = true;
+  f.save(f.workspace);
+  await f.call('check');
+  assert.deepEqual(
+    f.card.steps.map((s) => s.completed),
+    [true, false],
+  );
+});
+
+void test('an archived or unavailable subtask never blocks checks for Done', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.card.steps[1].completed = true;
+  f.card.steps[1].status = 'archived';
+  await f.call('check');
+  assert.equal((await f.store.readWorkspace(owner)).revision, 1);
+
+  f.card.steps = [];
+  f.controls.fail = 'recordings/5/subtasks.json';
+  f.controls.httpCode = 403;
+  f.db.exec('UPDATE basecamp_links SET next_check=0');
+  await f.sync.checkBasecampLinks();
+  const time = f.db.prepare('SELECT next_check FROM basecamp_links').get()!;
+  assert.ok(Number(time.next_check) < Number.MAX_SAFE_INTEGER);
+  f.card.completed = true;
+  f.db.exec('UPDATE basecamp_links SET next_check=0');
+  await f.sync.checkBasecampLinks();
+  const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+  assert.equal(task.status, 'done');
+  assert.equal(task.steps[1].done, false);
+});
+
+void test('an old link without step IDs never guesses by title or position', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.db.exec('UPDATE basecamp_links SET step_map=NULL');
+  f.card.steps[1].completed = true;
+  await f.sync.checkBasecampLinks();
+  assert.equal((await f.store.readWorkspace(owner)).revision, 1);
+  f.card.completed = true;
+  await f.call('check');
+  const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+  assert.equal(task.status, 'done');
+  assert.equal(task.steps[1].done, false);
+});
+
+void test('a concurrent edit retried with Done and a new checkmark keeps the edit and saves both changes together', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.card.steps[1].completed = true;
+  f.controls.onRead = () => {
+    f.task.notes = 'Edited during sync';
+    f.save(f.workspace);
+  };
+  await assert.rejects(f.call('check'), { status: 409 });
+  f.controls.onRead = () => {};
+  f.card.completed = true;
+  await f.call('check');
+  const state = await f.store.readWorkspace(owner);
+  const task = state.workspace.tasks[0];
+  assert.equal(state.revision, 3);
+  assert.equal(task.notes, f.task.notes);
+  assert.equal(task.steps[1].done, true);
+  assert.equal(task.status, 'done');
+  assert.equal((await f.connection.readLink(owner, task.id))?.step_map, null);
+});
+
+void test('all subtasks can finish before the card moves to Done', async (t) => {
   const f = fixture(t);
   await f.connect();
   await f.send();
   f.card.steps.forEach((s) => (s.completed = true));
   f.card.parent.title = 'Done';
   await f.sync.checkBasecampLinks();
-  assert.equal(
-    (await f.store.readWorkspace(owner)).workspace.tasks[0].status,
-    'ready',
-  );
+  const progress = await f.store.readWorkspace(owner);
+  assert.ok(progress.workspace.tasks[0].steps.every((s) => s.done));
+  assert.equal(progress.workspace.tasks[0].status, 'ready');
+  assert.equal(progress.revision, 2);
   f.controls.unchanged = true;
   await f.call('check');
   assert.equal(
@@ -638,7 +924,7 @@ void test('Done from a teammate completes exactly one linked task without calend
   const state = await f.store.readWorkspace(owner);
   assert.equal(state.workspace.tasks[0].status, 'done');
   assert.ok(state.workspace.tasks[0].completedAt);
-  assert.equal(state.revision, 2);
+  assert.equal(state.revision, 3);
   assert.equal((await f.call('status')).link?.phase, 'finished');
   f.save(f.workspace);
   await f.sync.checkBasecampLinks();
@@ -653,10 +939,14 @@ void test('Done respects blockers and concurrent changes, then succeeds on a lat
   await f.connect();
   await f.send();
   f.card.completed = true;
+  f.card.steps[1].completed = true;
   f.task.blockers = ['unfinished'];
   f.save(f.workspace);
   await f.sync.checkBasecampLinks();
   assert.match((await f.call('status')).link?.problem ?? '', /blocking/);
+  assert.ok(
+    (await f.store.readWorkspace(owner)).workspace.tasks[0].steps[1].done,
+  );
   f.task.blockers = [];
   f.save(f.workspace);
   f.controls.onRead = () => {
@@ -999,6 +1289,13 @@ void test('repeated subtask titles retain their separate positions and completio
   assert.deepEqual(
     f.card.steps.map((s) => [s.title, s.completed]),
     saved.tasks[0].steps.map((s) => [s.title, s.done]),
+  );
+  f.card.steps[2].completed = true;
+  await f.sync.checkBasecampLinks();
+  const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+  assert.deepEqual(
+    task.steps.map((s) => s.done),
+    [true, false, true],
   );
 });
 

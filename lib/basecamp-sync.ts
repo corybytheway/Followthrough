@@ -13,8 +13,11 @@ import {
   readLink,
   withBasecampLock,
   type Link,
+  type StepMap,
+  type StepPair,
 } from './basecamp-store';
 import { boundedWorkers } from './bounded-workers';
+import type { Step } from './model';
 import { readWorkspace, mutate } from './store';
 import { hasUnfinishedPrerequisites } from './task-prerequisites';
 import { InputError } from './validation';
@@ -31,7 +34,7 @@ async function checked(
 ) {
   await env.DB.prepare(
     `UPDATE basecamp_links SET phase=?,etag=?,problem=?,next_check=?
-     ${options.finished ? ',step_plan=NULL,step_ids=NULL,pending_completion=NULL' : ''}
+     ${options.finished ? ',step_plan=NULL,step_ids=NULL,step_map=NULL,pending_completion=NULL' : ''}
      WHERE owner_id=? AND task_id=? AND phase=? AND card_id=?`,
   )
     .bind(
@@ -57,6 +60,7 @@ export async function checkCard(
 ) {
   if ((link.phase !== 'linked' && link.phase !== 'sending') || !link.card_id)
     return;
+  const started = Date.now();
   const current = await readWorkspace(owner);
   const task = current.workspace.tasks.find((t) => t.id === link.task_id);
   if (
@@ -68,32 +72,113 @@ export async function checkCard(
     await checked(owner, link, { finished: true });
     return;
   }
+  const client = new Basecamp(credentials, link.account_id);
+  const pairs: StepMap = JSON.parse(link.step_map ?? '{}');
+  const hasSteps =
+    link.phase === 'linked' && task.steps.some((s) => pairs[s.id]);
+  // A card's ETag alone need not reflect changes to its subtasks.
   const result =
     fetched ??
-    (await new Basecamp(credentials, link.account_id).card(
-      linkTarget(link),
-      link.etag,
-    ));
-  // A column label, subtask count or archived recording is never proof of completion.
-  if (!result || !result.card.completed) {
-    await checked(owner, link, { etag: result ? result.etag : link.etag });
-    return;
-  }
-  if (hasUnfinishedPrerequisites(task, current.workspace.tasks)) {
-    // Don't cache this Done response. Completion needs another attempt.
-    await checked(owner, link, {
-      problem:
-        'Basecamp is done. Finish the blocking tasks in Followthrough first.',
+    (await client.card(linkTarget(link), hasSteps ? null : link.etag));
+  if (!result) return checked(owner, link, { etag: link.etag });
+  const { card } = result;
+  const blocked =
+    card.completed && hasUnfinishedPrerequisites(task, current.workspace.tasks);
+  const finished = card.completed && !blocked;
+
+  let steps: Step[] | undefined;
+  const outgoing: { pair: StepPair; done: boolean }[] = [];
+  if (hasSteps) {
+    const remote = await client.steps(card).catch((error) => {
+      // Losing access to the separate list must not pause an accessible card.
+      if (
+        finished ||
+        (error instanceof ProviderError && [403, 404].includes(error.httpCode))
+      )
+        return card.steps ?? [];
+      throw error;
     });
-    return;
+    const states = new Map(
+      remote
+        .filter((s) => s.status === undefined || s.status === 'active')
+        .map((s) => [String(s.id), s.completed]),
+    );
+    for (const [index, step] of task.steps.entries()) {
+      const pair = pairs[step.id];
+      if (!pair) continue;
+      const id = typeof pair === 'string' ? pair : pair.id;
+      const done = states.get(id);
+      if (typeof done !== 'boolean') continue;
+      // A checkbox has two states. If the apps disagree, only one side
+      // changed from the last shared value. Older pairs start from Basecamp.
+      if (typeof pair === 'string' || pair.done !== done) {
+        pairs[step.id] = { id, done };
+        if (step.done !== done) {
+          steps ??= task.steps.slice();
+          steps[index] = { ...step, done };
+        }
+      } else if (!card.completed && step.done !== done) {
+        outgoing.push({ pair, done: step.done });
+      }
+    }
   }
-  await mutate(owner, {
-    action: 'complete_task',
-    id: task.id,
-    revision: current.revision,
-    requestId: crypto.randomUUID(),
+  // Apply incoming changes together before attempting any external write.
+  let revision = current.revision;
+  if (steps || finished) {
+    const saved = await mutate(owner, {
+      action: steps ? 'update_task' : 'complete_task',
+      task: { steps, status: finished ? 'done' : undefined },
+      id: task.id,
+      revision,
+      requestId: crypto.randomUUID(),
+    });
+    revision = saved.state.revision;
+  }
+  let problem = blocked
+    ? 'Basecamp is done. Finish the blocking tasks in Followthrough first.'
+    : undefined;
+  try {
+    for (const { pair, done } of outgoing) {
+      // A local edit or a long batch can leave the remaining writes stale.
+      if (Date.now() - started > 15000) break;
+      const latest = await env.DB.prepare(
+        'SELECT revision FROM workspaces WHERE owner_id=?',
+      )
+        .bind(owner)
+        .first<{ revision: number }>();
+      if (latest?.revision !== revision) break;
+      try {
+        await client.setStepCompletion(pair.id, done);
+        pair.done = done;
+      } catch (error) {
+        if (
+          !(
+            error instanceof ProviderError &&
+            [403, 404, 422].includes(error.httpCode)
+          )
+        )
+          throw error;
+        problem =
+          'Couldn’t update a subtask. Check your permissions in Basecamp.';
+      }
+    }
+  } finally {
+    // Retain confirmed changes even if a later write timed out or was rate limited.
+    if (hasSteps && !finished) {
+      const saved = JSON.stringify(pairs);
+      if (saved !== link.step_map)
+        await env.DB.prepare(
+          "UPDATE basecamp_links SET step_map=? WHERE owner_id=? AND task_id=? AND card_id=? AND phase='linked' AND step_map=?",
+        )
+          .bind(saved, owner, link.task_id, link.card_id, link.step_map)
+          .run();
+    }
+  }
+  await checked(owner, link, {
+    finished,
+    etag: card.completed ? null : result.etag,
+    problem,
   });
-  await checked(owner, link, { finished: true });
 }
 
 // The existing private timer fires even for workspaces without a connected
@@ -104,7 +189,7 @@ export async function checkBasecampLinks() {
   // this statement checks the latest workspace without calling the provider.
   await env.DB.prepare(
     `UPDATE basecamp_links
-     SET phase='finished',step_plan=NULL,step_ids=NULL,pending_completion=NULL,
+     SET phase='finished',step_plan=NULL,step_ids=NULL,step_map=NULL,pending_completion=NULL,
          etag=NULL,problem=NULL
      WHERE phase='sending' AND NOT EXISTS (
        SELECT 1 FROM workspaces w, json_each(w.document, '$.tasks') t
