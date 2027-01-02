@@ -63,8 +63,8 @@ struct MacMembershipSheet: View {
                 }
                 .padding(.vertical, 19)
             ScrollView {
-                if store.membershipDisplay.state == .checking {
-                    CheckingMembership(store: store) { dismiss() }
+                if store.membershipDisplay.needsCheck {
+                    CheckingMembership(store: store)
                         .padding(.horizontal, 2).padding(.bottom, 10)
                 } else if let membership = store.displayedMembership {
                     TimelineView(.everyMinute) { clock in
@@ -103,13 +103,13 @@ struct MacMembershipSheet: View {
         }
         .padding(.horizontal, 22)
         .frame(width: 514)
-        .frame(minHeight: 420, idealHeight: store.membershipDisplay.state == .checking || offer != nil ? 562 : 546, maxHeight: 620)
+        .frame(minHeight: 420, idealHeight: store.membershipDisplay.needsCheck || offer != nil ? 562 : 546, maxHeight: 620)
         .tint(.followLink)
         .task { await store.sync(afterExternalChange: true) }
         .onChange(of: store.displayedMembership?.plan) {
             if store.displayedMembership?.plan != nil { offer = nil }
         }
-        .onChange(of: store.membershipDisplay.state == .hidden) { _, missing in if missing { dismiss() } }
+        .onChange(of: store.membershipDisplay.state == .hidden, initial: true) { _, missing in if missing { dismiss() } }
     }
 }
 

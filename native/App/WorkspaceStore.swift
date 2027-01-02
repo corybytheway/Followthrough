@@ -28,6 +28,7 @@ import Security
     var pending: [PendingMutation] = []
     var error: String?
     var syncing = false
+    private var syncFailed = false
     var connected = false
     var authorizing = false
     var captureFocused = false
@@ -375,8 +376,13 @@ import Security
     }
 
     var membershipDisplay: MembershipDisplay {
-        MembershipDisplay(storeEnabled: purchaseWorkspace != nil, verified: purchases.environment,
-                          snapshot: workspace?.membership.map { PurchaseEnvironment(membershipSandbox: $0.sandbox) })
+        let source: MembershipDisplay.Source
+        if !connected || authorizing { source = .disconnected }
+        else if purchaseWorkspace != nil { source = .store(purchases.environment) }
+        else { source = .local }
+        return MembershipDisplay(source: source,
+            snapshot: workspace?.membership.map { PurchaseEnvironment(membershipSandbox: $0.sandbox) },
+            failed: !syncing && (syncFailed || purchases.needsAttention))
     }
 
     var displayedMembership: FTMembership? {
@@ -563,6 +569,7 @@ import Security
             return
         }
         syncing = true
+        syncFailed = false
         let workspaceIdentity = identity
         let task = Task { await performSync(workspaceIdentity: workspaceIdentity) }
         syncTask = task
@@ -584,6 +591,7 @@ import Security
         } catch {
             guard identity == workspaceIdentity else { return }
             NativeSyncLog.record("sync_failed", status: (error as? APIError)?.status, count: pending.count)
+            syncFailed = true
             self.error = error.localizedDescription
             if let receipt = captureReceipt, pending.contains(where: { $0.id == receipt.id }),
                captureRejection(for: receipt.id) == nil {
@@ -1274,6 +1282,7 @@ import Security
         photoCaptures = []; photoReviewPresented = false; reviewingPhotoID = nil; photoSaveReceipt = nil; photoReviewError = nil
         workspaceRefreshRequested = false
         lastSyncAttempt = nil
+        syncFailed = false
         lastSynced = nil
         try? FileManager.default.removeItem(at:cacheURL); try? FileManager.default.removeItem(at:queueURL)
         #if os(iOS)

@@ -18,21 +18,25 @@ enum PurchaseEnvironment: String, Sendable {
 // A saved workspace can survive replacing TestFlight with the public app.
 // Only a verified app transaction can authorize sandbox copy.
 struct MembershipDisplay {
-    enum State { case hidden, checking, ready }
+    enum Source: Equatable { case disconnected, local, store(PurchaseEnvironment?) }
+    enum State { case hidden, reconnect, checking, failed, ready }
 
     let state: State
     let showsSandbox: Bool
+    var needsCheck: Bool { state != .hidden && state != .ready }
 
-    init(storeEnabled: Bool, verified: PurchaseEnvironment?, snapshot: PurchaseEnvironment?) {
-        showsSandbox = storeEnabled && verified == .sandbox
-        if !storeEnabled {
-            // Local previews have no StoreKit session.
+    init(source: Source, snapshot: PurchaseEnvironment?, failed: Bool) {
+        showsSandbox = source == .store(.sandbox)
+        if snapshot == nil && !showsSandbox {
+            state = .hidden
+        } else if source == .disconnected {
+            state = .reconnect
+        } else if source == .local {
             state = snapshot == .production ? .ready : .hidden
-        } else if let snapshot {
-            state = verified == snapshot ? .ready : .checking
+        } else if source == .store(snapshot) {
+            state = .ready
         } else {
-            // Keep the sandbox retry screen available even before the first sync.
-            state = showsSandbox ? .checking : .hidden
+            state = failed ? .failed : .checking
         }
     }
 }

@@ -5,29 +5,37 @@ import Foundation
 @main
 struct VerifyPurchases {
     static func verifyMembershipDisplay() {
-        func check(_ verified: PurchaseEnvironment?, _ snapshot: PurchaseEnvironment?,
-                   _ state: MembershipDisplay.State, sandbox: Bool = false, storeEnabled: Bool = true) {
-            let display = MembershipDisplay(storeEnabled: storeEnabled, verified: verified, snapshot: snapshot)
+        func check(_ source: MembershipDisplay.Source, _ snapshot: PurchaseEnvironment?,
+                   _ state: MembershipDisplay.State, sandbox: Bool = false, failed: Bool = false) {
+            let display = MembershipDisplay(source: source, snapshot: snapshot, failed: failed)
             precondition(display.state == state && display.showsSandbox == sandbox)
+            precondition(display.needsCheck == [.reconnect, .checking, .failed].contains(state))
         }
 
         // TestFlight cache during launch, after public install verification, then after sync.
-        check(nil, .sandbox, .checking)
-        check(.production, .sandbox, .checking)
-        check(.production, .production, .ready)
+        check(.store(nil), .sandbox, .checking)
+        check(.store(.production), .sandbox, .checking)
+        check(.store(.production), .sandbox, .failed, failed: true)
+        check(.store(.production), .production, .ready)
+        check(.store(.production), .production, .ready, failed: true)
 
         // A TestFlight install can also start with a public plan or no plan yet.
-        check(nil, .production, .checking)
-        check(.sandbox, .production, .checking, sandbox: true)
-        check(.sandbox, nil, .checking, sandbox: true)
-        check(.sandbox, .sandbox, .ready, sandbox: true)
+        check(.store(nil), .production, .checking)
+        check(.store(nil), .production, .failed, failed: true)
+        check(.store(.sandbox), .production, .checking, sandbox: true)
+        check(.store(.sandbox), nil, .checking, sandbox: true)
+        check(.store(.sandbox), .production, .failed, sandbox: true, failed: true)
+        check(.store(.sandbox), .sandbox, .ready, sandbox: true)
 
         // Disabled rollout, local previews, and a disconnected store.
-        check(nil, nil, .hidden)
-        check(.production, nil, .hidden)
-        check(nil, .production, .ready, storeEnabled: false)
-        check(nil, nil, .hidden, storeEnabled: false)
-        check(.sandbox, .sandbox, .hidden, storeEnabled: false)
+        check(.store(nil), nil, .hidden)
+        check(.store(.production), nil, .hidden)
+        check(.local, .production, .ready)
+        check(.local, nil, .hidden)
+        check(.local, .sandbox, .hidden)
+        check(.disconnected, .sandbox, .reconnect, failed: true)
+        check(.disconnected, .production, .reconnect)
+        check(.disconnected, nil, .hidden)
     }
 
     static func main() throws {

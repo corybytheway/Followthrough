@@ -13,22 +13,33 @@ struct SandboxLabel: View {
 
 struct CheckingMembership: View {
     let store: WorkspaceStore
-    let close: () -> Void
 
     var body: some View {
+        let display = store.membershipDisplay
         VStack(alignment: .leading, spacing: 14) {
-            if store.membershipDisplay.showsSandbox {
-                SandboxLabel()
-                Text("Checking your test membership").font(.title2.bold())
-                Text("Your regular membership is unchanged.").foregroundStyle(Color.followSupporting)
-            } else if store.purchases.needsAttention {
-                Text("Couldn’t check membership").font(.title2.bold())
+            if display.state == .reconnect {
+                Text("Reconnect to check your membership").font(.title2.bold())
+                Button { store.connect() } label: {
+                    Text(store.authorizing ? "Connecting…" : "Reconnect")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).tint(.followLink)
+                .frame(maxWidth: .infinity)
+                .disabled(store.authorizing || store.syncing)
+                .accessibilityIdentifier("membershipReconnect")
             } else {
-                Text("Checking membership…").font(.title2.bold())
+                if display.showsSandbox { SandboxLabel() }
+                if display.state == .failed {
+                    Text("Couldn’t check membership").font(.title2.bold())
+                } else if display.showsSandbox {
+                    Text("Checking your test membership").font(.title2.bold())
+                    Text("Your regular membership is unchanged.").foregroundStyle(Color.followSupporting)
+                } else {
+                    Text("Checking membership…").font(.title2.bold())
+                }
+                PurchaseStatus(store: store)
+                PurchaseTools(store: store)
             }
-            PurchaseStatus(store: store)
-            PurchaseTools(store: store)
-            Button("Close", action: close).frame(maxWidth: .infinity)
         }
     }
 }
@@ -213,10 +224,10 @@ struct PurchaseTools: View {
             Task {
                 await store.purchases.reconcile(store)
                 await store.sync(afterExternalChange: true)
-                await store.purchases.load(store)
+                if store.membershipDisplay.state == .ready { await store.purchases.load(store) }
             }
         } label: {
-            toolLabel("Refresh")
+            toolLabel(store.membershipDisplay.state == .failed ? "Try again" : "Refresh")
         }
         .accessibilityIdentifier("membershipRefresh")
     }

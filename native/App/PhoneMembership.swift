@@ -42,8 +42,8 @@ struct PhoneMembershipScreen: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let store, store.membershipDisplay.state == .checking {
-                    CheckingMembership(store: store) { dismiss() }
+                if let store, store.membershipDisplay.needsCheck {
+                    CheckingMembership(store: store)
                         .padding(.horizontal, 18).padding(.vertical, 14)
                         .frame(maxWidth: 580).frame(maxWidth: .infinity)
                 } else if let membership {
@@ -112,7 +112,7 @@ struct PhoneMembershipScreen: View {
         .onChange(of: membership?.plan) {
             if membership?.plan != nil { offer = nil }
         }
-        .onChange(of: store?.membershipDisplay.state == .hidden) { _, missing in if missing { dismiss() } }
+        .onChange(of: store?.membershipDisplay.state == .hidden, initial: true) { _, missing in if missing { dismiss() } }
     }
 
     #if DEBUG

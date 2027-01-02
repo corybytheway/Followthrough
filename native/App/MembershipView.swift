@@ -18,6 +18,10 @@ struct MembershipLink: View {
                         TimelineView(.everyMinute) { clock in
                             Text(membership.summary(at: clock.date)).foregroundStyle(Color.followSupporting)
                         }
+                    } else if store.membershipDisplay.state == .reconnect {
+                        Text("Reconnect").foregroundStyle(Color.followSupporting)
+                    } else if store.membershipDisplay.state == .failed {
+                        Text("Check status").foregroundStyle(Color.followSupporting)
                     } else if store.membershipDisplay.showsSandbox {
                         Text("Sandbox").font(.callout)
                     } else {
