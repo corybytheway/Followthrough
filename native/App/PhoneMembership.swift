@@ -25,7 +25,7 @@ struct PhoneMembershipScreen: View {
         #if DEBUG
         if store == nil { return sample.membership }
         #endif
-        return store?.workspace?.membership
+        return store?.displayedMembership
     }
 
     private var preview: ProOfferPreview? {
@@ -42,8 +42,8 @@ struct PhoneMembershipScreen: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let store, store.sandboxMembership {
-                    SandboxMembership(store: store) { dismiss() }
+                if let store, store.membershipDisplay.needsCheck {
+                    CheckingMembership(store: store)
                         .padding(.horizontal, 18).padding(.vertical, 14)
                         .frame(maxWidth: 580).frame(maxWidth: .infinity)
                 } else if let membership {
@@ -60,7 +60,8 @@ struct PhoneMembershipScreen: View {
                             #endif
                         } else {
                             VStack(alignment: .leading, spacing: 20) {
-                                MembershipDetails(membership: membership, now: clock.date,
+                                MembershipDetails(membership: membership,
+                                    showsSandbox: store?.membershipDisplay.showsSandbox == true, now: clock.date,
                                     forwarding: store == nil || store?.workspace?.integrations?.email?.connected == true,
                                     refresh: { await store?.sync(afterExternalChange: true) })
                                 if canUpgrade {
@@ -111,7 +112,7 @@ struct PhoneMembershipScreen: View {
         .onChange(of: membership?.plan) {
             if membership?.plan != nil { offer = nil }
         }
-        .onChange(of: store?.sandboxMembership != true && membership == nil) { _, missing in if missing { dismiss() } }
+        .onChange(of: store?.membershipDisplay.state == .hidden, initial: true) { _, missing in if missing { dismiss() } }
     }
 
     #if DEBUG

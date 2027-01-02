@@ -6,8 +6,38 @@ enum PurchaseEnvironment: String, Sendable {
     case production = "Production"
     case sandbox = "Sandbox"
 
+    init(membershipSandbox: Bool?) {
+        self = membershipSandbox == true ? .sandbox : .production
+    }
+
     func matchesMembership(_ sandbox: Bool?) -> Bool {
-        (self == .sandbox) == (sandbox == true)
+        self == PurchaseEnvironment(membershipSandbox: sandbox)
+    }
+}
+
+// A saved workspace can survive replacing TestFlight with the public app.
+// Only a verified app transaction can authorize sandbox copy.
+struct MembershipDisplay {
+    enum Source: Equatable { case disconnected, local, store(PurchaseEnvironment?) }
+    enum State { case hidden, reconnect, checking, failed, ready }
+
+    let state: State
+    let showsSandbox: Bool
+    var needsCheck: Bool { state != .hidden && state != .ready }
+
+    init(source: Source, snapshot: PurchaseEnvironment?, failed: Bool) {
+        showsSandbox = source == .store(.sandbox)
+        if snapshot == nil && !showsSandbox {
+            state = .hidden
+        } else if source == .disconnected {
+            state = .reconnect
+        } else if source == .local {
+            state = snapshot == .production ? .ready : .hidden
+        } else if source == .store(snapshot) {
+            state = .ready
+        } else {
+            state = failed ? .failed : .checking
+        }
     }
 }
 

@@ -20,23 +20,8 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            if store.sandboxMembership {
-                Section {
-                    Button { store.showMembership = true } label: {
-                        HStack {
-                            Label("Membership", systemImage: "person.crop.circle")
-                            Spacer()
-                            Text("Sandbox").font(.callout)
-                            Image(systemName: "chevron.right").font(.caption)
-                        }
-                        .foregroundStyle(Color.primary)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("membershipSettings")
-                } header: { Text("Your plan").id("settingsTop") }
-            } else if let membership = store.workspace?.membership {
-                MembershipLink(store: store, membership: membership)
+            if store.membershipDisplay.state != .hidden {
+                MembershipLink(store: store)
             }
             #if DEBUG && os(iOS) && !FT_STOREKIT_SANDBOX
             Section {
@@ -46,7 +31,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("membershipPreviewSettings")
             }
             #endif
-            if let membership = store.workspace?.membership,
+            if let membership = store.displayedMembership,
                membership.features?.emailForwarding == true || store.workspace?.integrations?.email?.connected == true {
                 Section {
                     Button { showForwarding = true } label: {
@@ -79,7 +64,7 @@ struct SettingsView: View {
                     Button("Reset suggestion preferences") { Task { await store.resetSuggestionFeedback() } }.disabled(store.suggestions?.status.feedbackCount == 0)
                 }
             }
-            if store.workspace?.membership?.status == "free" {
+            if store.displayedMembership?.status == "free" {
                 Section("Pro features") {
                     Button { store.presentProOffer(.forwarding) } label: {
                         Label(store.workspace?.integrations?.email?.connected == true ? "Resume email forwarding" : "Email forwarding", systemImage: "envelope")
@@ -416,7 +401,7 @@ private struct WorkHoursSettings: View {
                 Text(message).font(.callout).foregroundStyle(Color.followError)
             }
         } header: {
-            Text("Work hours").id(store.workspace?.membership == nil && !store.sandboxMembership ? "settingsTop" : "workHours")
+            Text("Work hours").id(store.membershipDisplay.state == .hidden ? "settingsTop" : "workHours")
         }
         .onChange(of: settings) { _, current in
             let queued = store.pending.contains { $0.body["action"] == .string("update_settings") }

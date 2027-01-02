@@ -11,18 +11,41 @@ struct SandboxLabel: View {
     }
 }
 
-struct SandboxMembership: View {
+struct CheckingMembership: View {
     let store: WorkspaceStore
-    let close: () -> Void
 
     var body: some View {
+        let display = store.membershipDisplay
         VStack(alignment: .leading, spacing: 14) {
-            SandboxLabel()
-            Text("Checking your test membership").font(.title2.bold())
-            Text("Your regular membership is unchanged.").foregroundStyle(Color.followSupporting)
-            PurchaseStatus(store: store)
-            PurchaseTools(store: store)
-            Button("Close", action: close).frame(maxWidth: .infinity)
+            if display.state == .reconnect {
+                Text("Sign in to see your plan").font(.title2.bold())
+                if let message = store.signInError {
+                    Text(verbatim: message)
+                        .font(.callout).foregroundStyle(Color.followError)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("membershipSignInError")
+                }
+                Button { store.connect() } label: {
+                    Text(store.authorizing ? "Signing in…" : "Sign in")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).tint(.followLink)
+                .frame(maxWidth: .infinity)
+                .disabled(store.authorizing || store.syncing)
+                .accessibilityIdentifier("membershipReconnect")
+            } else {
+                if display.showsSandbox { SandboxLabel() }
+                if display.state == .failed {
+                    Text("Couldn’t check membership").font(.title2.bold())
+                } else if display.showsSandbox {
+                    Text("Checking your test membership").font(.title2.bold())
+                    Text("Your regular membership is unchanged.").foregroundStyle(Color.followSupporting)
+                } else {
+                    Text("Checking membership…").font(.title2.bold())
+                }
+                PurchaseStatus(store: store)
+                PurchaseTools(store: store)
+            }
         }
     }
 }
@@ -34,7 +57,7 @@ struct ActivePurchaseTools: View {
     var body: some View {
         if store.purchaseWorkspace != nil {
             VStack(spacing: 8) {
-                if membership.plan != "lifetime", membership.sandbox != true {
+                if membership.plan != "lifetime", !store.membershipDisplay.showsSandbox {
                     Link("Manage Subscription", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
                         .accessibilityIdentifier("membershipManage")
                 }
@@ -207,10 +230,10 @@ struct PurchaseTools: View {
             Task {
                 await store.purchases.reconcile(store)
                 await store.sync(afterExternalChange: true)
-                await store.purchases.load(store)
+                if store.membershipDisplay.state == .ready { await store.purchases.load(store) }
             }
         } label: {
-            toolLabel("Refresh")
+            toolLabel(store.membershipDisplay.state == .failed ? "Try again" : "Refresh")
         }
         .accessibilityIdentifier("membershipRefresh")
     }

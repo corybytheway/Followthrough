@@ -3,7 +3,6 @@ import SwiftUI
 
 struct MembershipLink: View {
     let store: WorkspaceStore
-    let membership: FTMembership
 
     var body: some View {
         Section {
@@ -15,8 +14,18 @@ struct MembershipLink: View {
                         Image(systemName: "person.crop.circle").foregroundStyle(Color.followSupporting)
                     }
                     Spacer()
-                    TimelineView(.everyMinute) { clock in
-                        Text(membership.summary(at: clock.date)).foregroundStyle(Color.followSupporting)
+                    if let membership = store.displayedMembership {
+                        TimelineView(.everyMinute) { clock in
+                            Text(membership.summary(at: clock.date)).foregroundStyle(Color.followSupporting)
+                        }
+                    } else if store.membershipDisplay.state == .reconnect {
+                        Text("Sign in").foregroundStyle(Color.followSupporting)
+                    } else if store.membershipDisplay.state == .failed {
+                        Text("Check status").foregroundStyle(Color.followSupporting)
+                    } else if store.membershipDisplay.showsSandbox {
+                        Text("Sandbox").font(.callout)
+                    } else {
+                        Text("Checking…").foregroundStyle(Color.followSupporting)
                     }
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }
@@ -138,6 +147,7 @@ struct MembershipNotice: View {
 
 struct MembershipDetails: View {
     let membership: FTMembership
+    let showsSandbox: Bool
     let now: Date
     let forwarding: Bool
     let refresh: () async -> Void
@@ -162,10 +172,10 @@ struct MembershipDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: sectionSpacing) {
-            if membership.sandbox == true { SandboxLabel() }
+            if showsSandbox { SandboxLabel() }
             MembershipHeader(membership: membership, now: now)
             if phase == .unavailable {
-                Text("We couldn’t verify your plan. Your tasks and settings are safe. Reconnect to check your access.")
+                Text("We couldn’t verify your plan. Your tasks and settings are safe.")
                 Button(checking ? "Checking…" : "Check again") {
                     Task { checking = true; await refresh(); checking = false }
                 }.disabled(checking)

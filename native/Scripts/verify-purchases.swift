@@ -4,7 +4,42 @@ import Foundation
 
 @main
 struct VerifyPurchases {
+    static func verifyMembershipDisplay() {
+        func check(_ source: MembershipDisplay.Source, _ snapshot: PurchaseEnvironment?,
+                   _ state: MembershipDisplay.State, sandbox: Bool = false, failed: Bool = false) {
+            let display = MembershipDisplay(source: source, snapshot: snapshot, failed: failed)
+            precondition(display.state == state && display.showsSandbox == sandbox)
+            precondition(display.needsCheck == [.reconnect, .checking, .failed].contains(state))
+        }
+
+        // TestFlight cache during launch, after public install verification, then after sync.
+        check(.store(nil), .sandbox, .checking)
+        check(.store(.production), .sandbox, .checking)
+        check(.store(.production), .sandbox, .failed, failed: true)
+        check(.store(.production), .production, .ready)
+        check(.store(.production), .production, .ready, failed: true)
+
+        // A TestFlight install can also start with a public plan or no plan yet.
+        check(.store(nil), .production, .checking)
+        check(.store(nil), .production, .failed, failed: true)
+        check(.store(.sandbox), .production, .checking, sandbox: true)
+        check(.store(.sandbox), nil, .checking, sandbox: true)
+        check(.store(.sandbox), .production, .failed, sandbox: true, failed: true)
+        check(.store(.sandbox), .sandbox, .ready, sandbox: true)
+
+        // Disabled rollout, local previews, and a disconnected store.
+        check(.store(nil), nil, .hidden)
+        check(.store(.production), nil, .hidden)
+        check(.local, .production, .ready)
+        check(.local, nil, .hidden)
+        check(.local, .sandbox, .hidden)
+        check(.disconnected, .sandbox, .reconnect, failed: true)
+        check(.disconnected, .production, .reconnect)
+        check(.disconnected, nil, .hidden)
+    }
+
     static func main() throws {
+        verifyMembershipDisplay()
         precondition(PurchaseEnvironment.sandbox.matchesMembership(true))
         precondition(!PurchaseEnvironment.sandbox.matchesMembership(nil))
         precondition(!PurchaseEnvironment.sandbox.matchesMembership(false))
@@ -56,6 +91,6 @@ struct VerifyPurchases {
             let restored = try JSONDecoder().decode(LifetimeAttempt.self, from: data)
             precondition(saved == restored)
         }
-        print("Purchase eligibility, product IDs, savings, acknowledgements and Lifetime recovery passed.")
+        print("Membership display, purchase eligibility, product IDs, savings, acknowledgements and Lifetime recovery passed.")
     }
 }

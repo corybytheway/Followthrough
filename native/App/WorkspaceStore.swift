@@ -28,8 +28,10 @@ import Security
     var pending: [PendingMutation] = []
     var error: String?
     var syncing = false
+    private var syncFailed = false
     var connected = false
     var authorizing = false
+    private(set) var signInError: String?
     var captureFocused = false
     private(set) var captureFocusRequestID = UUID()
     var captureText = ""
@@ -295,6 +297,7 @@ import Security
     func connect(to destination: String? = nil) {
         do {
             guard !authorizing, !syncing, refreshTask == nil else { return }
+            signInError = nil
             let target = destination ?? server
             if session != nil { importSharedCaptures() }
             if target != server && !pending.isEmpty {
@@ -312,10 +315,12 @@ import Security
             let session = ASWebAuthenticationSession(url: components.url!, callbackURLScheme: "followthrough") { [weak self] url, failure in
                 Task { @MainActor in
                     guard let self else { return }
-                    if let url { await self.completeSignIn(url) }
-                    else {
-                        self.authorizing = false; self.authorizationServer = nil
-                        if let failure, (failure as NSError).code != ASWebAuthenticationSessionError.canceledLogin.rawValue { self.error = failure.localizedDescription }
+                    if let url {
+                        await self.completeSignIn(url)
+                    } else if let failure {
+                        self.signInFailed(failure)
+                    } else {
+                        self.finishSignIn()
                     }
                 }
             }
@@ -324,17 +329,36 @@ import Security
             // ChatGPT account from the browser's current profile.
             session.prefersEphemeralWebBrowserSession = true
             authSession = session; authorizing = true
-            if !session.start() { authorizing = false; authorizationServer = nil; error = "Could not open sign-in. Try again." }
-        } catch { authorizing = false; authorizationServer = nil; self.error = error.localizedDescription }
+            if !session.start() { finishSignIn(error: "Could not open sign-in. Try again.") }
+        } catch { signInFailed(error) }
+    }
+    private func signInFailed(_ failure: Error) {
+        switch failure {
+        case let auth as ASWebAuthenticationSessionError where auth.code == .canceledLogin:
+            finishSignIn()
+        case let network as URLError where network.code == .notConnectedToInternet:
+            finishSignIn(error: "You’re offline. Check your connection and try again.")
+        case is URLError:
+            finishSignIn(error: "Couldn’t reach Followthrough. Check your connection and try again.")
+        case let api as APIError where api.status == 401:
+            finishSignIn(error: "This sign-in is no longer valid. Please try again.")
+        default:
+            finishSignIn(error: (failure as? LocalizedError)?.errorDescription ?? "We couldn’t sign you in. Please try again.")
+        }
+    }
+    private func finishSignIn(error message: String? = nil) {
+        authorizing = false
+        authorizationServer = nil
+        verifier = ""; authState = ""
+        signInError = connected ? nil : message
+        if let message { error = message }
     }
     func completeSignIn(_ url: URL) async {
         guard url.host == "auth", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.queryItems?.first(where: {$0.name == "state"})?.value == authState,
               let code = parts.queryItems?.first(where: {$0.name == "code"})?.value, !verifier.isEmpty,
               let target = authorizationServer else {
-            authorizing = false; authorizationServer = nil
-            verifier = ""; authState = ""
-            error = "Sign-in could not be verified. Connect your workspace again."
+            finishSignIn(error: "We couldn’t verify this sign-in. Please try again.")
             return
         }
         do {
@@ -352,12 +376,11 @@ import Security
             if target != server || session?.ownerId != result.ownerId { clearLocalData() }
             server = target
             UserDefaults.standard.set(target, forKey: "server")
-            verifier = ""; authState = ""; authorizationServer = nil
             try accept(result)
-            authorizing = false
+            finishSignIn()
             await sync()
             synchronizeDeviceTimeZone()
-        } catch { authorizing = false; authorizationServer = nil; self.error = error.localizedDescription }
+        } catch { signInFailed(error) }
     }
     private func accept(_ value: NativeSession) throws {
         if let existing = session, existing.ownerId != value.ownerId { clearLocalData() }
@@ -373,10 +396,22 @@ import Security
               Bundle.main.bundleIdentifier == "com.ethos.followthrough" else { return nil }
         return watchWorkspaceID
     }
-    // Show a retry screen only while the verified sandbox app is waiting for
-    // its own projection. Once present, both stores use the same membership UI.
-    var sandboxMembership: Bool {
-        purchases.sandbox && purchaseWorkspace != nil && workspace?.membership?.sandbox != true
+
+    var membershipDisplay: MembershipDisplay {
+        let source: MembershipDisplay.Source
+        if !connected || authorizing { source = .disconnected }
+        else if purchaseWorkspace != nil { source = .store(purchases.environment) }
+        else { source = .local }
+        // A successful workspace response can contain a failed membership lookup.
+        let membership = workspace?.membership
+        let failed = syncFailed || purchases.needsAttention || membership?.status == "unavailable"
+        return MembershipDisplay(source: source,
+            snapshot: membership.map { PurchaseEnvironment(membershipSandbox: $0.sandbox) },
+            failed: !syncing && failed)
+    }
+
+    var displayedMembership: FTMembership? {
+        membershipDisplay.state == .ready ? workspace?.membership : nil
     }
 
     func purchaseRequest(_ action: String, workspaceID: String, attemptID: UUID? = nil,
@@ -559,6 +594,7 @@ import Security
             return
         }
         syncing = true
+        syncFailed = false
         let workspaceIdentity = identity
         let task = Task { await performSync(workspaceIdentity: workspaceIdentity) }
         syncTask = task
@@ -580,6 +616,7 @@ import Security
         } catch {
             guard identity == workspaceIdentity else { return }
             NativeSyncLog.record("sync_failed", status: (error as? APIError)?.status, count: pending.count)
+            syncFailed = true
             self.error = error.localizedDescription
             if let receipt = captureReceipt, pending.contains(where: { $0.id == receipt.id }),
                captureRejection(for: receipt.id) == nil {
@@ -1257,6 +1294,7 @@ import Security
     }
     private func clearLocalData() {
         purchases.reset()
+        signInError = nil
         suggestions = nil; suggestionsError = nil; suggestionsConnected = false
         suggestionAcceptanceFeedback = [:]
         lastSuggestionRevision = nil
@@ -1270,6 +1308,7 @@ import Security
         photoCaptures = []; photoReviewPresented = false; reviewingPhotoID = nil; photoSaveReceipt = nil; photoReviewError = nil
         workspaceRefreshRequested = false
         lastSyncAttempt = nil
+        syncFailed = false
         lastSynced = nil
         try? FileManager.default.removeItem(at:cacheURL); try? FileManager.default.removeItem(at:queueURL)
         #if os(iOS)
@@ -1558,7 +1597,7 @@ import Security
     }
     func open(_ url: URL) {
         if url.host == "auth" { Task { await completeSignIn(url) }; return }
-        if url.host == "membership", workspace?.membership != nil || sandboxMembership { showMembership = true; return }
+        if url.host == "membership", membershipDisplay.state != .hidden { showMembership = true; return }
         if url.host == "capture" {
             #if os(iOS)
             CaptureLaunch.shared.pending = true
