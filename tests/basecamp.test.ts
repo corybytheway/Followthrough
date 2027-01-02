@@ -183,6 +183,8 @@ function fixture(t: TestContext) {
     redirect: false,
     keysHonored: false,
     failOnce: false,
+    loseCompletionReply: false,
+    inlineSteps: Infinity,
     onRead: () => {},
   };
   const base = 'https://3.basecampapi.com/12/';
@@ -270,7 +272,10 @@ function fixture(t: TestContext) {
       if (controls.unchanged && headers.get('If-None-Match') === '"open"')
         return new Response(null, { status: 304 });
       responseHeaders.set('ETag', '"open"');
-      return Response.json(card, { headers: responseHeaders });
+      return Response.json(
+        { ...card, steps: card.steps.slice(0, controls.inlineSteps) },
+        { headers: responseHeaders },
+      );
     }
     if (
       path === 'card_tables/lists/3/cards.json' ||
@@ -308,6 +313,7 @@ function fixture(t: TestContext) {
       const step = card.steps.find((s) => s.id === Number(completion[1]));
       assert.ok(step);
       step.completed = method === 'POST';
+      if (controls.loseCompletionReply) throw new Error('Lost reply');
       return new Response(null, { status: 204, headers: responseHeaders });
     }
     throw new Error('Unexpected ' + path);
@@ -720,7 +726,7 @@ void test('matching changes on both sides are remembered without echoing or losi
   assert.ok(f.attempts.every((a) => a.method === 'GET'));
 });
 
-void test('completing a task locally never changes Basecamp or reopens its checks', async (t) => {
+void test('completing a task locally without step edits never contacts Basecamp or reopens its checks', async (t) => {
   const f = fixture(t);
   await f.connect();
   await f.send();
@@ -745,6 +751,209 @@ void test('completing a task locally never changes Basecamp or reopens its check
   );
   assert.deepEqual(f.attempts, []);
 });
+
+void test('finishing locally sends the last explicit check without moving the card or changing other steps', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.attempts.length = 0;
+  f.card.steps[0].completed = false;
+  await f.store.mutate(owner, {
+    action: 'update_task',
+    id: f.task.id,
+    task: { steps: f.task.steps.map((s) => ({ ...s, done: true })) },
+    requestId: crypto.randomUUID(),
+  });
+  await f.store.mutate(owner, {
+    action: 'complete_task',
+    id: f.task.id,
+    requestId: crypto.randomUUID(),
+  });
+  await f.sync.checkBasecampLinks();
+  assert.deepEqual(
+    f.attempts.filter((a) => a.method !== 'GET').map((a) => a.path),
+    ['subtasks/31/completion.json'],
+  );
+  assert.deepEqual(
+    f.card.steps.map((s) => s.completed),
+    [false, true],
+  );
+  assert.equal(f.card.completed, false);
+  const link = await f.connection.readLink(owner, f.task.id);
+  assert.equal(link?.phase, 'finished');
+  assert.equal(link?.step_map, null);
+});
+
+void test('a final local uncheck survives rate limiting and does not reopen or move the card', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.card.steps[1].completed = true; // A teammate edited a different step.
+  f.task.steps[0].done = false;
+  f.task.status = 'done';
+  f.save(f.workspace);
+  f.controls.fail = 'subtasks/30/completion.json';
+  f.controls.httpCode = 429;
+  await f.sync.checkBasecampLinks();
+  assert.ok((await f.connection.readLink(owner, f.task.id))?.step_map);
+  f.controls.fail = '';
+  f.db.exec('UPDATE basecamp_links SET next_check=0');
+  await f.sync.checkBasecampLinks();
+  assert.equal(f.card.steps[0].completed, false);
+  assert.equal(f.card.steps[1].completed, true);
+  assert.equal(f.card.completed, false);
+  assert.equal((await f.call('status')).link?.phase, 'finished');
+});
+
+void test('a denied final step waits for board verification without moving the card', async (t) => {
+  const f = fixture(t);
+  f.env.CALENDAR_BACKGROUND_OWNER_ID = owner;
+  f.board.title = 'iOS App';
+  await f.connect();
+  await f.send();
+  f.task.steps[1].done = true;
+  f.task.status = 'done';
+  f.save(f.workspace);
+  f.controls.fail = 'subtasks/31/completion.json';
+  f.controls.httpCode = 403;
+  await f.sync.checkBasecampLinks();
+  f.controls.fail = '';
+  f.attempts.length = 0;
+  await f.sync.checkBasecampLinks();
+  assert.deepEqual(f.attempts, []);
+  await f.backend.basecampResponse(owner, { action: 'verifyBoard' }, true);
+  await f.sync.checkBasecampLinks();
+  assert.ok(f.card.steps.every((s) => s.completed));
+  assert.equal(f.card.completed, false);
+  assert.equal((await f.call('status')).link?.phase, 'finished');
+});
+
+void test('a lost response with no local undo is confirmed without repeating the write', async (t) => {
+  const f = fixture(t);
+  await f.connect();
+  await f.send();
+  f.task.steps[1].done = true;
+  f.save(f.workspace);
+  f.controls.loseCompletionReply = true;
+  await f.sync.checkBasecampLinks();
+  f.controls.loseCompletionReply = false;
+  f.attempts.length = 0;
+  await f.call('check');
+  assert.ok(f.attempts.every((a) => a.method === 'GET'));
+  assert.equal(f.card.completed, false);
+  const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+  assert.equal(task.status, 'ready');
+  assert.ok(task.steps.every((s) => s.done));
+});
+
+for (const index of [0, 1]) {
+  void test(
+    'an undo wins after a lost ' + (index ? 'check' : 'uncheck') + ' reply',
+    async (t) => {
+      const f = fixture(t);
+      await f.connect();
+      await f.send();
+      const step = f.task.steps[index];
+      const original = step.done;
+      step.done = !original;
+      f.save(f.workspace);
+      f.controls.loseCompletionReply = true;
+      await f.sync.checkBasecampLinks();
+      assert.equal(f.card.steps[index].completed, !original);
+      f.controls.loseCompletionReply = false;
+      step.done = original;
+      f.save(f.workspace);
+      await f.call('check');
+      assert.equal(
+        (await f.store.readWorkspace(owner)).workspace.tasks[0].steps[index]
+          .done,
+        original,
+      );
+      assert.equal(f.card.steps[index].completed, original);
+      f.attempts.length = 0;
+      f.card.steps[index].completed = !original;
+      await f.call('check');
+      assert.equal(
+        (await f.store.readWorkspace(owner)).workspace.tasks[0].steps[index]
+          .done,
+        !original,
+      );
+      assert.ok(f.attempts.every((a) => a.method === 'GET'));
+    },
+  );
+}
+
+for (const code of [429, 503]) {
+  void test(
+    'Done waits for the final truncated checklist after HTTP ' + code,
+    async (t) => {
+      const f = fixture(t);
+      await f.connect();
+      await f.send();
+      f.attempts.length = 0;
+      f.card.steps[1].completed = true;
+      f.card.completed = true;
+      f.controls.inlineSteps = 1;
+      f.controls.fail = 'recordings/5/subtasks.json';
+      f.controls.httpCode = code;
+      const start = Date.now();
+      await f.sync.checkBasecampLinks();
+      const link = await f.connection.readLink(owner, f.task.id);
+      assert.equal(link?.phase, 'linked');
+      assert.ok(link?.step_map);
+      if (code === 429) {
+        const row = f.db
+          .prepare('SELECT next_check FROM basecamp_links')
+          .get()!;
+        assert.ok(Number(row.next_check) >= start + 600000);
+      }
+      f.controls.fail = '';
+      f.db.exec('UPDATE basecamp_links SET next_check=0');
+      await f.sync.checkBasecampLinks();
+      const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+      assert.equal(task.steps[1].done, true);
+      assert.equal(task.status, 'done');
+      assert.equal((await f.call('status')).link?.phase, 'finished');
+      assert.ok(f.attempts.every((a) => a.method === 'GET'));
+    },
+  );
+}
+
+for (const code of [403, 404, 422]) {
+  void test(
+    'HTTP ' + code + ' pauses only the rejected write until access is restored',
+    async (t) => {
+      const f = fixture(t);
+      await f.connect();
+      await f.send();
+      f.attempts.length = 0;
+      f.task.steps[0].done = false;
+      f.task.steps[1].done = true;
+      f.save(f.workspace);
+      f.controls.fail = 'subtasks/30/completion.json';
+      f.controls.httpCode = code;
+      await f.sync.checkBasecampLinks();
+      const link = await f.connection.readLink(owner, f.task.id);
+      assert.ok(link && link.next_check <= Date.now() + 60_000);
+      f.card.steps[1].completed = false;
+      f.db.exec('UPDATE basecamp_links SET next_check=0');
+      await f.sync.checkBasecampLinks();
+      assert.equal(f.attempts.filter((a) => a.method === 'DELETE').length, 1);
+      assert.equal(f.attempts.filter((a) => a.method === 'POST').length, 1);
+      assert.match((await f.call('status')).link?.problem ?? '', /subtask/);
+      const task = (await f.store.readWorkspace(owner)).workspace.tasks[0];
+      assert.deepEqual(
+        task.steps.map((s) => s.done),
+        [false, false],
+      );
+      f.controls.fail = '';
+      await f.connect();
+      await f.call('check');
+      assert.equal(f.card.steps[0].completed, false);
+      assert.equal((await f.call('status')).link?.problem, null);
+    },
+  );
+}
 
 void test('a rate limit preserves earlier writes and retries only the outstanding check', async (t) => {
   const f = fixture(t);

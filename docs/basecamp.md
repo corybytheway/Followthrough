@@ -15,7 +15,11 @@ Followthrough remembers the two IDs and the last shared checkmark for each step 
 
 When anyone moves a linked [card into a done column](https://github.com/basecamp/bc-api/blob/master/sections/my_assignments.md#act-on-assignments), Basecamp reports the card as completed. The private server timer checks this flag and uses Followthrough's normal completion action. Checking off all subtasks, archiving a card or losing access does not qualify. Unfinished prerequisites delay completion.
 
-The timer runs once a minute and checks up to 12 due links per pass, oldest due first. Larger queues, provider errors and rate limits can delay checks. A card moved back out of Done between checks can go unnoticed. After completion, the link stops checking. Reopening either side leaves the other side alone. Completing a task in Followthrough never moves a Basecamp card.
+The timer runs once a minute and checks up to 12 due links per pass, oldest due first. Larger queues, provider errors and rate limits can delay checks. A card moved back out of Done between checks can go unnoticed.
+
+Completing a task in Followthrough never moves its Basecamp card. If you edited a checkmark just before finishing, Followthrough sends that change to the open card before it stops checking. When Basecamp reports Done with a partial checklist, a temporary error fetching the rest delays completion until the next successful check. Reopening either side leaves the other side alone.
+
+If a reply gets lost, Followthrough checks whether the change reached Basecamp before it applies your latest edit. If Basecamp rejects an update, only that subtask’s outgoing change pauses. Other steps and card completion can still sync. After restoring access, reconnect Basecamp or use **Check board access** for the affected board.
 
 ## Recovery
 
