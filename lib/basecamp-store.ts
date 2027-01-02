@@ -239,6 +239,21 @@ async function restartPausedChecks(owner: string, board?: PreferredBoard) {
       ...(board ? [board.accountId, board.projectId, board.boardId] : []),
     )
     .run();
+  // Re-enable only rejected steps. Keep pending writes, legacy IDs and any
+  // provider backoff intact, even if access was checked for just one board.
+  await env.DB.prepare(
+    `UPDATE basecamp_links SET step_map=(
+       SELECT json_group_object(key, CASE type WHEN 'object'
+         THEN json_remove(value,'$.denied') ELSE value END)
+       FROM json_each(basecamp_links.step_map)
+     ) WHERE owner_id=? AND phase='linked' AND instr(step_map,'"denied"')>0` +
+      (board ? ' AND account_id=? AND project_id=? AND board_id=?' : ''),
+  )
+    .bind(
+      owner,
+      ...(board ? [board.accountId, board.projectId, board.boardId] : []),
+    )
+    .run();
 }
 
 export async function findPreferredBoard(
@@ -295,7 +310,13 @@ export async function access(owner: string) {
   return credentials;
 }
 
-export type ApprovedStep = { title: string; done: boolean; key: string };
+// Transfers started before step sync have no local step ID.
+export type ApprovedStep = {
+  id?: string;
+  title: string;
+  done: boolean;
+  key: string;
+};
 
 // Only the originally reviewed checklist is eligible for retries. Credentials,
 // notes and original input are never part of the temporary transfer record.
@@ -323,6 +344,16 @@ export function approvedSteps(owner: string, link: Link) {
   );
 }
 
+// Earlier links saved only the remote ID. New ones also remember the last
+// checkmark both apps agreed on, so a later change can flow either way.
+export type StepPair = {
+  id: string;
+  done: boolean;
+  pending?: boolean; // Value sent when a reply might have been lost.
+  denied?: boolean; // Pause this write until access is rechecked.
+};
+export type StepMap = Record<string, StepPair | string>;
+
 export type Link = {
   task_id: string;
   account_id: string;
@@ -331,6 +362,7 @@ export type Link = {
   card_id: string | null;
   phase: 'creating' | 'sending' | 'linked' | 'finished';
   pending_completion: string | null;
+  step_map: string | null;
   step_plan: string | null;
   step_ids: string | null;
   next_check: number;

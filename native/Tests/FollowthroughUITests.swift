@@ -91,6 +91,7 @@ final class FollowthroughUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Existing card"].exists)
         XCTAssertFalse(app.buttons["basecampReview"].exists)
         XCTAssertTrue(app.staticTexts["New cards go to Triage."].exists)
+        XCTAssertTrue(app.staticTexts["Checkmarks sync both ways with Basecamp."].exists)
         for stepID in ["color", "again"] {
             XCTAssertEqual(app.staticTexts["basecampStep-" + stepID].label, "Confirm the color labels")
         }

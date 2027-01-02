@@ -249,6 +249,7 @@ export const basecampLinks = sqliteTable(
     cardId: text('card_id'),
     phase: text('phase').notNull(),
     pendingCompletion: text('pending_completion'),
+    stepMap: text('step_map'),
     stepPlan: text('step_plan'),
     stepIds: text('step_ids'),
     linkedAt: integer('linked_at').notNull(),

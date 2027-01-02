@@ -41,7 +41,7 @@ export type Card = Recording & {
   content: string | null;
   due_on: string | null;
   updated_at: string;
-  steps: { id: number; title: string; completed: boolean }[];
+  steps: { id: number; title: string; completed: boolean; status?: string }[];
   subtasks_count: number;
 };
 export type CardFields = { title?: string; content?: string; due_on?: string };
@@ -389,7 +389,9 @@ export class Basecamp {
     );
     return { id: id(step.id), completed: step.completed };
   }
-  async completeStep(stepId: string) {
-    await this.write('subtasks/' + id(stepId) + '/completion.json', {});
+  async setStepCompletion(stepId: string, done: boolean) {
+    const path = 'subtasks/' + id(stepId) + '/completion.json';
+    if (done) await this.write(path, {});
+    else await request(this.base + path, { method: 'DELETE' }, this.access);
   }
 }
