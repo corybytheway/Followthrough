@@ -18,9 +18,15 @@ struct CheckingMembership: View {
         let display = store.membershipDisplay
         VStack(alignment: .leading, spacing: 14) {
             if display.state == .reconnect {
-                Text("Reconnect to check your membership").font(.title2.bold())
+                Text("Sign in to see your plan").font(.title2.bold())
+                if let message = store.signInError {
+                    Text(verbatim: message)
+                        .font(.callout).foregroundStyle(Color.followError)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("membershipSignInError")
+                }
                 Button { store.connect() } label: {
-                    Text(store.authorizing ? "Connecting…" : "Reconnect")
+                    Text(store.authorizing ? "Signing in…" : "Sign in")
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless).tint(.followLink)

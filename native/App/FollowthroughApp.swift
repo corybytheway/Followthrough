@@ -2219,7 +2219,7 @@ struct MenuBarContent: View {
                 MenuBarCaptureComposer(text: $store.captureText, submitting: submitting, basic: store.weeklyCapturesUsedUp,
                                        error: captureError, focusRequestID: menuBar.focusRequestID, onSubmit: submitCapture)
             }
-            if store.weeklyCapturesUsedUp, let usage = store.workspace?.membership?.freeUsage?.aiCapturesThisWeek {
+            if let usage = store.exhaustedCaptureAllowance {
                 MacCaptureLimit(allowance: usage) { openOffer(.capture) }
             }
         }

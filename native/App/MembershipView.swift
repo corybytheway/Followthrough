@@ -19,7 +19,7 @@ struct MembershipLink: View {
                             Text(membership.summary(at: clock.date)).foregroundStyle(Color.followSupporting)
                         }
                     } else if store.membershipDisplay.state == .reconnect {
-                        Text("Reconnect").foregroundStyle(Color.followSupporting)
+                        Text("Sign in").foregroundStyle(Color.followSupporting)
                     } else if store.membershipDisplay.state == .failed {
                         Text("Check status").foregroundStyle(Color.followSupporting)
                     } else if store.membershipDisplay.showsSandbox {
@@ -175,7 +175,7 @@ struct MembershipDetails: View {
             if showsSandbox { SandboxLabel() }
             MembershipHeader(membership: membership, now: now)
             if phase == .unavailable {
-                Text("We couldn’t verify your plan. Your tasks and settings are safe. Reconnect to check your access.")
+                Text("We couldn’t verify your plan. Your tasks and settings are safe.")
                 Button(checking ? "Checking…" : "Check again") {
                     Task { checking = true; await refresh(); checking = false }
                 }.disabled(checking)

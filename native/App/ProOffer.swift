@@ -25,13 +25,6 @@ enum ProOfferReason {
     }
 }
 
-extension FTMembership {
-    var weeklyCapturesUsedUp: Bool {
-        guard status == "free", let usage = freeUsage?.aiCapturesThisWeek else { return false }
-        return usage.used >= usage.limit
-    }
-}
-
 extension CaptureReceipt {
     var basicTaskSaved: Bool {
         guard case .saved(let tasks) = phase else { return false }
@@ -40,7 +33,13 @@ extension CaptureReceipt {
 }
 
 extension WorkspaceStore {
-    var weeklyCapturesUsedUp: Bool { workspace?.membership?.weeklyCapturesUsedUp == true }
+    var exhaustedCaptureAllowance: FTMembership.Usage.Allowance? {
+        guard let membership = displayedMembership, membership.status == "free",
+              let usage = membership.freeUsage?.aiCapturesThisWeek, usage.used >= usage.limit else { return nil }
+        return usage
+    }
+
+    var weeklyCapturesUsedUp: Bool { exhaustedCaptureAllowance != nil }
 
     func presentProOffer(_ reason: ProOfferReason) {
         guard let membership = workspace?.membership, membership.status == "free" || membership.status == "trial" else { return }

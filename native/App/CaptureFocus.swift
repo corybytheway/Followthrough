@@ -562,7 +562,7 @@ struct CaptureCard: View {
                         .accessibilityIdentifier("editEarlierCapture")
                 }
             }
-            if store.weeklyCapturesUsedUp, let usage = store.workspace?.membership?.freeUsage?.aiCapturesThisWeek {
+            if let usage = store.exhaustedCaptureAllowance {
                 #if os(macOS)
                 MacCaptureLimit(allowance: usage, onNavy: true) { store.presentProOffer(.capture) }
                 #else
