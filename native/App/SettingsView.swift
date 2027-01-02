@@ -31,7 +31,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("membershipPreviewSettings")
             }
             #endif
-            if let membership = store.workspace?.membership,
+            if let membership = store.displayedMembership,
                membership.features?.emailForwarding == true || store.workspace?.integrations?.email?.connected == true {
                 Section {
                     Button { showForwarding = true } label: {
@@ -64,7 +64,7 @@ struct SettingsView: View {
                     Button("Reset suggestion preferences") { Task { await store.resetSuggestionFeedback() } }.disabled(store.suggestions?.status.feedbackCount == 0)
                 }
             }
-            if store.workspace?.membership?.status == "free" {
+            if store.displayedMembership?.status == "free" {
                 Section("Pro features") {
                     Button { store.presentProOffer(.forwarding) } label: {
                         Label(store.workspace?.integrations?.email?.connected == true ? "Resume email forwarding" : "Email forwarding", systemImage: "envelope")

@@ -900,7 +900,7 @@ struct TodayTasks: View {
     var body: some View {
         VStack(alignment:.leading,spacing:24) {
             InlineCaptureCard(store: store)
-            if let membership = workspace.membership, let owner = store.watchWorkspaceID, let end = membership.trialEnd {
+            if let membership = store.displayedMembership, let owner = store.watchWorkspaceID, let end = membership.trialEnd {
                 MembershipNotice(store: store, membership: membership, owner: owner, end: end)
                     .id(owner + (membership.trialEndsAt ?? ""))
                     .blur(radius: store.captureFocused ? 8 : 0)
