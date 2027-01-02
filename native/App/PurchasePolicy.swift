@@ -6,8 +6,34 @@ enum PurchaseEnvironment: String, Sendable {
     case production = "Production"
     case sandbox = "Sandbox"
 
+    init(membershipSandbox: Bool?) {
+        self = membershipSandbox == true ? .sandbox : .production
+    }
+
     func matchesMembership(_ sandbox: Bool?) -> Bool {
-        (self == .sandbox) == (sandbox == true)
+        self == PurchaseEnvironment(membershipSandbox: sandbox)
+    }
+}
+
+// A saved workspace can survive replacing TestFlight with the public app.
+// Only a verified app transaction can authorize sandbox copy.
+struct MembershipDisplay {
+    enum State { case hidden, checking, ready }
+
+    let state: State
+    let showsSandbox: Bool
+
+    init(storeEnabled: Bool, verified: PurchaseEnvironment?, snapshot: PurchaseEnvironment?) {
+        showsSandbox = storeEnabled && verified == .sandbox
+        if !storeEnabled {
+            // Local previews have no StoreKit session.
+            state = snapshot == .production ? .ready : .hidden
+        } else if let snapshot {
+            state = verified == snapshot ? .ready : .checking
+        } else {
+            // Keep the sandbox retry screen available even before the first sync.
+            state = showsSandbox ? .checking : .hidden
+        }
     }
 }
 

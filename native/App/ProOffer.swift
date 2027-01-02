@@ -142,7 +142,7 @@ struct ProOffer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
-            if store?.workspace?.membership?.sandbox == true { SandboxLabel() }
+            if store?.membershipDisplay.showsSandbox == true { SandboxLabel() }
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
                     Image("FollowthroughMark").renderingMode(.template).resizable().scaledToFit()

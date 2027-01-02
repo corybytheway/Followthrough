@@ -373,10 +373,14 @@ import Security
               Bundle.main.bundleIdentifier == "com.ethos.followthrough" else { return nil }
         return watchWorkspaceID
     }
-    // Show a retry screen only while the verified sandbox app is waiting for
-    // its own projection. Once present, both stores use the same membership UI.
-    var sandboxMembership: Bool {
-        purchases.sandbox && purchaseWorkspace != nil && workspace?.membership?.sandbox != true
+
+    var membershipDisplay: MembershipDisplay {
+        MembershipDisplay(storeEnabled: purchaseWorkspace != nil, verified: purchases.environment,
+                          snapshot: workspace?.membership.map { PurchaseEnvironment(membershipSandbox: $0.sandbox) })
+    }
+
+    var displayedMembership: FTMembership? {
+        membershipDisplay.state == .ready ? workspace?.membership : nil
     }
 
     func purchaseRequest(_ action: String, workspaceID: String, attemptID: UUID? = nil,
@@ -1558,7 +1562,7 @@ import Security
     }
     func open(_ url: URL) {
         if url.host == "auth" { Task { await completeSignIn(url) }; return }
-        if url.host == "membership", workspace?.membership != nil || sandboxMembership { showMembership = true; return }
+        if url.host == "membership", membershipDisplay.state != .hidden { showMembership = true; return }
         if url.host == "capture" {
             #if os(iOS)
             CaptureLaunch.shared.pending = true

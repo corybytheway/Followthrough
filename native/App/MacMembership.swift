@@ -63,10 +63,10 @@ struct MacMembershipSheet: View {
                 }
                 .padding(.vertical, 19)
             ScrollView {
-                if store.sandboxMembership {
-                    SandboxMembership(store: store) { dismiss() }
+                if store.membershipDisplay.state == .checking {
+                    CheckingMembership(store: store) { dismiss() }
                         .padding(.horizontal, 2).padding(.bottom, 10)
-                } else if let membership = store.workspace?.membership {
+                } else if let membership = store.displayedMembership {
                     TimelineView(.everyMinute) { clock in
                         let phase = membership.phase(at: clock.date)
                         let canUpgrade = phase == .free || phase == .trial || phase == .eligible
@@ -76,7 +76,8 @@ struct MacMembershipSheet: View {
                             }
                         } else {
                             VStack(alignment: .leading, spacing: 20) {
-                                MembershipDetails(membership: membership, now: clock.date,
+                                MembershipDetails(membership: membership,
+                                    showsSandbox: store.membershipDisplay.showsSandbox, now: clock.date,
                                     forwarding: store.workspace?.integrations?.email?.connected == true,
                                     refresh: { await store.sync(afterExternalChange: true) })
                                 if canUpgrade {
@@ -102,13 +103,13 @@ struct MacMembershipSheet: View {
         }
         .padding(.horizontal, 22)
         .frame(width: 514)
-        .frame(minHeight: 420, idealHeight: store.sandboxMembership || offer != nil ? 562 : 546, maxHeight: 620)
+        .frame(minHeight: 420, idealHeight: store.membershipDisplay.state == .checking || offer != nil ? 562 : 546, maxHeight: 620)
         .tint(.followLink)
         .task { await store.sync(afterExternalChange: true) }
-        .onChange(of: store.workspace?.membership?.plan) {
-            if store.workspace?.membership?.plan != nil { offer = nil }
+        .onChange(of: store.displayedMembership?.plan) {
+            if store.displayedMembership?.plan != nil { offer = nil }
         }
-        .onChange(of: !store.sandboxMembership && store.workspace?.membership == nil) { _, missing in if missing { dismiss() } }
+        .onChange(of: store.membershipDisplay.state == .hidden) { _, missing in if missing { dismiss() } }
     }
 }
 

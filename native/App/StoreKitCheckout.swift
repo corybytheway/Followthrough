@@ -11,15 +11,21 @@ struct SandboxLabel: View {
     }
 }
 
-struct SandboxMembership: View {
+struct CheckingMembership: View {
     let store: WorkspaceStore
     let close: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SandboxLabel()
-            Text("Checking your test membership").font(.title2.bold())
-            Text("Your regular membership is unchanged.").foregroundStyle(Color.followSupporting)
+            if store.membershipDisplay.showsSandbox {
+                SandboxLabel()
+                Text("Checking your test membership").font(.title2.bold())
+                Text("Your regular membership is unchanged.").foregroundStyle(Color.followSupporting)
+            } else if store.purchases.needsAttention {
+                Text("Couldn’t check membership").font(.title2.bold())
+            } else {
+                Text("Checking membership…").font(.title2.bold())
+            }
             PurchaseStatus(store: store)
             PurchaseTools(store: store)
             Button("Close", action: close).frame(maxWidth: .infinity)
@@ -34,7 +40,7 @@ struct ActivePurchaseTools: View {
     var body: some View {
         if store.purchaseWorkspace != nil {
             VStack(spacing: 8) {
-                if membership.plan != "lifetime", membership.sandbox != true {
+                if membership.plan != "lifetime", !store.membershipDisplay.showsSandbox {
                     Link("Manage Subscription", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
                         .accessibilityIdentifier("membershipManage")
                 }

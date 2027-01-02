@@ -4,7 +4,34 @@ import Foundation
 
 @main
 struct VerifyPurchases {
+    static func verifyMembershipDisplay() {
+        func check(_ verified: PurchaseEnvironment?, _ snapshot: PurchaseEnvironment?,
+                   _ state: MembershipDisplay.State, sandbox: Bool = false, storeEnabled: Bool = true) {
+            let display = MembershipDisplay(storeEnabled: storeEnabled, verified: verified, snapshot: snapshot)
+            precondition(display.state == state && display.showsSandbox == sandbox)
+        }
+
+        // TestFlight cache during launch, after public install verification, then after sync.
+        check(nil, .sandbox, .checking)
+        check(.production, .sandbox, .checking)
+        check(.production, .production, .ready)
+
+        // A TestFlight install can also start with a public plan or no plan yet.
+        check(nil, .production, .checking)
+        check(.sandbox, .production, .checking, sandbox: true)
+        check(.sandbox, nil, .checking, sandbox: true)
+        check(.sandbox, .sandbox, .ready, sandbox: true)
+
+        // Disabled rollout, local previews, and a disconnected store.
+        check(nil, nil, .hidden)
+        check(.production, nil, .hidden)
+        check(nil, .production, .ready, storeEnabled: false)
+        check(nil, nil, .hidden, storeEnabled: false)
+        check(.sandbox, .sandbox, .hidden, storeEnabled: false)
+    }
+
     static func main() throws {
+        verifyMembershipDisplay()
         precondition(PurchaseEnvironment.sandbox.matchesMembership(true))
         precondition(!PurchaseEnvironment.sandbox.matchesMembership(nil))
         precondition(!PurchaseEnvironment.sandbox.matchesMembership(false))
@@ -56,6 +83,6 @@ struct VerifyPurchases {
             let restored = try JSONDecoder().decode(LifetimeAttempt.self, from: data)
             precondition(saved == restored)
         }
-        print("Purchase eligibility, product IDs, savings, acknowledgements and Lifetime recovery passed.")
+        print("Membership display, purchase eligibility, product IDs, savings, acknowledgements and Lifetime recovery passed.")
     }
 }
